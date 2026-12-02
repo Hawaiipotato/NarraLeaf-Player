@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://narraleaf.mewbaka.cn/schema/player-package-index-v1.json",
+  "title": "NarraLeaf Player package index",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "gameId",
+    "createdAt",
+    "files"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "format": {
+      "const": "narraleaf-player.game-package"
+    },
+    "version": {
+      "const": 1
+    },
+    "gameId": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "directories": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/relativePath"
+      }
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "$ref": "#/$defs/relativePath"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^/\\\\]",
+      "not": {
+        "pattern": "(^|/)(\\.|\\.\\.)(/|$)|\\\\|\\u0000|:$"
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "narraleaf-player",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "packageManager": "yarn@4.10.3",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "yarn workspaces foreach -A -pt run build",
+    "test": "yarn workspaces foreach -A -pt run test",
+    "typecheck": "yarn build && yarn workspaces foreach -A -pt run typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "gameId": "@narraleaf/fixture",
+  "title": "Fixture Game",
+  "author": "NarraLeaf",
+  "version": "1.0.0",
+  "hostApi": 1,
+  "capabilities": {
+    "quickStart": true
+  },
+  "entry": "index.html",
+  "accentColor": "#40a8c4"
+}

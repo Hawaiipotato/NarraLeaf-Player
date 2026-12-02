@@ -1,0 +1,360 @@
+import { once } from "node:events";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
+import fs from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import path from "node:path";
+import {
+    isSafeRelativePath,
+    parsePlayerGameManifest,
+    PlayerProtocolError,
+    PLAYER_MANIFEST_FILENAME,
+    type PlayerGameManifest,
+} from "@narraleaf/player-protocol";
+import {
+    decodePlayerPackageIndex,
+    encodePlayerPackageIndex,
+    locatePlayerPackageFiles,
+    PLAYER_PACKAGE_BODY_OFFSET,
+    PLAYER_PACKAGE_INDEX_LENGTH_SIZE,
+    PLAYER_PACKAGE_INDEX_MAX_BYTES,
+    playerPackageMagic,
+    readPlayerPackageVersion,
+    type PlayerPackageFileEntry,
+    type PlayerPackageIndex,
+} from "./index.js";
+import { PlayerPackageError } from "./errors.js";
+
+/**
+ * Filesystem side of `.nlgame`: writing a compiled game directory, reading it back, extracting it.
+ *
+ * The writer streams one chunk at a time and holds only the index (names, sizes, hashes). The
+ * reader never trusts a size before checking the sum against the body length; extraction verifies
+ * every hash, so a package that was truncated or edited in place fails at install rather than at a
+ * missing asset during play.
+ */
+
+const SKIPPED_NAMES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+const COPY_CHUNK_BYTES = 256 * 1024;
+
+export type PlayerPackageWriteResult = {
+    gameId: string;
+    fileCount: number;
+    byteLength: number;
+    skippedCount: number;
+};
+
+export type PlayerPackageReadResult = {
+    index: PlayerPackageIndex;
+    manifest: PlayerGameManifest;
+    bodyLength: number;
+    byteLength: number;
+};
+
+export type PlayerPackageExtractResult = {
+    extractedCount: number;
+    extractedBytes: number;
+};
+
+export async function writePlayerPackage(input: {
+    sourceDir: string;
+    packagePath: string;
+    /** Overridable so a test fixture is byte-for-byte reproducible. */
+    createdAt?: string;
+}): Promise<PlayerPackageWriteResult> {
+    const manifest = await readSourceManifest(input.sourceDir);
+    const walked = await walkSource(input.sourceDir);
+    if (!walked.files.some(file => file.relativePath === manifest.entry)) {
+        throw new PlayerPackageError(
+            "invalid_manifest",
+            `The manifest entry "${manifest.entry}" is not a file in this build`,
+        );
+    }
+    const ordered = orderFiles(walked.files);
+    const out = createWriteStream(input.packagePath, { flags: "wx" });
+    await once(out, "open");
+    try {
+        const entries: PlayerPackageFileEntry[] = [];
+        let byteLength = PLAYER_PACKAGE_BODY_OFFSET;
+        await writeChunk(out, playerPackageMagic());
+        for (const file of ordered) {
+            const hash = createHash("sha256");
+            let size = 0;
+            for await (const chunk of createReadStream(file.absolutePath)) {
+                const bytes = chunk as Buffer;
+                hash.update(bytes);
+                size += bytes.byteLength;
+                await writeChunk(out, bytes);
+            }
+            entries.push({ path: file.relativePath, size, sha256: hash.digest("hex") });
+            byteLength += size;
+        }
+        const index: PlayerPackageIndex = {
+            format: "narraleaf-player.game-package",
+            version: 1,
+            gameId: manifest.gameId,
+            createdAt: input.createdAt ?? new Date().toISOString(),
+            directories: walked.directories,
+            files: entries,
+        };
+        const indexBytes = encodePlayerPackageIndex(index);
+        if (indexBytes.byteLength > PLAYER_PACKAGE_INDEX_MAX_BYTES) {
+            throw new PlayerPackageError("corrupt_index", "The package index is too large");
+        }
+        await writeChunk(out, indexBytes);
+        const trailer = Buffer.alloc(PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
+        trailer.writeUInt32LE(indexBytes.byteLength, 0);
+        await writeChunk(out, trailer);
+        byteLength += indexBytes.byteLength + PLAYER_PACKAGE_INDEX_LENGTH_SIZE;
+        out.end();
+        await once(out, "finish");
+        return {
+            gameId: manifest.gameId,
+            fileCount: entries.length,
+            byteLength,
+            skippedCount: walked.skippedCount,
+        };
+    } catch (error) {
+        out.destroy();
+        await once(out, "close").catch(() => undefined);
+        await fs.rm(input.packagePath, { force: true }).catch(() => undefined);
+        throw error;
+    }
+}
+
+export async function readPlayerPackage(packagePath: string): Promise<PlayerPackageReadResult> {
+    const handle = await fs.open(packagePath, "r");
+    try {
+        const stat = await handle.stat();
+        const byteLength = stat.size;
+        if (byteLength < PLAYER_PACKAGE_BODY_OFFSET + PLAYER_PACKAGE_INDEX_LENGTH_SIZE) {
+            throw new PlayerPackageError("not_a_package", "This file is too small to be a game package");
+        }
+        const head = await readExact(handle, 0, PLAYER_PACKAGE_BODY_OFFSET);
+        const version = readPlayerPackageVersion(head);
+        if (version === null) {
+            throw new PlayerPackageError("not_a_package", "This file is not a NarraLeaf Player game package");
+        }
+        if (version > 1) {
+            throw new PlayerPackageError(
+                "unsupported_version",
+                `This package uses format version ${version}, which this Player does not read`,
+            );
+        }
+        const trailer = await readExact(handle, byteLength - PLAYER_PACKAGE_INDEX_LENGTH_SIZE, PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
+        const indexLength = trailer.readUInt32LE(0);
+        if (indexLength === 0 || indexLength > PLAYER_PACKAGE_INDEX_MAX_BYTES) {
+            throw new PlayerPackageError("corrupt_index", "The package index length is invalid");
+        }
+        const indexStart = byteLength - PLAYER_PACKAGE_INDEX_LENGTH_SIZE - indexLength;
+        if (indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
+            throw new PlayerPackageError("corrupt_index", "The package index runs past the file");
+        }
+        const bodyLength = indexStart - PLAYER_PACKAGE_BODY_OFFSET;
+        const indexBytes = await readExact(handle, indexStart, indexLength);
+        const index = decodePlayerPackageIndex(indexBytes, bodyLength);
+        const manifestEntry = locatePlayerPackageFiles(index)
+            .find(entry => entry.path === PLAYER_MANIFEST_FILENAME);
+        if (!manifestEntry) {
+            throw new PlayerPackageError("missing_manifest", "The package has no manifest.json");
+        }
+        const manifestBytes = await readExact(handle, manifestEntry.offset, manifestEntry.size);
+        const manifest = parseManifestBytes(manifestBytes);
+        if (manifest.gameId !== index.gameId) {
+            throw new PlayerPackageError(
+                "invalid_manifest",
+                `manifest.json names "${manifest.gameId}" but the index names "${index.gameId}"`,
+            );
+        }
+        return { index, manifest, bodyLength, byteLength };
+    } finally {
+        await handle.close();
+    }
+}
+
+export async function extractPlayerPackage(
+    packagePath: string,
+    destinationDir: string,
+    options: { verify?: boolean } = {},
+): Promise<PlayerPackageExtractResult> {
+    const verify = options.verify !== false;
+    const handle = await fs.open(packagePath, "r");
+    try {
+        const stat = await handle.stat();
+        if (stat.size < PLAYER_PACKAGE_BODY_OFFSET + PLAYER_PACKAGE_INDEX_LENGTH_SIZE) {
+            throw new PlayerPackageError("not_a_package", "This file is too small to be a game package");
+        }
+        const head = await readExact(handle, 0, PLAYER_PACKAGE_BODY_OFFSET);
+        const version = readPlayerPackageVersion(head);
+        if (version === null) {
+            throw new PlayerPackageError("not_a_package", "This file is not a NarraLeaf Player game package");
+        }
+        const trailer = await readExact(handle, stat.size - PLAYER_PACKAGE_INDEX_LENGTH_SIZE, PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
+        const indexLength = trailer.readUInt32LE(0);
+        const indexStart = stat.size - PLAYER_PACKAGE_INDEX_LENGTH_SIZE - indexLength;
+        if (indexLength === 0 || indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
+            throw new PlayerPackageError("corrupt_index", "The package index length is invalid");
+        }
+        const indexBytes = await readExact(handle, indexStart, indexLength);
+        const index = decodePlayerPackageIndex(indexBytes, indexStart - PLAYER_PACKAGE_BODY_OFFSET);
+        await fs.mkdir(destinationDir, { recursive: true });
+        const root = path.resolve(destinationDir);
+        for (const directory of index.directories) {
+            const target = resolveInside(root, directory);
+            await fs.mkdir(target, { recursive: true });
+        }
+        let extractedBytes = 0;
+        for (const entry of locatePlayerPackageFiles(index)) {
+            const target = resolveInside(root, entry.path);
+            await fs.mkdir(path.dirname(target), { recursive: true });
+            const hash = createHash("sha256");
+            const out = createWriteStream(target, { flags: "wx" });
+            await once(out, "open");
+            let remaining = entry.size;
+            let offset = entry.offset;
+            while (remaining > 0) {
+                const length = Math.min(COPY_CHUNK_BYTES, remaining);
+                const chunk = await readExact(handle, offset, length);
+                if (verify) {
+                    hash.update(chunk);
+                }
+                await writeChunk(out, chunk);
+                offset += length;
+                remaining -= length;
+            }
+            out.end();
+            await once(out, "finish");
+            if (verify && hash.digest("hex") !== entry.sha256) {
+                throw new PlayerPackageError(
+                    "checksum_mismatch",
+                    `Checksum mismatch for "${entry.path}"`,
+                );
+            }
+            extractedBytes += entry.size;
+        }
+        return { extractedCount: index.files.length, extractedBytes };
+    } finally {
+        await handle.close();
+    }
+}
+
+async function readSourceManifest(sourceDir: string): Promise<PlayerGameManifest> {
+    let bytes: Buffer;
+    try {
+        bytes = await fs.readFile(path.join(sourceDir, PLAYER_MANIFEST_FILENAME));
+    } catch {
+        throw new PlayerPackageError(
+            "missing_manifest",
+            "The build has no manifest.json at its root; export the game again",
+        );
+    }
+    return parseManifestBytes(bytes);
+}
+
+function parseManifestBytes(bytes: Uint8Array): PlayerGameManifest {
+    try {
+        return parsePlayerGameManifest(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+    } catch (error) {
+        if (error instanceof PlayerProtocolError) {
+            throw new PlayerPackageError("invalid_manifest", error.message);
+        }
+        throw new PlayerPackageError("invalid_manifest", "manifest.json is not valid JSON");
+    }
+}
+
+interface WalkedFile {
+    absolutePath: string;
+    relativePath: string;
+}
+
+interface WalkedSource {
+    directories: string[];
+    files: WalkedFile[];
+    skippedCount: number;
+}
+
+async function walkSource(sourceDir: string): Promise<WalkedSource> {
+    const directories: string[] = [];
+    const files: WalkedFile[] = [];
+    let skippedCount = 0;
+    async function walk(directory: string, relativeDir: string): Promise<void> {
+        const entries = await fs.readdir(directory, { withFileTypes: true });
+        entries.sort((left, right) => left.name.localeCompare(right.name));
+        for (const entry of entries) {
+            if (SKIPPED_NAMES.has(entry.name)) {
+                skippedCount += 1;
+                continue;
+            }
+            const absolutePath = path.join(directory, entry.name);
+            const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+            if (!isSafeRelativePath(relativePath)) {
+                throw new PlayerPackageError(
+                    "unsafe_path",
+                    `The build contains a path this format cannot carry: "${relativePath}"`,
+                );
+            }
+            if (entry.isSymbolicLink()) {
+                throw new PlayerPackageError(
+                    "unsafe_path",
+                    `The build contains a symbolic link: "${relativePath}"`,
+                );
+            }
+            if (entry.isDirectory()) {
+                directories.push(relativePath);
+                await walk(absolutePath, relativePath);
+                continue;
+            }
+            if (entry.isFile()) {
+                files.push({ absolutePath, relativePath });
+                continue;
+            }
+            throw new PlayerPackageError(
+                "unsafe_path",
+                `The build contains something that is not a file or directory: "${relativePath}"`,
+            );
+        }
+    }
+    await walk(sourceDir, "");
+    directories.sort();
+    return { directories, files, skippedCount };
+}
+
+function orderFiles(files: WalkedFile[]): WalkedFile[] {
+    return [...files].sort((left, right) => {
+        if (left.relativePath === PLAYER_MANIFEST_FILENAME) {
+            return -1;
+        }
+        if (right.relativePath === PLAYER_MANIFEST_FILENAME) {
+            return 1;
+        }
+        return left.relativePath < right.relativePath ? -1 : left.relativePath > right.relativePath ? 1 : 0;
+    });
+}
+
+async function writeChunk(out: WriteStream, chunk: Uint8Array): Promise<void> {
+    if (!out.write(chunk)) {
+        await once(out, "drain");
+    }
+}
+
+async function readExact(handle: FileHandle, position: number, length: number): Promise<Buffer> {
+    const buffer = Buffer.alloc(length);
+    let read = 0;
+    while (read < length) {
+        const result = await handle.read(buffer, read, length - read, position + read);
+        if (result.bytesRead === 0) {
+            throw new PlayerPackageError("io_error", "The package ended earlier than its index says");
+        }
+        read += result.bytesRead;
+    }
+    return buffer;
+}
+
+function resolveInside(root: string, relativePath: string): string {
+    const target = path.resolve(root, relativePath);
+    const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+    if (target !== root && !target.startsWith(prefix)) {
+        throw new PlayerPackageError("unsafe_path", `"${relativePath}" escapes the destination directory`);
+    }
+    return target;
+}

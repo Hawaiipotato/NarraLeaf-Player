@@ -1,0 +1,30 @@
+{
+  "name": "@narraleaf/player-protocol",
+  "version": "0.1.0",
+  "description": "Versioned contracts shared by NarraLeaf Player hosts, the Studio export, and the player runtime adapter",
+  "license": "MPL-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./schema/manifest.schema.json": "./schema/manifest.schema.json",
+    "./schema/package-index.schema.json": "./schema/package-index.schema.json"
+  },
+  "files": [
+    "dist",
+    "schema",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
