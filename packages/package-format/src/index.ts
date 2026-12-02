@@ -8,6 +8,8 @@ import {
 } from "@narraleaf/player-protocol";
 import { PlayerPackageError } from "./errors.js";
 
+export * from "./errors.js";
+
 /**
  * The `.nlgame` container, without any filesystem access.
  *

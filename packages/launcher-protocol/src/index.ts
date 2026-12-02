@@ -1,0 +1,218 @@
+/**
+ * The contract between the launcher UI and whichever host renders it.
+ *
+ * The UI is shared by Electron, Android and iOS. Each host exposes the same {@link LauncherApi}
+ * object to the page; only the transport underneath differs. Keeping this package free of Electron
+ * and React types is what lets the mobile shells reuse it unchanged.
+ */
+
+export const LAUNCHER_CHANNEL = {
+    snapshot: "launcher:snapshot",
+    installFromDialog: "launcher:installFromDialog",
+    installPaths: "launcher:installPaths",
+    removeGame: "launcher:removeGame",
+    launchGame: "launcher:launchGame",
+    setGameLaunchMode: "launcher:setGameLaunchMode",
+    setSettings: "launcher:setSettings",
+    listSaves: "launcher:listSaves",
+    readSavePreview: "launcher:readSavePreview",
+    deleteSave: "launcher:deleteSave",
+    exportSave: "launcher:exportSave",
+    importSave: "launcher:importSave",
+    revealSave: "launcher:revealSave",
+    revealGameFolder: "launcher:revealGameFolder",
+    revealDataFolder: "launcher:revealDataFolder",
+    openExternal: "launcher:openExternal",
+    libraryChanged: "launcher:libraryChanged",
+    gameStateChanged: "launcher:gameStateChanged",
+    toast: "launcher:toast",
+} as const;
+
+export const GAME_CHANNEL = {
+    boot: "game:boot",
+    hostRequest: "game:hostRequest",
+} as const;
+
+/** How the player asked a game to start. `continue` is a context-menu action only. */
+export type LaunchMode = "start" | "quickStart" | "continue";
+
+/** What a game or the launcher can remember as the default action for a left click / tap. */
+export type DefaultLaunchMode = "start" | "quickStart";
+
+export type ThemePreference = "system" | "light" | "dark";
+
+export type LauncherSettings = {
+    defaultLaunchMode: DefaultLaunchMode;
+    theme: ThemePreference;
+};
+
+export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
+    defaultLaunchMode: "start",
+    theme: "system",
+};
+
+export type LauncherErrorCode =
+    | "invalid_argument"
+    | "not_found"
+    | "conflict"
+    | "io_error"
+    | "unsupported"
+    | "cancelled"
+    | "denied"
+    | "internal";
+
+export type LauncherError = {
+    code: LauncherErrorCode;
+    message: string;
+};
+
+export type Result<T> =
+    | { ok: true; value: T }
+    | { ok: false; error: LauncherError };
+
+export type LauncherPlatform = "windows" | "macos" | "linux" | "android" | "ios";
+
+export type GameIconUrls = {
+    tile?: string;
+    wide?: string;
+    large?: string;
+};
+
+/**
+ * One installed game as the tile grid sees it.
+ *
+ * `iconUrls` are resolved by the host: the packaged icon when the manifest names one, otherwise
+ * nothing and the tile draws from the title and `accentColor`. Paths never leave the host.
+ */
+export type LibraryGame = {
+    gameId: string;
+    title: string;
+    author: string;
+    version: string;
+    hostApi: number;
+    /** `#rrggbb`, or null when the manifest carries none. */
+    accentColor: string | null;
+    capabilities: {
+        quickStart: boolean;
+    };
+    installedAt: string;
+    /** Absolute directories, shown in the game-info sheet with a reveal action. */
+    installDir: string;
+    saveFilePath: string;
+    /** ISO timestamp of the last launch, or null when the game has not run yet. */
+    lastPlayedAt: string | null;
+    launchCount: number;
+    /** Per-game override; null means the global default applies. */
+    launchModeOverride: DefaultLaunchMode | null;
+    /** What this game resolves to after applying the override and the global default. */
+    effectiveLaunchMode: DefaultLaunchMode;
+    saveCount: number;
+    latestSaveAt: string | null;
+    latestSaveId: string | null;
+    iconUrls: GameIconUrls;
+};
+
+export type LauncherSnapshot = {
+    appVersion: string;
+    platform: LauncherPlatform;
+    /** The directory holding games, saves and settings. Shown in Settings, not written to. */
+    dataDir: string;
+    savesDir: string;
+    gamesDir: string;
+    portable: boolean;
+    settings: LauncherSettings;
+    games: LibraryGame[];
+    runningGameIds: string[];
+};
+
+export type InstallAction = "installed" | "updated" | "reinstalled" | "unchanged";
+
+export type InstallReport =
+    | {
+          ok: true;
+          file: string;
+          gameId: string;
+          title: string;
+          version: string;
+          action: InstallAction;
+      }
+    | {
+          ok: false;
+          file: string;
+          error: LauncherError;
+      };
+
+export type SaveCompatibilityStamp = {
+    protocol: number;
+    storyId: string;
+    storyHash: string;
+    gameVersion: string;
+};
+
+/**
+ * One slot in the launcher's save manager.
+ *
+ * The game itself receives the full record through the Host API; this is the summary a list needs.
+ * `capture` is fetched separately so opening a list with 20 autosaves does not move megabytes
+ * through IPC.
+ */
+export type SaveSlotSummary = {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+    playtimeSeconds?: number;
+    compatibility?: SaveCompatibilityStamp;
+    line?: string;
+    speaker?: string;
+    /** `@autosave.N`, `@locale.restart`, or a plugin-reserved id. */
+    reserved: boolean;
+    autoSaveIndex: number | null;
+};
+
+export type GameRuntimeState = {
+    gameId: string;
+    running: boolean;
+    windowId: number | null;
+};
+
+export type LauncherToast = {
+    kind: "info" | "success" | "error";
+    message: string;
+};
+
+export type LaunchRequest = {
+    gameId: string;
+    mode: LaunchMode;
+    saveId?: string;
+};
+
+/** The object a host exposes as `window.launcher`. */
+export interface LauncherApi {
+    getSnapshot(): Promise<LauncherSnapshot>;
+    installFromDialog(): Promise<InstallReport[]>;
+    installPaths(paths: string[]): Promise<InstallReport[]>;
+    removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean }>>;
+    launchGame(request: LaunchRequest): Promise<Result<null>>;
+    setGameLaunchMode(gameId: string, mode: DefaultLaunchMode | null): Promise<Result<null>>;
+    setSettings(patch: Partial<LauncherSettings>): Promise<Result<LauncherSettings>>;
+    listSaves(gameId: string): Promise<Result<SaveSlotSummary[]>>;
+    readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
+    deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;
+    exportSave(gameId: string): Promise<Result<{ path: string } | null>>;
+    importSave(gameId: string): Promise<Result<{ imported: true; slotCount: number } | null>>;
+    revealSave(gameId: string): Promise<Result<null>>;
+    revealGameFolder(gameId: string): Promise<Result<null>>;
+    revealDataFolder(): Promise<Result<null>>;
+    openExternal(url: string): Promise<Result<null>>;
+    /** Electron only; mobile hosts use their own picker and never need a dropped file's path. */
+    pathForFile(file: unknown): string;
+    onLibraryChanged(listener: () => void): () => void;
+    onGameStateChanged(listener: (state: GameRuntimeState) => void): () => void;
+    onToast(listener: (toast: LauncherToast) => void): () => void;
+}
+
+declare global {
+    interface Window {
+        launcher: LauncherApi;
+    }
+}

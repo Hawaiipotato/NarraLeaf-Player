@@ -1,8 +1,10 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-transparent.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
-  <img alt="NarraLeaf Project" src="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-transparent.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
+    <img alt="NarraLeaf Project" src="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
+  </picture>
+</p>
 
 <h1 align="center">NarraLeaf Player</h1>
 
@@ -12,20 +14,34 @@
 
 NarraLeaf Player runs compiled game packages (`.nlgame`) only. It does not read the editable project packages that Studio works on.
 
-Current progress: P0 contracts and the P1 Studio export pipeline. Studio can produce `.nlgame` packages; the desktop and mobile hosts have not started yet.
+Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. Installers and OS file associations have not been verified in a release build.
 
 ## Layout
 
 ```
-docs/spec/                 P0 contracts: package format, Host API v1, gameId and saves
-packages/host-protocol/    manifest, Host API and shared validation (@narraleaf/player-protocol)
-packages/package-format/   reading, writing and validating .nlgame (@narraleaf/player-format)
+docs/spec/                  P0 contracts: package format, Host API v1, gameId and saves
+docs/design-system.md       Launcher tokens, sizes, copy and i18n rules
+packages/host-protocol/     manifest, Host API and shared validation (@narraleaf/player-protocol)
+packages/package-format/    reading, writing and validating .nlgame (@narraleaf/player-format)
+packages/launcher-protocol/ IPC contract between the launcher page and each host
+packages/launcher-i18n/     en / zh / ja interface copy and translator
+packages/launcher-ui/       React tile launcher shared by every host
+apps/desktop/               Electron host for Windows and macOS
 ```
 
 ## Development
 
+Node 22 is required.
+
 ```sh
 yarn install
+yarn workspace @narraleaf/player-desktop rebuild:native
+yarn dev:desktop
+```
+
+`rebuild:native` builds `better-sqlite3` against the installed Electron ABI. Repeat it after an Electron upgrade.
+
+```sh
 yarn build
 yarn test
 yarn typecheck

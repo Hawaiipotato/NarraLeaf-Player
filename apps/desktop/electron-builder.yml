@@ -1,0 +1,44 @@
+appId: cn.mewbaka.narraleaf.player
+productName: NarraLeaf Player
+copyright: Copyright © NarraLeaf
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**
+  - package.json
+  - "!**/*.map"
+
+asarUnpack:
+  - node_modules/better-sqlite3/**
+  - node_modules/bindings/**
+  - node_modules/file-uri-to-path/**
+
+fileAssociations:
+  - ext: nlgame
+    name: NarraLeaf Player game
+    description: NarraLeaf Player game package
+    mimeType: application/vnd.narraleaf.game
+    role: Viewer
+
+mac:
+  category: public.app-category.games
+  target:
+    - dmg
+    - zip
+
+win:
+  target:
+    - nsis
+
+linux:
+  target:
+    - AppImage
+  category: Game
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false

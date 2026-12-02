@@ -1,0 +1,305 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { BrowserWindow } from "electron";
+import {
+    PLAYER_CAPABILITY,
+    PLAYER_HOST_API_VERSION,
+    PLAYER_HOST_METHOD,
+    type PlayerGameManifest,
+    type PlayerHostError,
+    type PlayerHostMethod,
+    type PlayerHostResponse,
+    type PlayerLaunchOptions,
+} from "@narraleaf/player-protocol";
+import type { PlayerPaths } from "./paths";
+import { gameStorageKey } from "./library";
+import { SaveInputError } from "./save-format";
+import { SaveStoreError, type SaveStoreRegistry } from "./save-store";
+
+/**
+ * The Host API v1 dispatcher for one running game.
+ *
+ * The caller (main/index) has already established which game the request came from by looking at
+ * the sender's origin; this layer never reads a gameId from the request. Every method validates its
+ * own parameters because the game is external input, not because the package is trusted.
+ */
+
+export type GameContext = {
+    gameId: string;
+    manifest: PlayerGameManifest;
+    launchOptions: PlayerLaunchOptions;
+    window: BrowserWindow | null;
+    restart(): void;
+};
+
+export class HostApi {
+    constructor(
+        private readonly options: {
+            paths: PlayerPaths;
+            saves: SaveStoreRegistry;
+            playerVersion: string;
+        },
+    ) {}
+
+    capabilitiesFor(manifest: PlayerGameManifest): string[] {
+        const capabilities = new Set<string>([
+            PLAYER_CAPABILITY.saveFile,
+            PLAYER_CAPABILITY.saveCapture,
+            PLAYER_CAPABILITY.persistence,
+            PLAYER_CAPABILITY.fullscreen,
+            PLAYER_CAPABILITY.windowScale,
+            PLAYER_CAPABILITY.screenshot,
+        ]);
+        if (manifest.capabilities.quickStart === true) {
+            capabilities.add(PLAYER_CAPABILITY.quickStart);
+        }
+        return [...capabilities];
+    }
+
+    hostInfo() {
+        const capabilities = new Set<string>([
+            PLAYER_CAPABILITY.saveFile,
+            PLAYER_CAPABILITY.saveCapture,
+            PLAYER_CAPABILITY.persistence,
+            PLAYER_CAPABILITY.fullscreen,
+            PLAYER_CAPABILITY.windowScale,
+            PLAYER_CAPABILITY.screenshot,
+            PLAYER_CAPABILITY.quickStart,
+        ]);
+        return {
+            protocol: PLAYER_HOST_API_VERSION,
+            playerVersion: this.options.playerVersion,
+            platform: hostPlatform(),
+            capabilities: [...capabilities],
+        };
+    }
+
+    async dispatch(
+        context: GameContext,
+        method: unknown,
+        params: unknown,
+    ): Promise<PlayerHostResponse<unknown>> {
+        try {
+            if (typeof method !== "string" || method.length === 0) {
+                return fail("invalid_argument", "Method name is required");
+            }
+            return await this.run(context, method as PlayerHostMethod, params);
+        } catch (error) {
+            return fail(...toHostError(error));
+        }
+    }
+
+    private async run(
+        context: GameContext,
+        method: PlayerHostMethod,
+        params: unknown,
+    ): Promise<PlayerHostResponse<unknown>> {
+        const store = () => this.options.saves.get(context.gameId);
+        switch (method) {
+            case PLAYER_HOST_METHOD.hostInfo:
+                return ok(this.hostInfo());
+            case PLAYER_HOST_METHOD.launchOptions:
+                return ok(context.launchOptions);
+            case PLAYER_HOST_METHOD.savesList:
+                return ok(store().listHeaders());
+            case PLAYER_HOST_METHOD.savesRead: {
+                const { id } = requireObject(params);
+                return ok(store().read(requireString(id, "id")));
+            }
+            case PLAYER_HOST_METHOD.savesWrite: {
+                const record = requireObject(params);
+                if (!("savedGame" in record) || record.savedGame === undefined) {
+                    return fail("invalid_argument", "savedGame is required");
+                }
+                store().write({
+                    id: record.id,
+                    savedGame: record.savedGame,
+                    capture: record.capture,
+                    metadata: record.metadata,
+                    compatibility: record.compatibility,
+                    playtimeSeconds: record.playtimeSeconds,
+                });
+                return ok({ written: true });
+            }
+            case PLAYER_HOST_METHOD.savesDelete: {
+                const { id } = requireObject(params);
+                return ok({ deleted: store().delete(requireString(id, "id")) });
+            }
+            case PLAYER_HOST_METHOD.savesReadPreview: {
+                const { id } = requireObject(params);
+                return ok(store().readPreviewDataUrl(requireString(id, "id")));
+            }
+            case PLAYER_HOST_METHOD.persistenceGetAll:
+                return ok(store().getAllPersistence());
+            case PLAYER_HOST_METHOD.persistenceGetValue: {
+                const { key } = requireObject(params);
+                return ok(store().getPersistence(requireString(key, "key")));
+            }
+            case PLAYER_HOST_METHOD.persistenceSetValue: {
+                const record = requireObject(params);
+                const key = requireString(record.key, "key");
+                if (!("value" in record)) {
+                    return fail("invalid_argument", "value is required");
+                }
+                store().setPersistence(key, record.value);
+                return ok(null);
+            }
+            case PLAYER_HOST_METHOD.persistenceRemoveValue: {
+                const { key } = requireObject(params);
+                store().removePersistence(requireString(key, "key"));
+                return ok(null);
+            }
+            case PLAYER_HOST_METHOD.windowGetFullscreen:
+                return ok(this.requireWindow(context).isFullScreen());
+            case PLAYER_HOST_METHOD.windowSetFullscreen: {
+                const { fullscreen } = requireObject(params);
+                if (typeof fullscreen !== "boolean") {
+                    return fail("invalid_argument", "fullscreen must be a boolean");
+                }
+                const window = this.requireWindow(context);
+                window.setFullScreen(fullscreen);
+                return ok(null);
+            }
+            case PLAYER_HOST_METHOD.windowGetScale:
+                return ok(this.requireWindow(context).webContents.getZoomFactor());
+            case PLAYER_HOST_METHOD.windowSetScale: {
+                const { scale } = requireObject(params);
+                if (typeof scale !== "number" || !Number.isFinite(scale) || scale < 0.5 || scale > 3) {
+                    return fail("invalid_argument", "scale must be between 0.5 and 3");
+                }
+                this.requireWindow(context).webContents.setZoomFactor(scale);
+                return ok(null);
+            }
+            case PLAYER_HOST_METHOD.appClose: {
+                const window = context.window;
+                if (!window || window.isDestroyed()) {
+                    return fail("not_found", "The game window is gone");
+                }
+                setImmediate(() => window.close());
+                return ok(null);
+            }
+            case PLAYER_HOST_METHOD.appRestart:
+                setImmediate(() => context.restart());
+                return ok(null);
+            case PLAYER_HOST_METHOD.logWrite:
+                this.writeLog(context.gameId, params);
+                return ok(null);
+            case PLAYER_HOST_METHOD.screenshotSave:
+                return await this.captureScreenshot(context);
+            default:
+                return fail("unsupported", `Unknown method: ${String(method)}`);
+        }
+    }
+
+    private requireWindow(context: GameContext): BrowserWindow {
+        if (!context.window || context.window.isDestroyed()) {
+            throw new HostMethodError("not_found", "The game window is gone");
+        }
+        return context.window;
+    }
+
+    private writeLog(gameId: string, params: unknown): void {
+        const record = requireObject(params);
+        const level = record.level;
+        const message = record.message;
+        if (level !== "info" && level !== "warning" && level !== "error") {
+            throw new HostMethodError("invalid_argument", "level must be info, warning or error");
+        }
+        if (typeof message !== "string" || message.length === 0 || message.length > 10_000) {
+            throw new HostMethodError("invalid_argument", "message must be a non-empty string");
+        }
+        const file = path.join(this.options.paths.logsDir, `${gameStorageKey(gameId)}.log`);
+        const line = `${new Date().toISOString()} [${level}] ${message}\n`;
+        try {
+            if (fs.existsSync(file) && fs.statSync(file).size > 2 * 1024 * 1024) {
+                fs.renameSync(file, `${file}.1`);
+            }
+            fs.appendFileSync(file, line, "utf-8");
+        } catch {
+            // Logging is best effort; a full disk must not fail the game's Log node.
+        }
+    }
+
+    private async captureScreenshot(context: GameContext): Promise<PlayerHostResponse<unknown>> {
+        const window = this.requireWindow(context);
+        try {
+            const image = await window.webContents.capturePage();
+            const directory = path.join(this.options.paths.screenshotsDir, gameStorageKey(context.gameId));
+            fs.mkdirSync(directory, { recursive: true });
+            const file = path.join(directory, `${timestampForFileName()}.png`);
+            fs.writeFileSync(file, image.toPNG());
+            return ok({ outcome: "saved", path: file, error: null });
+        } catch (error) {
+            return ok({
+                outcome: "failed",
+                path: null,
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }
+}
+
+class HostMethodError extends Error {
+    constructor(readonly code: PlayerHostError["code"], message: string) {
+        super(message);
+        this.name = "HostMethodError";
+    }
+}
+
+function ok<T>(result: T): PlayerHostResponse<T> {
+    return { ok: true, result };
+}
+
+function fail(code: PlayerHostError["code"], message: string): PlayerHostResponse<never> {
+    return { ok: false, error: { code, message } };
+}
+
+function toHostError(error: unknown): [PlayerHostError["code"], string] {
+    if (error instanceof HostMethodError) {
+        return [error.code, error.message];
+    }
+    if (error instanceof SaveInputError) {
+        return ["invalid_argument", error.message];
+    }
+    if (error instanceof SaveStoreError) {
+        if (error.code === "unsupported") {
+            return ["unsupported", error.message];
+        }
+        if (error.code === "conflict") {
+            return ["conflict", error.message];
+        }
+        if (error.code === "corrupt") {
+            return ["io_error", error.message];
+        }
+        return ["io_error", error.message];
+    }
+    return ["internal", error instanceof Error ? error.message : "Unknown error"];
+}
+
+function requireObject(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new HostMethodError("invalid_argument", "Parameters must be an object");
+    }
+    return value as Record<string, unknown>;
+}
+
+function requireString(value: unknown, field: string): string {
+    if (typeof value !== "string" || value.length === 0) {
+        throw new HostMethodError("invalid_argument", `${field} must be a non-empty string`);
+    }
+    return value;
+}
+
+function hostPlatform(): "windows" | "macos" | "linux" {
+    if (process.platform === "win32") {
+        return "windows";
+    }
+    if (process.platform === "darwin") {
+        return "macos";
+    }
+    return "linux";
+}
+
+function timestampForFileName(): string {
+    return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").replace("Z", "");
+}

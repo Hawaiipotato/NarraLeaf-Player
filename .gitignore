@@ -5,3 +5,5 @@ coverage/
 .yarn/cache/
 *.tsbuildinfo
 .DS_Store
+out/
+release/

@@ -1,0 +1,535 @@
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import Database from "better-sqlite3";
+import type { PlayerSaveHeader, PlayerSaveRecord } from "@narraleaf/player-protocol";
+import {
+    buildStoredRecord,
+    captureToDataUrl,
+    headerToPublic,
+    headerToSaveRecord,
+    normalizeJsonValue,
+    normalizePlaytimeSeconds,
+    normalizeSaveId,
+    normalizeUserMetadata,
+    parseCaptureDataUrl,
+    parseStoredHeader,
+    readCompatibilityStamp,
+    SAVE_APPLICATION_ID,
+    SAVE_FILE_EXTENSION,
+    SAVE_SCHEMA_VERSION,
+    SaveInputError,
+    type StoredSaveHeader,
+} from "./save-format";
+import { t } from "./i18n";
+
+/**
+ * One `.nlsave` file: saves, screenshots and persistence for one gameId.
+ *
+ * The file is ordinary SQLite with a known `application_id`, so a reader can tell a wrong file
+ * (`application_id` mismatch) from a damaged one (`integrity_check`). Journal mode is DELETE, not
+ * WAL: the platform file browsers on iOS expose `Documents/Saves`, and a player who copies the
+ * `.nlsave` away must not silently leave the last few autosaves behind in `-wal` sidecars.
+ */
+
+export type SaveStoreErrorCode = "corrupt" | "unsupported" | "io" | "conflict";
+
+export class SaveStoreError extends Error {
+    constructor(readonly code: SaveStoreErrorCode, message: string) {
+        super(message);
+        this.name = "SaveStoreError";
+    }
+}
+
+export type SaveSummary = {
+    count: number;
+    latestUpdatedAt: string | null;
+    latestSaveId: string | null;
+};
+
+export class SaveStore {
+    private database: Database.Database | null = null;
+
+    constructor(
+        readonly gameId: string,
+        readonly filePath: string,
+        private readonly backupsDir: string,
+        private readonly playerVersion: string,
+    ) {}
+
+    static fileNameFor(gameId: string): string {
+        const [publisher = "", game = ""] = gameId.replace(/^@/, "").split("/");
+        return `${publisher}__${game}${SAVE_FILE_EXTENSION}`;
+    }
+
+    open(): this {
+        if (this.database) {
+            return this;
+        }
+        fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+        fs.mkdirSync(this.backupsDir, { recursive: true });
+        const isNew = !fs.existsSync(this.filePath);
+        let database: Database.Database;
+        try {
+            database = new Database(this.filePath);
+        } catch (error) {
+            throw new SaveStoreError("io", `无法打开存档文件：${error instanceof Error ? error.message : String(error)}`);
+        }
+        try {
+            database.pragma("journal_mode = DELETE");
+            database.pragma("synchronous = NORMAL");
+            database.pragma("foreign_keys = ON");
+            if (isNew || isEmptyDatabase(database)) {
+                database.pragma(`application_id = ${SAVE_APPLICATION_ID}`);
+                database.pragma(`user_version = ${SAVE_SCHEMA_VERSION}`);
+                initializeSchema(database);
+                writeMeta(database, "schemaVersion", String(SAVE_SCHEMA_VERSION));
+                writeMeta(database, "gameId", this.gameId);
+                writeMeta(database, "createdAt", new Date().toISOString());
+            } else {
+                verifyDatabaseIdentity(database, this.gameId);
+                initializeSchema(database);
+            }
+            const currentVersion = database.pragma("user_version", { simple: true }) as number;
+            if (currentVersion > SAVE_SCHEMA_VERSION) {
+                throw new SaveStoreError("unsupported", t("errors.saveNewer"));
+            }
+            if (currentVersion < SAVE_SCHEMA_VERSION) {
+                database.pragma(`user_version = ${SAVE_SCHEMA_VERSION}`);
+            }
+            writeMeta(database, "lastPlayerVersion", this.playerVersion);
+            this.database = database;
+            return this;
+        } catch (error) {
+            database.close();
+            if (error instanceof SaveStoreError) {
+                throw error;
+            }
+            throw new SaveStoreError("corrupt", `存档文件无法读取：${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+
+    close(): void {
+        this.database?.close();
+        this.database = null;
+    }
+
+    isOpen(): boolean {
+        return this.database !== null;
+    }
+
+    summary(): SaveSummary {
+        const database = this.requireDatabase();
+        const row = database.prepare(
+            "SELECT COUNT(*) AS count, MAX(updated_at) AS latest FROM slots",
+        ).get() as { count: number; latest: number | null };
+        let latestSaveId: string | null = null;
+        if (row.latest !== null) {
+            const latest = database.prepare(
+                "SELECT id FROM slots ORDER BY updated_at DESC LIMIT 1",
+            ).get() as { id: string } | undefined;
+            latestSaveId = latest?.id ?? null;
+        }
+        return {
+            count: row.count,
+            latestUpdatedAt: row.latest === null ? null : new Date(row.latest).toISOString(),
+            latestSaveId,
+        };
+    }
+
+    listHeaders(): PlayerSaveHeader[] {
+        const database = this.requireDatabase();
+        const rows = database.prepare(
+            "SELECT header_json FROM slots ORDER BY updated_at DESC",
+        ).all() as { header_json: string }[];
+        const headers: PlayerSaveHeader[] = [];
+        for (const row of rows) {
+            try {
+                headers.push(headerToPublic(parseStoredHeader(JSON.parse(row.header_json))));
+            } catch {
+                // One damaged row must not erase the rest of the save list from the UI.
+            }
+        }
+        return headers;
+    }
+
+    read(id: string): PlayerSaveRecord | null {
+        const database = this.requireDatabase();
+        const row = database.prepare(
+            "SELECT header_json, saved_game_json, capture, capture_mime FROM slots WHERE id = ?",
+        ).get(normalizeSaveId(id)) as {
+            header_json: string;
+            saved_game_json: string;
+            capture: Buffer | null;
+            capture_mime: string | null;
+        } | undefined;
+        if (!row) {
+            return null;
+        }
+        const header = parseStoredHeader(JSON.parse(row.header_json));
+        let savedGame: unknown;
+        try {
+            savedGame = JSON.parse(row.saved_game_json);
+        } catch {
+            throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+        }
+        const capture = row.capture && row.capture_mime
+            ? { bytes: row.capture, mime: row.capture_mime }
+            : null;
+        return headerToSaveRecord(header, savedGame, capture);
+    }
+
+    readPreviewDataUrl(id: string): string | null {
+        const database = this.requireDatabase();
+        const row = database.prepare(
+            "SELECT capture, capture_mime FROM slots WHERE id = ?",
+        ).get(normalizeSaveId(id)) as { capture: Buffer | null; capture_mime: string | null } | undefined;
+        if (!row?.capture || !row.capture_mime) {
+            return null;
+        }
+        return captureToDataUrl({ bytes: row.capture, mime: row.capture_mime });
+    }
+
+    write(input: {
+        id: unknown;
+        savedGame: unknown;
+        capture: unknown;
+        metadata: unknown;
+        compatibility: unknown;
+        playtimeSeconds: unknown;
+    }): void {
+        const database = this.requireDatabase();
+        const id = normalizeSaveId(input.id);
+        const capture = parseCaptureDataUrl(input.capture);
+        const user = normalizeUserMetadata(input.metadata);
+        const compatibility = readCompatibilityStamp(input.compatibility);
+        const playtimeSeconds = normalizePlaytimeSeconds(input.playtimeSeconds);
+        const previous = database.prepare(
+            "SELECT header_json FROM slots WHERE id = ?",
+        ).get(id) as { header_json: string } | undefined;
+        let previousCreatedAt: string | null = null;
+        if (previous) {
+            try {
+                previousCreatedAt = parseStoredHeader(JSON.parse(previous.header_json)).createdAt;
+            } catch {
+                previousCreatedAt = null;
+            }
+        }
+        const record = buildStoredRecord({
+            id,
+            savedGame: input.savedGame,
+            capture,
+            user,
+            compatibility,
+            playtimeSeconds,
+            now: new Date().toISOString(),
+            previousCreatedAt,
+        });
+        const statement = database.prepare(`
+            INSERT INTO slots (id, header_json, saved_game_json, capture, capture_mime, updated_at)
+            VALUES (@id, @header_json, @saved_game_json, @capture, @capture_mime, @updated_at)
+            ON CONFLICT(id) DO UPDATE SET
+                header_json = excluded.header_json,
+                saved_game_json = excluded.saved_game_json,
+                capture = excluded.capture,
+                capture_mime = excluded.capture_mime,
+                updated_at = excluded.updated_at
+        `);
+        database.transaction(() => {
+            statement.run({
+                id,
+                header_json: JSON.stringify(record.header),
+                saved_game_json: record.savedGameJson,
+                capture: record.capture ? Buffer.from(record.capture.bytes) : null,
+                capture_mime: record.capture?.mime ?? null,
+                updated_at: record.updatedAtMs,
+            });
+        })();
+    }
+
+    delete(id: string): boolean {
+        const database = this.requireDatabase();
+        const result = database.prepare("DELETE FROM slots WHERE id = ?").run(normalizeSaveId(id));
+        return result.changes > 0;
+    }
+
+    getAllPersistence(): Record<string, unknown> {
+        const database = this.requireDatabase();
+        const rows = database.prepare("SELECT key, value_json FROM persistence").all() as {
+            key: string;
+            value_json: string;
+        }[];
+        const values: Record<string, unknown> = {};
+        for (const row of rows) {
+            try {
+                values[row.key] = JSON.parse(row.value_json);
+            } catch {
+                // Same rule as headers: a damaged entry does not take its neighbours down.
+            }
+        }
+        return values;
+    }
+
+    getPersistence(key: string): unknown {
+        const database = this.requireDatabase();
+        const row = database.prepare(
+            "SELECT value_json FROM persistence WHERE key = ?",
+        ).get(requirePersistenceKey(key)) as { value_json: string } | undefined;
+        if (!row) {
+            return null;
+        }
+        try {
+            return JSON.parse(row.value_json);
+        } catch {
+            return null;
+        }
+    }
+
+    setPersistence(key: string, value: unknown): void {
+        const database = this.requireDatabase();
+        const safeKey = requirePersistenceKey(key);
+        const normalized = normalizeJsonValue(value, "persistence value", 5 * 1024 * 1024);
+        database.prepare(`
+            INSERT INTO persistence (key, value_json) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+        `).run(safeKey, JSON.stringify(normalized));
+    }
+
+    removePersistence(key: string): void {
+        const database = this.requireDatabase();
+        database.prepare("DELETE FROM persistence WHERE key = ?").run(requirePersistenceKey(key));
+    }
+
+    /** A consistent copy of the whole file, usable while the game is running. */
+    exportTo(destination: string): void {
+        const database = this.requireDatabase();
+        if (path.resolve(destination) === path.resolve(this.filePath)) {
+            throw new SaveStoreError("conflict", t("errors.savePathSelf"));
+        }
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.rmSync(destination, { force: true });
+        const literal = destination.replace(/'/g, "''");
+        database.exec(`VACUUM INTO '${literal}'`);
+        validateSaveFile(destination, this.gameId);
+    }
+
+    /**
+     * Replace this game's save file with an imported one.
+     *
+     * Validation happens on a copy, never on the file the user picked. The live file is backed up
+     * with `VACUUM INTO` before it is closed and replaced.
+     */
+    importFrom(sourcePath: string): SaveSummary {
+        const temporary = path.join(path.dirname(this.filePath), `.import-${randomUUID()}.tmp`);
+        fs.copyFileSync(sourcePath, temporary);
+        try {
+            validateSaveFile(temporary, this.gameId);
+            if (fs.existsSync(this.filePath)) {
+                const backup = path.join(
+                    this.backupsDir,
+                    `${path.basename(this.filePath, SAVE_FILE_EXTENSION)}-${timestampForFileName()}-${randomUUID().slice(0, 6)}.nlsave`,
+                );
+                this.exportTo(backup);
+            }
+            this.close();
+            const oldPath = `${this.filePath}.old-${randomUUID()}`;
+            const hadOld = fs.existsSync(this.filePath);
+            if (hadOld) {
+                fs.renameSync(this.filePath, oldPath);
+            }
+            try {
+                fs.renameSync(temporary, this.filePath);
+            } catch (error) {
+                if (hadOld) {
+                    fs.renameSync(oldPath, this.filePath);
+                }
+                throw error;
+            }
+            if (hadOld) {
+                fs.rmSync(oldPath, { force: true });
+            }
+            this.open();
+            return this.summary();
+        } finally {
+            fs.rmSync(temporary, { force: true });
+        }
+    }
+
+    private requireDatabase(): Database.Database {
+        if (!this.database) {
+            this.open();
+        }
+        return this.database as Database.Database;
+    }
+}
+
+export class SaveStoreRegistry {
+    private readonly stores = new Map<string, SaveStore>();
+
+    constructor(
+        private readonly savesDir: string,
+        private readonly backupsDir: string,
+        private readonly playerVersion: string,
+    ) {}
+
+    filePathFor(gameId: string): string {
+        return path.join(this.savesDir, SaveStore.fileNameFor(gameId));
+    }
+
+    hasFile(gameId: string): boolean {
+        return fs.existsSync(this.filePathFor(gameId));
+    }
+
+    get(gameId: string): SaveStore {
+        const existing = this.stores.get(gameId);
+        if (existing) {
+            return existing.open();
+        }
+        const store = new SaveStore(
+            gameId,
+            this.filePathFor(gameId),
+            this.backupsDir,
+            this.playerVersion,
+        ).open();
+        this.stores.set(gameId, store);
+        return store;
+    }
+
+    /** A summary without creating a file for a game that has never saved. */
+    peek(gameId: string): SaveSummary {
+        if (!this.hasFile(gameId) && !this.stores.has(gameId)) {
+            return { count: 0, latestUpdatedAt: null, latestSaveId: null };
+        }
+        return this.get(gameId).summary();
+    }
+
+    close(gameId: string): void {
+        this.stores.get(gameId)?.close();
+        this.stores.delete(gameId);
+    }
+
+    closeAll(): void {
+        for (const store of this.stores.values()) {
+            store.close();
+        }
+        this.stores.clear();
+    }
+}
+
+function initializeSchema(database: Database.Database): void {
+    database.exec(`
+        CREATE TABLE IF NOT EXISTS meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS slots (
+            id              TEXT PRIMARY KEY,
+            header_json     TEXT NOT NULL,
+            saved_game_json TEXT NOT NULL,
+            capture         BLOB,
+            capture_mime    TEXT,
+            updated_at      INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS slots_updated_at ON slots(updated_at DESC);
+        CREATE TABLE IF NOT EXISTS persistence (
+            key        TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL
+        );
+    `);
+}
+
+function isEmptyDatabase(database: Database.Database): boolean {
+    const row = database.prepare(
+        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    ).get() as { count: number };
+    return row.count === 0;
+}
+
+function verifyDatabaseIdentity(database: Database.Database, gameId: string): void {
+    const applicationId = database.pragma("application_id", { simple: true }) as number;
+    if (applicationId !== SAVE_APPLICATION_ID) {
+        throw new SaveStoreError("corrupt", t("errors.saveNotSave"));
+    }
+    const version = database.pragma("user_version", { simple: true }) as number;
+    if (version > SAVE_SCHEMA_VERSION) {
+        throw new SaveStoreError("unsupported", t("errors.saveNewer"));
+    }
+    const storedGameId = readMeta(database, "gameId");
+    if (storedGameId !== null && storedGameId !== gameId) {
+        throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
+    }
+    if (!storedGameId) {
+        writeMeta(database, "gameId", gameId);
+    }
+    writeMeta(database, "schemaVersion", String(SAVE_SCHEMA_VERSION));
+}
+
+function writeMeta(database: Database.Database, key: string, value: string): void {
+    database.prepare(`
+        INSERT INTO meta (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, value);
+}
+
+function readMeta(database: Database.Database, key: string): string | null {
+    const row = database.prepare("SELECT value FROM meta WHERE key = ?").get(key) as
+        | { value: string }
+        | undefined;
+    return row?.value ?? null;
+}
+
+function requirePersistenceKey(value: unknown): string {
+    if (typeof value !== "string" || value.length === 0 || value.length > 512) {
+        throw new SaveInputError("Invalid persistence key");
+    }
+    return value;
+}
+
+/** Validate a candidate `.nlsave` without modifying it. */
+export function validateSaveFile(filePath: string, expectedGameId: string): SaveSummary {
+    let database: Database.Database;
+    try {
+        database = new Database(filePath, { readonly: true, fileMustExist: true });
+    } catch (error) {
+        throw new SaveStoreError("corrupt", `无法打开存档文件：${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+        const applicationId = database.pragma("application_id", { simple: true }) as number;
+        if (applicationId !== SAVE_APPLICATION_ID) {
+            throw new SaveStoreError("corrupt", t("errors.saveNotSave"));
+        }
+        const version = database.pragma("user_version", { simple: true }) as number;
+        if (version > SAVE_SCHEMA_VERSION) {
+            throw new SaveStoreError("unsupported", t("errors.saveNewer"));
+        }
+        const integrity = database.pragma("integrity_check", { simple: true }) as string;
+        if (integrity !== "ok") {
+            throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+        }
+        const storedGameId = readMeta(database, "gameId");
+        if (storedGameId !== expectedGameId) {
+            throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
+        }
+        const row = database.prepare(
+            "SELECT COUNT(*) AS count, MAX(updated_at) AS latest FROM slots",
+        ).get() as { count: number; latest: number | null };
+        let latestSaveId: string | null = null;
+        if (row.latest !== null) {
+            const latest = database.prepare(
+                "SELECT id FROM slots ORDER BY updated_at DESC LIMIT 1",
+            ).get() as { id: string } | undefined;
+            latestSaveId = latest?.id ?? null;
+        }
+        return {
+            count: row.count,
+            latestUpdatedAt: row.latest === null ? null : new Date(row.latest).toISOString(),
+            latestSaveId,
+        };
+    } finally {
+        database.close();
+    }
+}
+
+function timestampForFileName(): string {
+    return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").replace("Z", "");
+}

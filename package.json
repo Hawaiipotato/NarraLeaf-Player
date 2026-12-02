@@ -5,10 +5,14 @@
   "license": "MPL-2.0",
   "packageManager": "yarn@4.10.3",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "scripts": {
     "build": "yarn workspaces foreach -A -pt run build",
+    "build:packages": "yarn workspace @narraleaf/player-protocol build && yarn workspace @narraleaf/player-format build && yarn workspace @narraleaf/player-launcher-i18n build && yarn workspace @narraleaf/player-launcher-protocol build",
+    "dev:desktop": "yarn build:packages && yarn workspace @narraleaf/player-desktop dev",
+    "dist:desktop": "yarn build:packages && yarn workspace @narraleaf/player-desktop dist",
     "test": "yarn workspaces foreach -A -pt run test",
     "typecheck": "yarn build && yarn workspaces foreach -A -pt run typecheck"
   },
