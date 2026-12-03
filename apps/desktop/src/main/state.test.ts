@@ -29,6 +29,30 @@ describe("SettingsStore", () => {
     });
 });
 
+describe("SettingsStore save directory", () => {
+    it("persists a chosen directory without exposing it as a page setting", () => {
+        const file = path.join(dir, "settings.json");
+        const chosen = path.join(dir, "Synced Saves");
+        const store = new SettingsStore(file);
+        expect(store.getSavesDirectory()).toBeNull();
+        store.setSavesDirectory(chosen);
+        store.update({ theme: "dark" });
+        const reopened = new SettingsStore(file);
+        expect(reopened.getSavesDirectory()).toBe(chosen);
+        expect(reopened.get()).not.toHaveProperty("savesDirectory");
+        reopened.setSavesDirectory(null);
+        expect(JSON.parse(fs.readFileSync(file, "utf-8"))).not.toHaveProperty("savesDirectory");
+    });
+
+    it("ignores a relative or malformed directory", () => {
+        const file = path.join(dir, "settings.json");
+        fs.writeFileSync(file, JSON.stringify({ savesDirectory: "saves" }));
+        expect(new SettingsStore(file).getSavesDirectory()).toBeNull();
+        fs.writeFileSync(file, JSON.stringify({ savesDirectory: 42 }));
+        expect(new SettingsStore(file).getSavesDirectory()).toBeNull();
+    });
+});
+
 describe("LibraryStateStore layout", () => {
     it("starts without a stored layout", () => {
         expect(new LibraryStateStore(path.join(dir, "library.json")).getLayout()).toBeNull();

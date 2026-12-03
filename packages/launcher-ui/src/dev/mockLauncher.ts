@@ -4,7 +4,7 @@
  * It is installed only by the dev entry, only when no host has provided `window.launcher`, so the
  * Electron window and the mobile shells never see it. URL parameters pick a scenario:
  * `?empty` for an empty library, `?platform=windows` for the non-macOS frame, `?static` to start with
- * live tiles off.
+ * live tiles off, `?saves-missing` for a chosen save folder whose drive is unplugged.
  */
 import {
     normalizeLayout,
@@ -129,6 +129,8 @@ export function installMockLauncher(): void {
             { id: "later", name: "", tiles: [{ gameId: "@sakura/sakura-school", size: "large" }] },
         ],
     }, hints());
+    const defaultSavesDir = "/Users/demo/Library/Application Support/NarraLeaf Player/saves";
+    let savesDir = params.has("saves-missing") ? "/Volumes/Backup/NarraLeaf Saves" : defaultSavesDir;
     let running: string[] = params.has("empty") ? [] : ["@lantern/lantern-hours"];
     const listeners = { library: new Set<() => void>(), game: new Set<(state: never) => void>(), toast: new Set<(toast: never) => void>() };
 
@@ -143,7 +145,14 @@ export function installMockLauncher(): void {
         appVersion: "0.1.0",
         platform,
         dataDir: "/Users/demo/Library/Application Support/NarraLeaf Player",
-        savesDir: "/Users/demo/Library/Application Support/NarraLeaf Player/saves",
+        savesDir,
+        saveLocation: {
+            path: savesDir,
+            defaultPath: defaultSavesDir,
+            custom: savesDir !== defaultSavesDir,
+            available: !params.has("saves-missing") || savesDir === defaultSavesDir,
+            changeable: true,
+        },
         gamesDir: "/Users/demo/Library/Application Support/NarraLeaf Player/games",
         portable: params.has("portable"),
         settings,
@@ -184,6 +193,17 @@ export function installMockLauncher(): void {
             layout = normalizeLayout(next, hints());
             return ok(layout);
         },
+        chooseSaveLocation: () => {
+            savesDir = "/Users/demo/Dropbox/NarraLeaf Saves";
+            emitLibrary();
+            return ok({ path: savesDir, moved: 4, conflicts: 1 });
+        },
+        resetSaveLocation: () => {
+            savesDir = defaultSavesDir;
+            emitLibrary();
+            return ok({ path: savesDir, moved: 4, conflicts: 0 });
+        },
+        revealSaveLocation: () => ok(null),
         listSaves: () => ok(slots),
         readSavePreview: (_gameId, id) => ok(id === "slot-2" ? null : art("#1f3a4a", "#0b0d12", id)),
         deleteSave: () => ok({ deleted: true }),

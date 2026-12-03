@@ -249,6 +249,12 @@ function registerIpc(active: AppController): void {
         resultHandler(active, (event, patch: unknown) => active.setSettings(parseSettingsPatch(patch))));
     ipcMain.handle(LAUNCHER_CHANNEL.setLayout,
         resultHandler(active, (event, layout: unknown) => active.setLayout(layout)));
+    ipcMain.handle(LAUNCHER_CHANNEL.chooseSaveLocation,
+        resultHandler(active, () => active.chooseSaveLocation()));
+    ipcMain.handle(LAUNCHER_CHANNEL.resetSaveLocation,
+        resultHandler(active, () => active.resetSaveLocation()));
+    ipcMain.handle(LAUNCHER_CHANNEL.revealSaveLocation,
+        resultHandler(active, () => active.revealSaveLocation()));
     ipcMain.handle(LAUNCHER_CHANNEL.listSaves,
         resultHandler(active, (event, gameId: unknown) => active.listSaves(requireString(gameId))));
     ipcMain.handle(LAUNCHER_CHANNEL.readSavePreview,

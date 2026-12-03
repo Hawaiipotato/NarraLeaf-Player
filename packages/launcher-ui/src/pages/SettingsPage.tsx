@@ -1,8 +1,13 @@
-import type { ReactNode } from "react";
-import { FolderOpen } from "lucide-react";
-import type { LauncherSettings, LauncherSnapshot } from "@narraleaf/player-launcher-protocol";
+import { useState, type ReactNode } from "react";
+import { FolderInput, FolderOpen, RotateCcw } from "lucide-react";
+import type {
+    LauncherSettings,
+    LauncherSnapshot,
+    Result,
+    SaveLocationChange,
+} from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
-import { t } from "../i18n";
+import { t, tn } from "../i18n";
 import { Button, InfoField, Select, TEXT } from "../ui/controls";
 import { cn } from "../ui/cn";
 
@@ -15,6 +20,7 @@ export function SettingsPage(props: {
     snapshot: LauncherSnapshot;
     onUpdate: (patch: Partial<LauncherSettings>) => Promise<void>;
     notify: (kind: "info" | "success" | "error", message: string) => void;
+    onChanged: () => void;
 }) {
     const { snapshot } = props;
     const settings = snapshot.settings;
@@ -97,6 +103,9 @@ export function SettingsPage(props: {
                             {t("settings.openFolder")}
                         </Button>
                     </SettingRow>
+                    {snapshot.saveLocation.changeable ? (
+                        <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />
+                    ) : null}
                 </Section>
 
                 <Section title={t("settings.about")}>
@@ -107,6 +116,98 @@ export function SettingsPage(props: {
                 </Section>
             </div>
         </div>
+    );
+}
+
+/**
+ * Where saves live. Moving them is a host flow (folder picker, conflict question, the move itself),
+ * so the page only starts it and reports the outcome. Busy while a move runs, since a second click
+ * would race the first.
+ */
+function SaveLocationRow(props: {
+    snapshot: LauncherSnapshot;
+    notify: (kind: "info" | "success" | "error", message: string) => void;
+    onChanged: () => void;
+}) {
+    const location = props.snapshot.saveLocation;
+    const [busy, setBusy] = useState(false);
+    const running = props.snapshot.runningGameIds.length > 0;
+
+    const run = async (action: () => Promise<Result<SaveLocationChange | null>>): Promise<void> => {
+        setBusy(true);
+        try {
+            const result = await action();
+            if (!result.ok) {
+                props.notify("error", result.error.message);
+            } else if (result.value) {
+                props.notify(
+                    "success",
+                    result.value.moved > 0
+                        ? tn("settings.saveLocationMoved", result.value.moved)
+                        : t("settings.saveLocationChanged"),
+                );
+                if (result.value.conflicts > 0) {
+                    props.notify("info", tn("settings.saveLocationConflicts", result.value.conflicts));
+                }
+            }
+        } catch {
+            props.notify("error", t("errors.saveLocationMoveFailed"));
+        } finally {
+            setBusy(false);
+            props.onChanged();
+        }
+    };
+
+    return (
+        <SettingRow
+            label={t("settings.saveLocation")}
+            description={t("settings.saveLocationHelp")}
+            note={[
+                ...(location.available ? [] : [t("settings.saveLocationUnavailable")]),
+                // Says why the buttons below are disabled.
+                ...(running ? [t("errors.saveLocationGameRunning")] : []),
+            ]}
+            below={<code className="nl-selectable-text mt-2 block break-all font-mono text-xs text-fg-muted">{location.path}</code>}
+        >
+            <Button
+                size="md"
+                variant="secondary"
+                fullWidth
+                disabled={busy || running}
+                onClick={() => void run(() => getLauncher().chooseSaveLocation())}
+            >
+                <FolderInput className="h-4 w-4" />
+                {t("settings.saveLocationChange")}
+            </Button>
+            <Button
+                size="md"
+                variant="secondary"
+                fullWidth
+                disabled={!location.available}
+                onClick={async () => {
+                    const result = await getLauncher().revealSaveLocation();
+                    if (!result.ok) {
+                        props.notify("error", result.error.message);
+                    }
+                }}
+            >
+                <FolderOpen className="h-4 w-4" />
+                {t("settings.openFolder")}
+            </Button>
+            {location.custom ? (
+                <Button
+                    size="md"
+                    variant="ghost"
+                    fullWidth
+                    disabled={busy || running}
+                    onClick={() => void run(() => getLauncher().resetSaveLocation())}
+                    data-tip={location.defaultPath}
+                >
+                    <RotateCcw className="h-4 w-4" />
+                    {t("settings.saveLocationReset")}
+                </Button>
+            ) : null}
+        </SettingRow>
     );
 }
 
@@ -123,7 +224,8 @@ function Section(props: { title: string; first?: boolean; children: ReactNode })
 function SettingRow(props: {
     label: string;
     description?: string;
-    note?: string | undefined;
+    /** Warnings under the description, one per line. */
+    note?: string | readonly string[] | undefined;
     below?: ReactNode;
     children: ReactNode;
 }) {
@@ -133,7 +235,9 @@ function SettingRow(props: {
                 <div className="flex min-w-0 grow basis-64 flex-col gap-1">
                     <span className="text-sm text-fg">{props.label}</span>
                     {props.description ? <span className="text-xs text-fg-subtle">{props.description}</span> : null}
-                    {props.note ? <span className="text-xs text-warning">{props.note}</span> : null}
+                    {(typeof props.note === "string" ? [props.note] : props.note ?? []).map(line => (
+                        <span key={line} className="text-xs text-warning">{line}</span>
+                    ))}
                 </div>
                 <div className="ml-auto flex w-56 max-w-full flex-col items-end gap-1">{props.children}</div>
             </div>

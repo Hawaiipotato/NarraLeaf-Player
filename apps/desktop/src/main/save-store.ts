@@ -22,6 +22,7 @@ import {
     type StoredSaveHeader,
 } from "./save-format";
 import { t } from "./i18n";
+import { backupsDirFor, isDirectoryAvailable } from "./save-location";
 
 /**
  * One `.nlsave` file: saves, screenshots and persistence for one gameId.
@@ -381,12 +382,37 @@ export class SaveStore {
 
 export class SaveStoreRegistry {
     private readonly stores = new Map<string, SaveStore>();
+    private savesDir: string;
 
     constructor(
-        private readonly savesDir: string,
-        private readonly backupsDir: string,
+        savesDir: string,
         private readonly playerVersion: string,
-    ) {}
+    ) {
+        this.savesDir = savesDir;
+    }
+
+    get directory(): string {
+        return this.savesDir;
+    }
+
+    get backupsDirectory(): string {
+        return backupsDirFor(this.savesDir);
+    }
+
+    /**
+     * Whether the directory exists. A chosen directory on an unplugged drive is reported missing
+     * rather than recreated, because a fresh empty folder in its place would quietly start a second
+     * set of saves.
+     */
+    isAvailable(): boolean {
+        return isDirectoryAvailable(this.savesDir);
+    }
+
+    /** Points at another directory. Closes every open file first; callers move the files. */
+    setDirectory(savesDir: string): void {
+        this.closeAll();
+        this.savesDir = savesDir;
+    }
 
     filePathFor(gameId: string): string {
         return path.join(this.savesDir, SaveStore.fileNameFor(gameId));
@@ -401,10 +427,13 @@ export class SaveStoreRegistry {
         if (existing) {
             return existing.open();
         }
+        if (!this.isAvailable()) {
+            throw new SaveStoreError("io", t("errors.saveLocationUnavailable"));
+        }
         const store = new SaveStore(
             gameId,
             this.filePathFor(gameId),
-            this.backupsDir,
+            this.backupsDirectory,
             this.playerVersion,
         ).open();
         this.stores.set(gameId, store);

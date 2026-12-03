@@ -371,7 +371,7 @@ export function App() {
                         onLayoutChange={layout => void applyLayout(layout)}
                     />
                 ) : (
-                    <SettingsPage snapshot={snapshot} onUpdate={updateSettings} notify={notify} />
+                    <SettingsPage snapshot={snapshot} onUpdate={updateSettings} notify={notify} onChanged={() => void refresh()} />
                 )}
             </AppShell>
 

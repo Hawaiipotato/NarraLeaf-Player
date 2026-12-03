@@ -48,9 +48,17 @@ type LibraryStateFile = {
 
 export class SettingsStore {
     private settings: LauncherSettings;
+    /**
+     * A save directory the player chose, absolute, or null for the default. Kept out of
+     * `LauncherSettings` because it is never patched from the page: changing it moves files and is
+     * a host flow of its own.
+     */
+    private savesDirectory: string | null;
 
     constructor(private readonly file: string) {
-        this.settings = normalizeSettings(readJsonFile<unknown>(file, null));
+        const raw = readJsonFile<unknown>(file, null);
+        this.settings = normalizeSettings(raw);
+        this.savesDirectory = normalizeSavesDirectory(raw);
     }
 
     get(): LauncherSettings {
@@ -59,9 +67,30 @@ export class SettingsStore {
 
     update(patch: Partial<LauncherSettings>): LauncherSettings {
         this.settings = normalizeSettings({ ...this.settings, ...patch });
-        writeJsonFileAtomic(this.file, this.settings);
+        this.save();
         return this.get();
     }
+
+    getSavesDirectory(): string | null {
+        return this.savesDirectory;
+    }
+
+    setSavesDirectory(directory: string | null): void {
+        this.savesDirectory = directory;
+        this.save();
+    }
+
+    private save(): void {
+        writeJsonFileAtomic(this.file, {
+            ...this.settings,
+            ...(this.savesDirectory ? { savesDirectory: this.savesDirectory } : {}),
+        });
+    }
+}
+
+function normalizeSavesDirectory(value: unknown): string | null {
+    const directory = value && typeof value === "object" ? (value as Record<string, unknown>).savesDirectory : undefined;
+    return typeof directory === "string" && path.isAbsolute(directory) ? path.normalize(directory) : null;
 }
 
 export class LibraryStateStore {

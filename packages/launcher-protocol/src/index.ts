@@ -19,6 +19,9 @@ export const LAUNCHER_CHANNEL = {
     setGameLaunchMode: "launcher:setGameLaunchMode",
     setSettings: "launcher:setSettings",
     setLayout: "launcher:setLayout",
+    chooseSaveLocation: "launcher:chooseSaveLocation",
+    resetSaveLocation: "launcher:resetSaveLocation",
+    revealSaveLocation: "launcher:revealSaveLocation",
     listSaves: "launcher:listSaves",
     readSavePreview: "launcher:readSavePreview",
     deleteSave: "launcher:deleteSave",
@@ -126,12 +129,39 @@ export type LibraryGame = {
     iconUrls: GameIconUrls;
 };
 
+/**
+ * Where save files live. Desktop hosts let the player move it (to a synced folder, another drive);
+ * mobile hosts keep it in the app sandbox and report `changeable: false`.
+ */
+export type SaveLocation = {
+    /** The directory in use. */
+    path: string;
+    /** Where saves go when nothing is chosen; equal to `path` unless `custom`. */
+    defaultPath: string;
+    custom: boolean;
+    /**
+     * False when a chosen directory is missing (an unplugged drive). Games cannot launch then, and
+     * the host does not recreate the directory, so saves never split between two places.
+     */
+    available: boolean;
+    changeable: boolean;
+};
+
+export type SaveLocationChange = {
+    path: string;
+    /** Save files carried over from the previous location. */
+    moved: number;
+    /** Files that existed in both places; the losing copy of each went to the backups folder. */
+    conflicts: number;
+};
+
 export type LauncherSnapshot = {
     appVersion: string;
     platform: LauncherPlatform;
     /** The directory holding games, saves and settings. Shown in Settings, not written to. */
     dataDir: string;
     savesDir: string;
+    saveLocation: SaveLocation;
     gamesDir: string;
     portable: boolean;
     settings: LauncherSettings;
@@ -213,6 +243,11 @@ export interface LauncherApi {
     setSettings(patch: Partial<LauncherSettings>): Promise<Result<LauncherSettings>>;
     /** Replaces the tile arrangement. The host normalizes it and returns what it stored. */
     setLayout(layout: LibraryLayout): Promise<Result<LibraryLayout>>;
+    /** Asks for a folder, then moves every save file there. Null when the player cancels. */
+    chooseSaveLocation(): Promise<Result<SaveLocationChange | null>>;
+    /** Moves save files back to the default location. Null when the player cancels. */
+    resetSaveLocation(): Promise<Result<SaveLocationChange | null>>;
+    revealSaveLocation(): Promise<Result<null>>;
     listSaves(gameId: string): Promise<Result<SaveSlotSummary[]>>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;

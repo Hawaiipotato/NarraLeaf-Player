@@ -60,7 +60,7 @@ Studio 把亮色块限定在 `.nl-studio` 下，因为同一份 stylesheet 也�
 
 新写组件先在 Studio 找对应件照搬类名，不要自造颜色、圆角或字号。
 
-在浏览器里改界面：`yarn workspace @narraleaf/player-launcher-ui dev`。页面没有宿主时会装上 `src/dev/mockLauncher.ts` 的内存数据（只在开发构建里）；`?empty` 看空库，`?platform=windows` 看非 macOS 的窗口框架，`?static` 以关闭动态磁贴的状态启动。
+在浏览器里改界面：`yarn workspace @narraleaf/player-launcher-ui dev`。页面没有宿主时会装上 `src/dev/mockLauncher.ts` 的内存数据（只在开发构建里）；`?empty` 看空库，`?platform=windows` 看非 macOS 的窗口框架，`?static` 以关闭动态磁贴的状态启动，`?saves-missing` 看自定义存档目录不可用时的设置页。
 
 ## 4. 形状与尺寸
 
@@ -124,5 +124,5 @@ UI 与主进程共用同一份 catalog。UI 用 `navigator.languages` 解析语�
 - 拖动：磁贴拖到另一块磁贴的左半或右半，插入它前面或后面，用 2px 主色竖条提示落点；拖到分组网格的空白处表示放到该组末尾；拖动时列表底部出现虚线框「拖到这里新建分组」。右键菜单「移到分组」提供同样的操作，包括新建分组，新建后直接进入改名。
 - 布局数据：`@narraleaf/player-launcher-protocol` 的 `LibraryLayout`（分组 → 磁贴 gameId 与尺寸）。UI 用同一个包里的纯函数（`moveTile`、`resizeTile`、`renameGroup`、`moveGroup`）算出新布局整份发给宿主，宿主用 `normalizeLayout` 按已安装的游戏校正后保存，四端共用这套规则。
 - 空库：Studio 的欢迎块，标题、一行说明、一个方形操作块，下方一行拖放提示。
-- 设置：页面而不是模态，与 Studio 设置窗口同样的行：左边名称和一句说明，右边 `w-56` 控件列。
+- 设置：页面而不是模态，与 Studio 设置窗口同样的行：左边名称和一句说明，右边 `w-56` 控件列。「数据」下的「存档位置」一行，控件列竖排「更改…」「打开文件夹」，自定义时再加一个 ghost 按钮「恢复默认」；路径写在行下方，目录不可用或有游戏在运行时用警告色写一句原因。
 - 存档管理、游戏信息：`Modal`，底栏左边是次要操作，右边是「完成」。

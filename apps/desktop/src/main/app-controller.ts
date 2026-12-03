@@ -24,6 +24,8 @@ import {
     type LibraryGame,
     type LibraryLayout,
     type Result,
+    type SaveLocation,
+    type SaveLocationChange,
     type SaveSlotSummary,
     normalizeLayout,
     sameLayout,
@@ -37,8 +39,18 @@ import { SaveStoreRegistry, SaveStoreError } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
 import { ProgressStore } from "./progress-store";
+import {
+    checkSaveDirectory,
+    planRelocation,
+    relocateSaves,
+    removeStaleTemporaries,
+    sameDirectory,
+    type ConflictPolicy,
+    type DirectoryProblem,
+    type RelocationPlan,
+} from "./save-location";
 import type { GameBootConfig, GameHostRequestPayload } from "../shared/game-boot";
-import { t } from "./i18n";
+import { t, tn } from "./i18n";
 
 /**
  * Owns the launcher window and every running game window.
@@ -80,12 +92,11 @@ export class AppController {
     constructor(private readonly playerVersion: string) {
         this.paths = getPlayerPaths();
         this.library = new GameLibrary(this.paths);
+        this.settingsStore = new SettingsStore(this.paths.settingsFile);
         this.saves = new SaveStoreRegistry(
-            this.paths.savesDir,
-            this.paths.saveBackupsDir,
+            this.settingsStore.getSavesDirectory() ?? this.paths.savesDir,
             playerVersion,
         );
-        this.settingsStore = new SettingsStore(this.paths.settingsFile);
         this.libraryState = new LibraryStateStore(this.paths.libraryStateFile);
         nativeTheme.themeSource = this.settingsStore.get().theme;
         nativeTheme.on("updated", () => {
@@ -110,6 +121,9 @@ export class AppController {
         await this.server.start();
         this.library.cleanupOldVersions();
         this.persistLayout();
+        if (this.saves.isAvailable()) {
+            removeStaleTemporaries(this.saves.directory);
+        }
     }
 
     createLauncherWindow(): BrowserWindow {
@@ -212,7 +226,8 @@ export class AppController {
             appVersion: this.playerVersion,
             platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux",
             dataDir: this.paths.dataDir,
-            savesDir: this.paths.savesDir,
+            savesDir: this.saves.directory,
+            saveLocation: this.saveLocation(),
             gamesDir: this.paths.gamesDir,
             portable: this.paths.portable,
             settings,
@@ -325,9 +340,9 @@ export class AppController {
             fs.rmSync(savePath, { force: true });
             const stem = path.basename(savePath, ".nlsave");
             try {
-                for (const entry of fs.readdirSync(this.paths.saveBackupsDir)) {
+                for (const entry of fs.readdirSync(this.saves.backupsDirectory)) {
                     if (entry.startsWith(`${stem}-`)) {
-                        fs.rmSync(path.join(this.paths.saveBackupsDir, entry), { force: true });
+                        fs.rmSync(path.join(this.saves.backupsDirectory, entry), { force: true });
                     }
                 }
             } catch {
@@ -346,6 +361,9 @@ export class AppController {
         }
         if (game.manifest.hostApi > PLAYER_HOST_API_VERSION) {
             return failure("unsupported", t("errors.newerPlayer"));
+        }
+        if (!this.running.has(request.gameId) && !this.saves.isAvailable()) {
+            return failure("io_error", t("errors.saveLocationUnavailable"));
         }
         const existing = this.running.get(request.gameId);
         if (existing) {
@@ -496,9 +514,49 @@ export class AppController {
         if (fs.existsSync(savePath)) {
             shell.showItemInFolder(savePath);
         } else {
-            void shell.openPath(this.paths.savesDir);
+            void shell.openPath(this.saves.directory);
         }
         return { ok: true, value: null };
+    }
+
+    revealSaveLocation(): Result<null> {
+        if (!this.saves.isAvailable()) {
+            return failure("io_error", t("errors.saveLocationUnavailable"));
+        }
+        void shell.openPath(this.saves.directory);
+        return { ok: true, value: null };
+    }
+
+    async chooseSaveLocation(): Promise<Result<SaveLocationChange | null>> {
+        if (this.running.size > 0) {
+            return failure("conflict", t("errors.saveLocationGameRunning"));
+        }
+        const options: OpenDialogOptions = {
+            title: t("settings.saveLocationDialog"),
+            properties: ["openDirectory", "createDirectory"],
+            ...(this.saves.isAvailable() ? { defaultPath: this.saves.directory } : {}),
+        };
+        const result = this.launcherWindow
+            ? await dialog.showOpenDialog(this.launcherWindow, options)
+            : await dialog.showOpenDialog(options);
+        const target = result.filePaths[0];
+        if (result.canceled || target === undefined) {
+            return { ok: true, value: null };
+        }
+        const normalized = path.normalize(target);
+        return this.moveSavesTo(normalized, sameDirectory(normalized, this.paths.savesDir) ? null : normalized);
+    }
+
+    async resetSaveLocation(): Promise<Result<SaveLocationChange | null>> {
+        if (this.running.size > 0) {
+            return failure("conflict", t("errors.saveLocationGameRunning"));
+        }
+        try {
+            fs.mkdirSync(this.paths.savesDir, { recursive: true });
+        } catch (error) {
+            return { ok: false, error: toLauncherError(error, t("errors.saveLocationMoveFailed")) };
+        }
+        return this.moveSavesTo(this.paths.savesDir, null);
     }
 
     revealGameFolder(gameId: string): Result<null> {
@@ -607,6 +665,97 @@ export class AppController {
 
     isQuitting(): boolean {
         return this.quitting;
+    }
+
+    private saveLocation(): SaveLocation {
+        return {
+            path: this.saves.directory,
+            defaultPath: this.paths.savesDir,
+            custom: this.settingsStore.getSavesDirectory() !== null,
+            available: this.saves.isAvailable(),
+            changeable: true,
+        };
+    }
+
+    /**
+     * Moves every save file from the current directory to `target` and switches to it. `custom` is
+     * what gets stored: the directory, or null when `target` is the default.
+     *
+     * Refuses while a game runs (its file is open). Asks once when both places hold a save for the
+     * same game. When the current directory is missing there is nothing to move, so it only asks
+     * before switching.
+     */
+    private async moveSavesTo(target: string, custom: string | null): Promise<Result<SaveLocationChange | null>> {
+        if (this.running.size > 0) {
+            return failure("conflict", t("errors.saveLocationGameRunning"));
+        }
+        const current = this.saves.directory;
+        if (sameDirectory(current, target)) {
+            this.settingsStore.setSavesDirectory(custom);
+            this.notifyLibraryChanged(true);
+            return { ok: true, value: { path: target, moved: 0, conflicts: 0 } };
+        }
+        const problem = checkSaveDirectory(target, [this.paths.gamesDir, this.saves.backupsDirectory]);
+        if (problem) {
+            return failure("invalid_argument", directoryProblemMessage(problem));
+        }
+
+        let plan: RelocationPlan | null = null;
+        let policy: ConflictPolicy = "keepTarget";
+        if (this.saves.isAvailable()) {
+            plan = planRelocation(current, target);
+            if (plan.conflicts.length > 0) {
+                const response = await this.showMessage({
+                    type: "question",
+                    title: t("launcher.dialog.saveConflict.title"),
+                    message: t("launcher.dialog.saveConflict.title"),
+                    detail: tn("launcher.dialog.saveConflict.detail", plan.conflicts.length),
+                    buttons: [
+                        t("launcher.dialog.saveConflict.keepTarget"),
+                        t("launcher.dialog.saveConflict.replaceTarget"),
+                        t("common.cancel"),
+                    ],
+                    defaultId: 0,
+                    cancelId: 2,
+                    noLink: true,
+                });
+                if (response.response === 2) {
+                    return { ok: true, value: null };
+                }
+                policy = response.response === 1 ? "replaceTarget" : "keepTarget";
+            }
+        } else {
+            const response = await this.showMessage({
+                type: "warning",
+                title: t("launcher.dialog.saveUnavailable.title"),
+                message: t("launcher.dialog.saveUnavailable.title"),
+                detail: t("launcher.dialog.saveUnavailable.detail", { path: current }),
+                buttons: [t("launcher.dialog.saveUnavailable.switch"), t("common.cancel")],
+                defaultId: 0,
+                cancelId: 1,
+                noLink: true,
+            });
+            if (response.response === 1) {
+                return { ok: true, value: null };
+            }
+        }
+
+        this.saves.closeAll();
+        let moved = 0;
+        let conflicts = 0;
+        if (plan) {
+            try {
+                ({ moved, conflicts } = relocateSaves(plan, policy, timeStamp()));
+            } catch (error) {
+                return failure("io_error", t("errors.saveLocationMoveFailedDetail", {
+                    reason: error instanceof Error ? error.message : String(error),
+                }));
+            }
+        }
+        this.saves.setDirectory(target);
+        this.settingsStore.setSavesDirectory(custom);
+        this.notifyLibraryChanged(true);
+        return { ok: true, value: { path: target, moved, conflicts } };
     }
 
     private describeGame(game: InstalledGame, settings: LauncherSettings): LibraryGame {
@@ -872,6 +1021,22 @@ function saveError(error: unknown): { code: "io_error" | "conflict" | "unsupport
 
 function failure(code: "invalid_argument" | "not_found" | "conflict" | "io_error" | "unsupported" | "internal", message: string) {
     return { ok: false as const, error: { code, message } };
+}
+
+function directoryProblemMessage(problem: DirectoryProblem): string {
+    switch (problem) {
+        case "forbidden":
+            return t("errors.saveLocationForbidden");
+        case "notWritable":
+            return t("errors.noPermission");
+        default:
+            return t("errors.saveLocationNotFolder");
+    }
+}
+
+/** `20261203-195301`, for backup names that sort by time. */
+function timeStamp(): string {
+    return new Date().toISOString().slice(0, 19).replace(/-|:/g, "").replace("T", "-");
 }
 
 function dateStamp(): string {
