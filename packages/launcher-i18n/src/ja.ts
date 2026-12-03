@@ -189,7 +189,7 @@ export const ja = {
         choosePackage: ".nlgame ゲームパッケージを選ぶ",
         readPackage: "ゲームパッケージを読み込めなかった",
         notPackage: "NarraLeaf のゲームパッケージではない",
-        missingEntry: "ゲームパッケージに入口ファイルがない",
+        missingRuntime: "ゲームパッケージに必須ファイルがない：{files}",
         installFailed: "ゲームパッケージをインストールできなかった",
         recordFailed: "インストール結果を書き込めなかった",
         removeFailed: "ゲームファイルを削除できなかった",

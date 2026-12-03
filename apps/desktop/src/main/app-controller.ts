@@ -33,6 +33,7 @@ import { LibraryStateStore, SettingsStore } from "./state";
 import { SaveStoreRegistry, SaveStoreError } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
+import { ProgressStore } from "./progress-store";
 import type { GameBootConfig, GameHostRequestPayload } from "../shared/game-boot";
 import { t } from "./i18n";
 
@@ -65,6 +66,7 @@ export class AppController {
     private readonly settingsStore: SettingsStore;
     private readonly libraryState: LibraryStateStore;
     private readonly server = new GameContentServer();
+    private readonly progress: ProgressStore;
     private readonly hostApi: HostApi;
     private readonly running = new Map<string, RunningGame>();
     private readonly runningByWebContents = new Map<number, RunningGame>();
@@ -89,9 +91,11 @@ export class AppController {
                 window.setBackgroundColor(this.launcherBackgroundColor());
             }
         });
+        this.progress = new ProgressStore(this.paths.progressDir);
         this.hostApi = new HostApi({
             paths: this.paths,
             saves: this.saves,
+            progress: this.progress,
             playerVersion,
         });
     }
@@ -640,6 +644,7 @@ export class AppController {
         const context: GameContext = {
             gameId: game.gameId,
             manifest: game.manifest,
+            installDir: game.installDir,
             launchOptions,
             window,
             restart: () => this.restartGame(game.gameId),

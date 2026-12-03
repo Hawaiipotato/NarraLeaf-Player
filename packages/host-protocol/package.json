@@ -12,7 +12,8 @@
       "import": "./dist/index.js"
     },
     "./schema/manifest.schema.json": "./schema/manifest.schema.json",
-    "./schema/package-index.schema.json": "./schema/package-index.schema.json"
+    "./schema/package-index.schema.json": "./schema/package-index.schema.json",
+    "./schema/progress-document.schema.json": "./schema/progress-document.schema.json"
   },
   "files": [
     "dist",

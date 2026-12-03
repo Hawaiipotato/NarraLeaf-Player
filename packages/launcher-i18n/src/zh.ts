@@ -189,7 +189,7 @@ export const zh = {
         choosePackage: "请选择 .nlgame 游戏包",
         readPackage: "游戏包无法读取",
         notPackage: "该文件不是 NarraLeaf 游戏包",
-        missingEntry: "游戏包缺少入口文件",
+        missingRuntime: "游戏包缺少必需的文件：{files}",
         installFailed: "游戏包无法安装",
         recordFailed: "安装结果无法写入",
         removeFailed: "游戏文件无法删除",

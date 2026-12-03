@@ -9,7 +9,7 @@
 ```js
 window.__NL_PLAYER_HOST__ = {
   protocol: 1,
-  capabilities: ["launch.quickStart", "saves.file", "persistence.store", "window.fullscreen"],
+  capabilities: ["launch.quickStart", "saves.file", "persistence.store", "progress.transfer", "window.fullscreen"],
   launchOptions: { mode: "start" },
   request(method, params) { /* Promise<Response> */ }
 };
@@ -59,6 +59,8 @@ type Response<T> =
 | `persistence.getValue` | `{ key }` | `unknown` | 不存在返回 null |
 | `persistence.setValue` | `{ key, value }` | `null` | value 为 JSON 值 |
 | `persistence.removeValue` | `{ key }` | `null` | 不存在不报错 |
+| `progress.read` | — | `PlayerProgressImportResult` | 读当前作品的进度文档；文件不存在返回 `missing` |
+| `progress.write` | `PlayerProgressExportRequest` | `PlayerProgressExportResult` | 覆盖写；`progressKey`、版本与时间由宿主决定 |
 | `window.getFullscreen` | — | `boolean` | |
 | `window.setFullscreen` | `{ fullscreen }` | `null` | |
 | `window.getScale` | — | `number` | 不支持时返回 1 |
@@ -113,6 +115,10 @@ type SaveHeader = {
 
 `line` / `speaker` 是 Player 为启动器补的便利字段；游戏侧仍以 `savedGame.meta` 为准。
 
+### 进度传递
+
+`progress.read` / `progress.write` 由宿主按 `pack.json` 的 `progressKey` 定位共享文件，游戏侧不传 key。文件位置、文档结构与三态结果见 [progress-transfer.md](./progress-transfer.md)。能力字符串为 `progress.transfer`；旧宿主没有它时 `player.js` 把 `unsupported` 转成失败结果。
+
 ## 安全
 
 - 宿主只把 Host API 注入**游戏 WebView**，启动器页面拿不到存档接口。
@@ -129,6 +135,7 @@ type SaveHeader = {
 - 宿主版本低于 manifest 要求：安装时拒绝，并在磁贴上提示「需要更新 Player」。
 - 宿主版本更高：按本文的加法兼容规则读取；新增字段忽略，新增方法通过 `capabilities` 查询。
 - 能力字符串见 `@narraleaf/player-protocol` 的 `PLAYER_CAPABILITY`。
+- `host.info.capabilities` 与注入的 `capabilities` 是同一份列表，表示**这个游戏当前可用**的能力：`launch.quickStart` 只在 `manifest.capabilities.quickStart === true` 时出现，宿主不应在 `host.info` 里无条件宣称它。
 
 ## 各端传输
 

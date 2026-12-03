@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PlayerGameManifest } from "@narraleaf/player-protocol";
 import type { PlayerPaths } from "./paths";
 import type { SaveStoreRegistry } from "./save-store";
+import type { ProgressStore } from "./progress-store";
 import { HostApi, type GameContext } from "./host-api";
 
 const manifest: PlayerGameManifest = {
@@ -22,6 +23,7 @@ const paths: PlayerPaths = {
     saveBackupsDir: "/tmp/nl/saves/backups",
     screenshotsDir: "/tmp/nl/screenshots",
     logsDir: "/tmp/nl/logs",
+    progressDir: "/tmp/nl/progress",
     settingsFile: "/tmp/nl/settings.json",
     libraryStateFile: "/tmp/nl/state.json",
     portable: false,
@@ -40,15 +42,21 @@ function makeApi() {
         removePersistence: vi.fn(),
     };
     const saves = { get: () => store } as unknown as SaveStoreRegistry;
+    const progress = {
+        read: vi.fn(() => ({ outcome: "missing", document: null, error: null })),
+        write: vi.fn(() => ({ outcome: "written", error: null })),
+    } as unknown as ProgressStore;
     return {
-        api: new HostApi({ paths, saves, playerVersion: "0.1.0" }),
+        api: new HostApi({ paths, saves, progress, playerVersion: "0.1.0" }),
         store,
+        progress,
     };
 }
 
 const context: GameContext = {
     gameId: manifest.gameId,
     manifest,
+    installDir: "/tmp/nl/games/mewbaka__game/versions/1.0.0-test",
     launchOptions: { mode: "start" },
     window: null,
     restart: () => undefined,
@@ -60,8 +68,31 @@ describe("Host API", () => {
         const response = await api.dispatch(context, "host.info", undefined);
         expect(response).toMatchObject({
             ok: true,
-            result: { protocol: 1, playerVersion: "0.1.0" },
+            result: {
+                protocol: 1,
+                playerVersion: "0.1.0",
+                capabilities: expect.arrayContaining(["progress.transfer"]),
+            },
         });
+    });
+
+    it("reports quickStart only when the manifest allows it", async () => {
+        const { api } = makeApi();
+        const allowed = await api.dispatch(context, "host.info", undefined);
+        expect(allowed).toMatchObject({
+            ok: true,
+            result: { capabilities: expect.arrayContaining(["launch.quickStart"]) },
+        });
+
+        const denied = await api.dispatch({
+            ...context,
+            manifest: { ...manifest, capabilities: { quickStart: false } },
+        }, "host.info", undefined);
+        expect(denied).toMatchObject({ ok: true });
+        if (denied.ok) {
+            expect((denied.result as { capabilities: string[] }).capabilities)
+                .not.toContain("launch.quickStart");
+        }
     });
 
     it("returns the launch options injected for this window", async () => {
@@ -101,6 +132,25 @@ describe("Host API", () => {
         expect(store.setPersistence).toHaveBeenCalledWith("k", 2);
         const get = await api.dispatch(context, "persistence.getValue", { key: "k" });
         expect(get).toEqual({ ok: true, result: null });
+    });
+
+    it("routes progress through the per-game store", async () => {
+        const { api, progress } = makeApi();
+        const read = await api.dispatch(context, "progress.read", undefined);
+        expect(read).toEqual({ ok: true, result: { outcome: "missing", document: null, error: null } });
+        expect(progress.read).toHaveBeenCalledWith(context.installDir);
+
+        const request = { storyId: "story-1", savedVariables: { points: 1 }, persistentVariables: {}, anchor: null, visitedSceneIds: [] };
+        const write = await api.dispatch(context, "progress.write", request);
+        expect(write).toEqual({ ok: true, result: { outcome: "written", error: null } });
+        expect(progress.write).toHaveBeenCalledWith(context.installDir, request);
+    });
+
+    it("rejects a non-object progress request", async () => {
+        const { api, progress } = makeApi();
+        const response = await api.dispatch(context, "progress.write", ["nope"]);
+        expect(response).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
+        expect(progress.write).not.toHaveBeenCalled();
     });
 
     it("refuses unknown methods", async () => {

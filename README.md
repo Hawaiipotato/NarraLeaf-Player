@@ -14,7 +14,7 @@
 
 NarraLeaf Player runs compiled game packages (`.nlgame`) only. It does not read the editable project packages that Studio works on.
 
-Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. Installers and OS file associations have not been verified in a release build.
+Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. macOS packaging and `.nlgame` file association are verified in a release build; the Windows installer and file association are not yet verified.
 
 ## Layout
 

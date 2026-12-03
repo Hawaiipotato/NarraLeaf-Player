@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
+import { resolveProgressDirectory } from "./progress-paths";
 
 export const APP_DISPLAY_NAME = "NarraLeaf Player";
 
@@ -12,6 +13,8 @@ export type PlayerPaths = {
     saveBackupsDir: string;
     screenshotsDir: string;
     logsDir: string;
+    /** Shared with Studio's desktop builds; see `ProgressStore`. */
+    progressDir: string;
     settingsFile: string;
     libraryStateFile: string;
     portable: boolean;
@@ -41,6 +44,12 @@ export function getPlayerPaths(): PlayerPaths {
         saveBackupsDir: path.join(savesDir, "backups"),
         screenshotsDir: path.join(dataDir, "screenshots"),
         logsDir: path.join(dataDir, "logs"),
+        progressDir: resolveProgressDirectory({
+            platform: process.platform,
+            appDataDir: app.getPath("appData"),
+            homeDir: app.getPath("home"),
+            ...(process.env.XDG_DATA_HOME ? { xdgDataHome: process.env.XDG_DATA_HOME } : {}),
+        }),
         settingsFile: path.join(dataDir, "launcher-settings.json"),
         libraryStateFile: path.join(dataDir, "library-state.json"),
         portable: portableRoot !== null,

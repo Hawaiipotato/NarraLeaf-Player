@@ -10,8 +10,7 @@
     "author",
     "version",
     "hostApi",
-    "capabilities",
-    "entry"
+    "capabilities"
   ],
   "additionalProperties": true,
   "properties": {

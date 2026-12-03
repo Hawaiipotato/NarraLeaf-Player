@@ -5,10 +5,12 @@ import {
     PLAYER_MANIFEST_FILENAME,
     PLAYER_PACKAGE_FORMAT,
     PLAYER_PACKAGE_FORMAT_VERSION,
+    type PlayerGameManifest,
 } from "@narraleaf/player-protocol";
 import { PlayerPackageError } from "./errors.js";
 
 export * from "./errors.js";
+export { PLAYER_PACKAGE_FORMAT_VERSION };
 
 /**
  * The `.nlgame` container, without any filesystem access.
@@ -217,6 +219,30 @@ export function locatePlayerPackageFiles(index: PlayerPackageIndex): PlayerPacka
         offset += file.size;
         return location;
     });
+}
+
+/**
+ * Files a runnable game must carry in addition to its entry document.
+ *
+ * The container reader only needs `manifest.json` to describe a package; a host that is about to
+ * run one additionally needs the compiled story, the runtime bundle and the Player adapter. Kept
+ * separate from index validation so the minimal byte-level fixtures stay installable by tests.
+ */
+export const PLAYER_REQUIRED_RUNTIME_FILES = [
+    "pack.json",
+    "renderer.js",
+    "renderer.css",
+    "player.js",
+] as const;
+
+/** Entries the package promises but does not contain; empty means the payload is runnable. */
+export function missingPlayerRuntimeFiles(
+    index: PlayerPackageIndex,
+    manifest: PlayerGameManifest,
+): string[] {
+    const present = new Set(index.files.map(entry => entry.path));
+    return [...new Set([manifest.entry, ...PLAYER_REQUIRED_RUNTIME_FILES])]
+        .filter(entry => !present.has(entry));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

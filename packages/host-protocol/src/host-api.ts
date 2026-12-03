@@ -1,3 +1,9 @@
+import type {
+    PlayerProgressExportRequest,
+    PlayerProgressExportResult,
+    PlayerProgressImportResult,
+} from "./progress.js";
+
 /**
  * The one object a host injects before the game's scripts run.
  *
@@ -44,6 +50,8 @@ export const PLAYER_HOST_METHOD = {
     persistenceGetValue: "persistence.getValue",
     persistenceSetValue: "persistence.setValue",
     persistenceRemoveValue: "persistence.removeValue",
+    progressRead: "progress.read",
+    progressWrite: "progress.write",
     windowGetFullscreen: "window.getFullscreen",
     windowSetFullscreen: "window.setFullscreen",
     windowGetScale: "window.getScale",
@@ -154,6 +162,8 @@ export type PlayerHostMethodMap = {
     "persistence.getValue": { params: { key: string }; result: unknown };
     "persistence.setValue": { params: { key: string; value: unknown }; result: null };
     "persistence.removeValue": { params: { key: string }; result: null };
+    "progress.read": { params: undefined; result: PlayerProgressImportResult };
+    "progress.write": { params: PlayerProgressExportRequest; result: PlayerProgressExportResult };
     "window.getFullscreen": { params: undefined; result: boolean };
     "window.setFullscreen": { params: { fullscreen: boolean }; result: null };
     "window.getScale": { params: undefined; result: number };

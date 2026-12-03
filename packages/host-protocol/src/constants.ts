@@ -24,6 +24,11 @@ export const PLAYER_MANIFEST_SCHEMA_VERSION = 1 as const;
 export const PLAYER_HOST_GLOBAL = "__NL_PLAYER_HOST__" as const;
 export const PLAYER_HOST_API_VERSION = 1 as const;
 
+/** The progress document a title's editions exchange. See `docs/spec/progress-transfer.md`. */
+export const PLAYER_PROGRESS_SCHEMA_VERSION = 1 as const;
+export const PLAYER_PROGRESS_FILE_EXTENSION = ".json";
+export const PLAYER_PROGRESS_DIRECTORY_SEGMENTS = ["NarraLeaf", "progress"] as const;
+
 /** The file the package entry document is expected to be named. */
 export const PLAYER_ENTRY_FILENAME = "index.html" as const;
 
@@ -42,6 +47,7 @@ export const PLAYER_CAPABILITY = {
     fullscreen: "window.fullscreen",
     windowScale: "window.scale",
     screenshot: "screenshot.save",
+    progress: "progress.transfer",
 } as const;
 
 export type PlayerCapability = typeof PLAYER_CAPABILITY[keyof typeof PLAYER_CAPABILITY];

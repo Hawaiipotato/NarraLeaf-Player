@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parsePlayerGameManifest } from "@narraleaf/player-protocol";
 import {
     decodePlayerPackageIndex,
     encodePlayerPackageIndex,
+    missingPlayerRuntimeFiles,
     PLAYER_PACKAGE_BODY_OFFSET,
     readPlayerPackageVersion,
 } from "./index.js";
@@ -108,6 +110,61 @@ describe("player package", () => {
         bytes[PLAYER_PACKAGE_BODY_OFFSET - 1] = 2;
         await writeFile(packagePath, bytes);
         await expect(readPlayerPackage(packagePath)).rejects.toMatchObject({ code: "unsupported_version" });
+    });
+
+    it("refuses to extract a package from a newer format version", async () => {
+        const packagePath = path.join(root, "game.nlgame");
+        await writePlayerPackage({ sourceDir, packagePath });
+        const bytes = await readFile(packagePath);
+        bytes[PLAYER_PACKAGE_BODY_OFFSET - 1] = 2;
+        await writeFile(packagePath, bytes);
+        await expect(extractPlayerPackage(packagePath, path.join(root, "future")))
+            .rejects.toMatchObject({ code: "unsupported_version" });
+    });
+
+    it("rejects an index length that would allocate unbounded memory", async () => {
+        const packagePath = path.join(root, "game.nlgame");
+        await writePlayerPackage({ sourceDir, packagePath });
+        const bytes = await readFile(packagePath);
+        bytes.writeUInt32LE(0xffff_ffff, bytes.byteLength - 4);
+        await writeFile(packagePath, bytes);
+        await expect(extractPlayerPackage(packagePath, path.join(root, "huge-index")))
+            .rejects.toMatchObject({ code: "corrupt_index" });
+    });
+});
+
+describe("runtime payload validation", () => {
+    it("names the files a runnable game still needs", async () => {
+        const index = {
+            format: "narraleaf-player.game-package" as const,
+            version: 1 as const,
+            gameId: "@mewbaka/test-game",
+            createdAt: "2026-12-02T00:00:00.000Z",
+            directories: [],
+            files: [
+                { path: "manifest.json", size: 0, sha256: "0".repeat(64) },
+                { path: "index.html", size: 0, sha256: "0".repeat(64) },
+            ],
+        };
+        expect(missingPlayerRuntimeFiles(index, parsePlayerGameManifest(manifest))).toEqual([
+            "pack.json",
+            "renderer.js",
+            "renderer.css",
+            "player.js",
+        ]);
+    });
+
+    it("accepts a payload that carries every runtime file", () => {
+        const index = {
+            format: "narraleaf-player.game-package" as const,
+            version: 1 as const,
+            gameId: "@mewbaka/test-game",
+            createdAt: "2026-12-02T00:00:00.000Z",
+            directories: [],
+            files: ["manifest.json", "index.html", "pack.json", "renderer.js", "renderer.css", "player.js"]
+                .map(entry => ({ path: entry, size: 0, sha256: "0".repeat(64) })),
+        };
+        expect(missingPlayerRuntimeFiles(index, parsePlayerGameManifest(manifest))).toEqual([]);
     });
 });
 

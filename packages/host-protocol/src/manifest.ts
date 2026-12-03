@@ -80,19 +80,19 @@ export function parsePlayerGameManifest(value: unknown): PlayerGameManifest {
     if (typeof hostApi !== "number" || !Number.isInteger(hostApi) || hostApi < 1) {
         throw new PlayerProtocolError("invalid_value", "hostApi", "hostApi must be a positive integer");
     }
+    // Required, like `schemaVersion` and `gameId`: the launcher reads this before the game runs,
+    // and an absent object would be indistinguishable from "the author turned everything off".
+    const raw = requireRecord(record.capabilities, "capabilities");
     const capabilities: PlayerGameCapabilities = {};
-    if (record.capabilities !== undefined) {
-        const raw = requireRecord(record.capabilities, "capabilities");
-        for (const [key, enabled] of Object.entries(raw)) {
-            if (typeof enabled !== "boolean") {
-                throw new PlayerProtocolError(
-                    "invalid_type",
-                    `capabilities.${key}`,
-                    "Capability values must be booleans",
-                );
-            }
-            capabilities[key] = enabled;
+    for (const [key, enabled] of Object.entries(raw)) {
+        if (typeof enabled !== "boolean") {
+            throw new PlayerProtocolError(
+                "invalid_type",
+                `capabilities.${key}`,
+                "Capability values must be booleans",
+            );
         }
+        capabilities[key] = enabled;
     }
     const entry = record.entry === undefined ? "index.html" : requireString(record.entry, "entry", 512);
     if (!isSafeRelativePath(entry)) {

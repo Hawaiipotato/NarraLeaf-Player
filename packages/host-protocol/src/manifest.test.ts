@@ -73,6 +73,12 @@ describe("manifest", () => {
         expect(parsed.capabilities["future.flag"]).toBe(true);
     });
 
+    it("requires a capabilities object", () => {
+        const { capabilities: _capabilities, ...withoutCapabilities } = valid;
+        expect(() => parsePlayerGameManifest(withoutCapabilities))
+            .toThrow(PlayerProtocolError);
+    });
+
     it("refuses a schema version from the future", () => {
         expect(() => parsePlayerGameManifest({ ...valid, schemaVersion: 2 }))
             .toThrowError(/newer NarraLeaf Player/);

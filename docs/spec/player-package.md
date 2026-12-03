@@ -28,7 +28,7 @@ Player 只消费**编译后的产物**，不读 `.nlspkg` 工程包。`.nlgame` 
   "version": 1,
   "gameId": "@mewbaka/my-game",
   "createdAt": "2026-12-02T00:00:00.000Z",
-  "directories": ["assets/empty-folder"],
+  "directories": ["assets", "assets/empty-folder"],
   "files": [
     { "path": "manifest.json", "size": 412, "sha256": "…64 hex…" },
     { "path": "index.html", "size": 1284, "sha256": "…" }
@@ -46,7 +46,7 @@ Player 只消费**编译后的产物**，不读 `.nlspkg` 工程包。`.nlgame` 
 6. `sha256` 为小写十六进制 64 位。安装时逐文件校验。
 7. 所有 `size` 之和必须精确等于正文长度；不符即拒绝，不尝试修补。
 8. `L` 最大 16 MiB，文件数最大 100 000，单条路径最长 512 字节。超出由宿主拒绝，不分配无界内存。
-9. `directories` 记录空目录；不记录从 `files` 可以推出的父目录。
+9. `directories` 记录包内所有目录（含空目录）；读取端解包时逐个创建。它不参与正文长度计算，空目录靠它保留。
 
 ## manifest.json
 
@@ -86,15 +86,15 @@ Player 只消费**编译后的产物**，不读 `.nlspkg` 工程包。`.nlgame` 
 
 ## 包内必须存在的文件
 
-- `manifest.json`
+容器读取器只要求 `manifest.json` 与 `manifest.entry`（默认 `index.html`）存在。安装宿主在落盘前还必须确认以下运行文件齐全，缺任一项即拒绝安装：
+
 - `pack.json`（Studio 编译产物，游戏运行时读）
-- `index.html`（入口文档）
 - `renderer.js`、`renderer.css`（游戏运行时，随包走）
 - `player.js`（Host API 适配层）
 - `plugin-api/`（ESM 插件 API 文件，如果游戏带插件）
 - 其余 `assets/`、`plugins/` 原样携带
 
-Player 不执行包内任何安装脚本，不解压 symlink，不跟随包外路径。
+`missingPlayerRuntimeFiles()` 是这条规则的参考实现。Player 不执行包内任何安装脚本，不解压 symlink，不跟随包外路径。
 
 ## 安装与更新
 

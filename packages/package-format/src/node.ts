@@ -16,6 +16,7 @@ import {
     encodePlayerPackageIndex,
     locatePlayerPackageFiles,
     PLAYER_PACKAGE_BODY_OFFSET,
+    PLAYER_PACKAGE_FORMAT_VERSION,
     PLAYER_PACKAGE_INDEX_LENGTH_SIZE,
     PLAYER_PACKAGE_INDEX_MAX_BYTES,
     playerPackageMagic,
@@ -189,10 +190,21 @@ export async function extractPlayerPackage(
         if (version === null) {
             throw new PlayerPackageError("not_a_package", "This file is not a NarraLeaf Player game package");
         }
+        if (version > PLAYER_PACKAGE_FORMAT_VERSION) {
+            throw new PlayerPackageError(
+                "unsupported_version",
+                `This package uses format version ${version}, which this Player does not read`,
+            );
+        }
         const trailer = await readExact(handle, stat.size - PLAYER_PACKAGE_INDEX_LENGTH_SIZE, PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
         const indexLength = trailer.readUInt32LE(0);
         const indexStart = stat.size - PLAYER_PACKAGE_INDEX_LENGTH_SIZE - indexLength;
-        if (indexLength === 0 || indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
+        // Check the declared length before allocating: a crafted trailer could otherwise ask for
+        // up to 4 GiB of index bytes. `readPlayerPackage` already had this guard; extraction is a
+        // public entry point too.
+        if (indexLength === 0
+            || indexLength > PLAYER_PACKAGE_INDEX_MAX_BYTES
+            || indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
             throw new PlayerPackageError("corrupt_index", "The package index length is invalid");
         }
         const indexBytes = await readExact(handle, indexStart, indexLength);

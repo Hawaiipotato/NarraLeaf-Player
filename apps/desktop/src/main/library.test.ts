@@ -25,6 +25,7 @@ beforeEach(async () => {
         saveBackupsDir: path.join(root, "saves", "backups"),
         screenshotsDir: path.join(root, "screenshots"),
         logsDir: path.join(root, "logs"),
+        progressDir: path.join(root, "progress"),
         settingsFile: path.join(root, "settings.json"),
         libraryStateFile: path.join(root, "state.json"),
         portable: false,
@@ -103,6 +104,13 @@ describe("install and update", () => {
         expect(fs.readdirSync(versionsDir)).toEqual([installed!.current.installId]);
     });
 
+    it("refuses a package that lacks a runtime file", async () => {
+        const packagePath = await buildPackage("@mewbaka/game", "1.0.0", "My Game", "Mewbaka", "renderer.css");
+        const result = await library.installFile(packagePath, { confirmReplace: async () => true });
+        expect(result).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
+        expect(library.list()).toEqual([]);
+    });
+
     it("removes a game and reports whether it existed", async () => {
         const packagePath = await buildPackage("@mewbaka/game", "1.0.0", "My Game");
         await library.installFile(packagePath, { confirmReplace: async () => true });
@@ -130,6 +138,7 @@ async function buildPackage(
     version: string,
     title: string,
     author = "Mewbaka",
+    omitFile?: string,
 ): Promise<string> {
     const source = path.join(root, `source-${version}-${Date.now()}-${Math.random()}`);
     await mkdir(source, { recursive: true });
@@ -146,8 +155,18 @@ async function buildPackage(
             entry: "index.html",
         }),
     );
-    await writeFile(path.join(source, "index.html"), "<!doctype html><div id=\"root\"></div>");
-    await writeFile(path.join(source, "player.js"), "// fixture");
+    const files: Record<string, string> = {
+        "index.html": "<!doctype html><div id=\"root\"></div>",
+        "pack.json": "{}",
+        "renderer.js": "// renderer",
+        "renderer.css": "/* renderer */",
+        "player.js": "// fixture",
+    };
+    for (const [name, contents] of Object.entries(files)) {
+        if (name !== omitFile) {
+            await writeFile(path.join(source, name), contents);
+        }
+    }
     const packagePath = `${source}.nlgame`;
     await writePlayerPackage({ sourceDir: source, packagePath, createdAt: "2026-01-01T00:00:00.000Z" });
     return packagePath;

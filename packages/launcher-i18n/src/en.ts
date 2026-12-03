@@ -205,7 +205,7 @@ export const en = {
         choosePackage: "Choose a .nlgame game package.",
         readPackage: "The game package could not be read.",
         notPackage: "That file is not a NarraLeaf game package.",
-        missingEntry: "The game package has no entry file.",
+        missingRuntime: "The game package is missing required files: {files}.",
         installFailed: "The game package could not be installed.",
         recordFailed: "The installation could not be recorded.",
         removeFailed: "The game files could not be deleted.",

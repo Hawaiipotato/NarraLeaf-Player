@@ -3,3 +3,4 @@ export * from "./errors.js";
 export * from "./paths.js";
 export * from "./manifest.js";
 export * from "./host-api.js";
+export * from "./progress.js";

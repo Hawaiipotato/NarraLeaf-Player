@@ -103,7 +103,7 @@ VACUUM INTO '/path/to/export.nlsave';
 
 | 平台 | 路径 |
 |---|---|
-| Windows | `%APPDATA%\NarraLeaf Player\saves\`；exe 旁有 `portable` 标记文件时用 `PORTABLE_EXECUTABLE_DIR` |
+| Windows | `%APPDATA%\NarraLeaf Player\saves\`；exe 旁有 `portable` 标记文件时用 `PORTABLE_EXECUTABLE_DIR` 下的 `data\saves\` |
 | macOS | `~/Library/Application Support/NarraLeaf Player/saves/`（不能放进 .app，会破坏签名） |
 | Android | 应用私有目录；通过 SAF 导入导出 |
 | iOS | `Documents/Saves/`，开启 `UIFileSharingEnabled` |

@@ -6,7 +6,10 @@ import {
     readPlayerPackage,
     type PlayerPackageReadResult,
 } from "@narraleaf/player-format/node";
-import { PlayerPackageError as PackageError } from "@narraleaf/player-format";
+import {
+    missingPlayerRuntimeFiles,
+    PlayerPackageError as PackageError,
+} from "@narraleaf/player-format";
 import {
     parsePlayerGameManifest,
     PLAYER_HOST_API_VERSION,
@@ -146,11 +149,15 @@ export class GameLibrary {
                 },
             };
         }
-        if (!read.index.files.some(entry => entry.path === read.manifest.entry)) {
+        const missingFiles = missingPlayerRuntimeFiles(read.index, read.manifest);
+        if (missingFiles.length > 0) {
             return {
                 ok: false,
                 file,
-                error: { code: "invalid_argument", message: t("errors.missingEntry") },
+                error: {
+                    code: "invalid_argument",
+                    message: t("errors.missingRuntime", { files: missingFiles.join(", ") }),
+                },
             };
         }
 

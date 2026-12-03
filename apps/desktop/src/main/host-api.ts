@@ -15,6 +15,7 @@ import type { PlayerPaths } from "./paths";
 import { gameStorageKey } from "./library";
 import { SaveInputError } from "./save-format";
 import { SaveStoreError, type SaveStoreRegistry } from "./save-store";
+import type { ProgressStore } from "./progress-store";
 
 /**
  * The Host API v1 dispatcher for one running game.
@@ -27,6 +28,8 @@ import { SaveStoreError, type SaveStoreRegistry } from "./save-store";
 export type GameContext = {
     gameId: string;
     manifest: PlayerGameManifest;
+    /** The running version's directory; the progress key is read from its `pack.json`. */
+    installDir: string;
     launchOptions: PlayerLaunchOptions;
     window: BrowserWindow | null;
     restart(): void;
@@ -37,6 +40,7 @@ export class HostApi {
         private readonly options: {
             paths: PlayerPaths;
             saves: SaveStoreRegistry;
+            progress: ProgressStore;
             playerVersion: string;
         },
     ) {}
@@ -49,6 +53,7 @@ export class HostApi {
             PLAYER_CAPABILITY.fullscreen,
             PLAYER_CAPABILITY.windowScale,
             PLAYER_CAPABILITY.screenshot,
+            PLAYER_CAPABILITY.progress,
         ]);
         if (manifest.capabilities.quickStart === true) {
             capabilities.add(PLAYER_CAPABILITY.quickStart);
@@ -56,21 +61,19 @@ export class HostApi {
         return [...capabilities];
     }
 
-    hostInfo() {
-        const capabilities = new Set<string>([
-            PLAYER_CAPABILITY.saveFile,
-            PLAYER_CAPABILITY.saveCapture,
-            PLAYER_CAPABILITY.persistence,
-            PLAYER_CAPABILITY.fullscreen,
-            PLAYER_CAPABILITY.windowScale,
-            PLAYER_CAPABILITY.screenshot,
-            PLAYER_CAPABILITY.quickStart,
-        ]);
+    /**
+     * Capabilities available to one game.
+     *
+     * `launch.quickStart` is reported only when the manifest allows it: the launcher greys the
+     * action out for a package that opted out, and `host.info` must not contradict that. Keeping
+     * this on the same path as the preload-injected list means the two can never drift.
+     */
+    hostInfo(manifest: PlayerGameManifest) {
         return {
             protocol: PLAYER_HOST_API_VERSION,
             playerVersion: this.options.playerVersion,
             platform: hostPlatform(),
-            capabilities: [...capabilities],
+            capabilities: this.capabilitiesFor(manifest),
         };
     }
 
@@ -97,7 +100,7 @@ export class HostApi {
         const store = () => this.options.saves.get(context.gameId);
         switch (method) {
             case PLAYER_HOST_METHOD.hostInfo:
-                return ok(this.hostInfo());
+                return ok(this.hostInfo(context.manifest));
             case PLAYER_HOST_METHOD.launchOptions:
                 return ok(context.launchOptions);
             case PLAYER_HOST_METHOD.savesList:
@@ -149,6 +152,10 @@ export class HostApi {
                 store().removePersistence(requireString(key, "key"));
                 return ok(null);
             }
+            case PLAYER_HOST_METHOD.progressRead:
+                return ok(this.options.progress.read(context.installDir));
+            case PLAYER_HOST_METHOD.progressWrite:
+                return ok(this.options.progress.write(context.installDir, requireObject(params)));
             case PLAYER_HOST_METHOD.windowGetFullscreen:
                 return ok(this.requireWindow(context).isFullScreen());
             case PLAYER_HOST_METHOD.windowSetFullscreen: {
