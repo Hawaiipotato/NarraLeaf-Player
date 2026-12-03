@@ -56,6 +56,10 @@ export default defineConfig({
                 input: resolve(launcherUiRoot, "index.html"),
             },
         },
+        // The launcher's PostCSS (Tailwind) config sits beside its sources, not in this app.
+        css: {
+            postcss: launcherUiRoot,
+        },
         plugins: [react()],
     },
 });

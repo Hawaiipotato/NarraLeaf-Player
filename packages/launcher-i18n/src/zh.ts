@@ -36,13 +36,25 @@ export const zh = {
         },
         importGame: "导入游戏",
         importing: "正在导入…",
+        nav: {
+            library: "游戏库",
+            settings: "设置",
+            recent: "最近游玩",
+        },
+        search: {
+            placeholder: "搜索游戏",
+            clear: "清除搜索",
+            noMatch: "没有匹配「{query}」的游戏",
+        },
         empty: {
             title: "没有游戏",
             description: "导入的 .nlgame 游戏包会显示在这里",
             action: "选择游戏包",
+            dragHint: "也可以把游戏包拖到窗口里",
         },
         tile: {
             running: "正在运行",
+            moreActions: "更多操作",
             saveCount: {
                 other: "{count} 个存档",
             },
@@ -116,6 +128,10 @@ export const zh = {
         loading: "正在读取存档…",
         importSaves: "导入存档",
         exportSaves: "导出存档",
+        confirmDelete: "确认删除",
+        badge: {
+            auto: "自动",
+        },
         reveal: "定位存档文件",
         runningNotice: "游戏正在运行，导入和删除存档不可用",
         empty: {
@@ -182,6 +198,13 @@ export const zh = {
         dataLocation: "数据位置",
         dataLocationHelp: "游戏、存档与设置存放在这里",
         portableNote: "便携模式把数据存放在程序旁边",
+        general: "通用",
+        themeLabel: "主题",
+        data: "数据",
+        openFolder: "打开文件夹",
+        about: "关于",
+        version: "版本",
+        platform: "平台",
         open: "打开",
     },
 

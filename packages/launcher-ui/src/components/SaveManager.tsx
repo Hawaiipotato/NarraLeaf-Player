@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { Download, FolderOpen, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
 import type { LibraryGame, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
-import {
-    accentOf,
-    formatDate,
-    formatPlaytime,
-    initialOf,
-    saveSlotTitle,
-} from "../format";
-import { Modal } from "./Modal";
+import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
+import { Modal } from "../ui/Modal";
+import { Badge, Button, IconButton, dialogFooterButtonClass } from "../ui/controls";
+import { GameArt } from "./GameArt";
 
 export function SaveManager(props: {
     game: LibraryGame;
@@ -21,7 +18,7 @@ export function SaveManager(props: {
     const api = getLauncher();
     const [slots, setSlots] = useState<SaveSlotSummary[] | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [busy, setBusy] = useState<string | null>(null);
+    const [busy, setBusy] = useState<"import" | "export" | null>(null);
 
     const load = useCallback(async (silent = false) => {
         if (!silent) {
@@ -102,72 +99,81 @@ export function SaveManager(props: {
         }
     };
 
-    const subtitle = slots === null
-        ? t("saves.loading")
-        : `${props.game.title} · ${tn("saves.count", slots.length)}`;
-
     return (
         <Modal
             title={t("saves.title")}
-            subtitle={subtitle}
-            wide
+            size="xl"
             onClose={props.onClose}
             footer={
                 <>
-                    <button type="button" className="button ghost" onClick={revealSave}>
+                    <button type="button" className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`} onClick={() => void revealSave()}>
+                        <FolderOpen className="h-4 w-4" />
                         {t("saves.reveal")}
                     </button>
-                    <button
-                        type="button"
-                        className="button"
-                        onClick={() => void load()}
-                        disabled={busy !== null}
-                    >
-                        {t("common.refresh")}
-                    </button>
-                    <button type="button" className="button primary" onClick={props.onClose}>
-                        {t("common.close")}
+                    <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={props.onClose}>
+                        {t("common.done")}
                     </button>
                 </>
             }
         >
-            <div className="save-toolbar">
-                <button
-                    type="button"
-                    className="button primary"
-                    onClick={() => void importSave()}
-                    disabled={props.running || busy !== null}
+            <div className="mb-3 flex items-center gap-3">
+                <GameArt game={props.game} variant="icon" className="h-8 w-8 rounded-md text-sm" />
+                <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm text-fg">{props.game.title}</div>
+                    <div className="text-xs text-fg-subtle">
+                        {slots === null ? t("saves.loading") : tn("saves.count", slots.length)}
+                    </div>
+                </div>
+                <IconButton
+                    size="sm"
+                    onClick={() => void load()}
+                    disabled={busy !== null}
+                    aria-label={t("common.refresh")}
+                    data-tip={t("common.refresh")}
                 >
-                    {t("saves.importSaves")}
-                </button>
-                <button
-                    type="button"
-                    className="button secondary"
-                    onClick={() => void exportSave()}
-                    disabled={busy !== null || (slots?.length ?? 0) === 0}
-                >
+                    <RefreshCw className="h-4 w-4" />
+                </IconButton>
+                <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || (slots?.length ?? 0) === 0}>
+                    <Upload className="h-3.5 w-3.5" />
                     {t("saves.exportSaves")}
-                </button>
+                </Button>
+                <Button size="sm" onClick={() => void importSave()} disabled={props.running || busy !== null}>
+                    <Download className="h-3.5 w-3.5" />
+                    {t("saves.importSaves")}
+                </Button>
             </div>
+
             {props.running ? (
-                <p className="notice">{t("saves.runningNotice")}</p>
-            ) : null}
-            {error ? <p className="error-text">{error}</p> : null}
-            {slots === null && !error ? <p className="muted">{t("common.loading")}</p> : null}
-            {slots !== null && slots.length === 0 ? (
-                <div className="save-empty">
-                    <p>{t("saves.empty.title")}</p>
-                    <span>{t("saves.empty.description")}</span>
+                <div className="mb-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                    {t("saves.runningNotice")}
                 </div>
             ) : null}
+            {error ? (
+                <div className="nl-selectable-text mb-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
+                    {error}
+                </div>
+            ) : null}
+
+            {slots === null && !error ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-sm text-fg-muted">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t("common.loading")}
+                </div>
+            ) : null}
+
+            {slots !== null && slots.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                    <p className="m-0 text-sm font-medium text-fg-muted">{t("saves.empty.title")}</p>
+                    <p className="m-0 max-w-xs text-xs text-fg-subtle">{t("saves.empty.description")}</p>
+                </div>
+            ) : null}
+
             {slots !== null && slots.length > 0 ? (
-                <ul className="save-list">
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
                     {slots.map(slot => (
                         <SaveRow
                             key={slot.id}
-                            gameId={props.game.gameId}
-                            gameTitle={props.game.title}
-                            accent={accentOf(props.game)}
+                            game={props.game}
                             slot={slot}
                             locked={props.running}
                             onDelete={() => void deleteSlot(slot)}
@@ -179,21 +185,15 @@ export function SaveManager(props: {
     );
 }
 
-function SaveRow(props: {
-    gameId: string;
-    gameTitle: string;
-    accent: string;
-    slot: SaveSlotSummary;
-    locked: boolean;
-    onDelete: () => void;
-}) {
+function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: boolean; onDelete: () => void }) {
     const api = getLauncher();
     const [preview, setPreview] = useState<string | null>(null);
     const [armed, setArmed] = useState(false);
+    const { slot } = props;
 
     useEffect(() => {
         let live = true;
-        void api.readSavePreview(props.gameId, props.slot.id).then(result => {
+        void api.readSavePreview(props.game.gameId, slot.id).then(result => {
             if (live && result.ok) {
                 setPreview(result.value);
             }
@@ -201,7 +201,7 @@ function SaveRow(props: {
         return () => {
             live = false;
         };
-    }, [api, props.gameId, props.slot.id, props.slot.updatedAt]);
+    }, [api, props.game.gameId, slot.id, slot.updatedAt]);
 
     useEffect(() => {
         if (!armed) {
@@ -211,49 +211,49 @@ function SaveRow(props: {
         return () => window.clearTimeout(timer);
     }, [armed]);
 
-    const playtime = formatPlaytime(props.slot.playtimeSeconds);
+    const playtime = formatPlaytime(slot.playtimeSeconds);
 
     return (
-        <li className="save-row">
-            <div
-                className="save-preview"
-                style={{ background: `linear-gradient(135deg, ${props.accent}, rgb(11 13 18))` }}
-            >
+        <li className="group flex items-center gap-3 rounded-md px-3 py-2.5 transition-colors hover:bg-fill-subtle">
+            <span className="relative block aspect-video w-32 shrink-0 overflow-hidden rounded-md border border-edge-subtle">
                 {preview ? (
-                    <img src={preview} alt="" />
+                    <img src={preview} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
                 ) : (
-                    <span className="save-preview-fallback">{initialOf(props.gameTitle)}</span>
+                    <GameArt game={props.game} variant="cover" className="absolute inset-0 [&_span]:text-2xl" />
                 )}
-            </div>
-            <div className="save-info">
-                <div className="save-title-line">
-                    <span className="save-title">{saveSlotTitle(props.slot)}</span>
+            </span>
+            <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sm text-fg">{saveSlotTitle(slot)}</span>
+                    {slot.autoSaveIndex !== null ? <Badge>{t("saves.badge.auto")}</Badge> : null}
                 </div>
-                <div className="save-times">
-                    <span>{formatDate(props.slot.updatedAt)}</span>
+                <div className="mt-0.5 flex gap-3 text-xs text-fg-subtle">
+                    <span>{formatDate(slot.updatedAt)}</span>
                     {playtime ? <span>{playtime}</span> : null}
                 </div>
-                {props.slot.line ? (
-                    <p className="save-line">
-                        {props.slot.speaker ? <span className="save-speaker">{props.slot.speaker}</span> : null}
-                        <span>{props.slot.line}</span>
+                {slot.line ? (
+                    <p className="m-0 mt-1 line-clamp-2 text-xs text-fg-muted">
+                        {slot.speaker ? <span className="mr-1.5 text-fg">{slot.speaker}</span> : null}
+                        {slot.line}
                     </p>
                 ) : null}
             </div>
-            <button
-                type="button"
-                className={armed ? "button danger small" : "button small"}
-                disabled={props.locked}
-                onClick={() => {
-                    if (armed) {
-                        props.onDelete();
-                    } else {
-                        setArmed(true);
-                    }
-                }}
-            >
-                {armed ? t("common.confirm") : t("common.delete")}
-            </button>
+            {armed ? (
+                <Button size="sm" variant="danger" disabled={props.locked} onClick={props.onDelete}>
+                    {t("saves.confirmDelete")}
+                </Button>
+            ) : (
+                <IconButton
+                    size="sm"
+                    className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 hover:text-danger"
+                    disabled={props.locked}
+                    onClick={() => setArmed(true)}
+                    aria-label={t("common.delete")}
+                    data-tip={t("common.delete")}
+                >
+                    <Trash2 className="h-4 w-4" />
+                </IconButton>
+            )}
         </li>
     );
 }

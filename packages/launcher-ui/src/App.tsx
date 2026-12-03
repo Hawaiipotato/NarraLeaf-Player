@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+    Archive,
+    Download,
+    FastForward,
+    History,
+    Info,
+    Loader2,
+    Play,
+    Trash2,
+} from "lucide-react";
 import type {
     InstallReport,
     LauncherSettings,
@@ -8,19 +18,23 @@ import type {
 } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "./api";
 import { t, tn } from "./i18n";
-import { ContextMenu, type MenuEntry } from "./components/ContextMenu";
 import { GameInfo } from "./components/GameInfo";
 import { SaveManager } from "./components/SaveManager";
-import { SettingsPanel } from "./components/SettingsPanel";
-import { Tile } from "./components/Tile";
-import { Toasts, type ToastItem } from "./components/Toasts";
 import { formatRelative } from "./format";
+import { AppShell, PRODUCT_MARK_SRC, Sidebar, type LauncherPage } from "./layout/AppShell";
+import { LibraryPage } from "./pages/LibraryPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { ContextMenu, type MenuEntry } from "./ui/ContextMenu";
+import { Button } from "./ui/controls";
+import { Toasts, type ToastItem } from "./ui/Toasts";
+import { TooltipHost } from "./ui/Tooltip";
 
 type DialogState =
     | { kind: "saves"; gameId: string }
     | { kind: "info"; gameId: string }
-    | { kind: "settings" }
     | null;
+
+const RECENT_LIMIT = 5;
 
 type MenuState = { gameId: string; x: number; y: number } | null;
 
@@ -33,6 +47,7 @@ export function App() {
     const [toasts, setToasts] = useState<ToastItem[]>([]);
     const [installing, setInstalling] = useState(false);
     const [dragging, setDragging] = useState(false);
+    const [page, setPage] = useState<LauncherPage>("library");
     const toastId = useRef(1);
     const dragDepth = useRef(0);
 
@@ -211,7 +226,12 @@ export function App() {
         };
     }, [api, installPaths, notify]);
 
-    const enterMenu = (game: LibraryGame, event: MouseEvent<HTMLElement>): void => {
+    const enterMenu = (game: LibraryGame, event: MouseEvent<HTMLElement>, anchored = false): void => {
+        if (anchored) {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ gameId: game.gameId, x: rect.left, y: rect.bottom + 4 });
+            return;
+        }
         setMenu({ gameId: game.gameId, x: event.clientX, y: event.clientY });
     };
 
@@ -242,112 +262,89 @@ export function App() {
     };
 
     const menuGame = menu ? snapshot?.games.find(game => game.gameId === menu.gameId) ?? null : null;
-    const dialogGame = dialog && "gameId" in dialog
-        ? snapshot?.games.find(game => game.gameId === dialog.gameId) ?? null
-        : null;
+    const dialogGame = dialog ? snapshot?.games.find(game => game.gameId === dialog.gameId) ?? null : null;
     useEffect(() => {
-        if (dialog && "gameId" in dialog && !dialogGame) {
+        if (dialog && !dialogGame) {
             setDialog(null);
         }
     }, [dialog, dialogGame]);
 
+    const recent = useMemo(
+        () => (snapshot?.games ?? [])
+            .filter(game => game.lastPlayedAt !== null)
+            .sort((a, b) => (b.lastPlayedAt ?? "").localeCompare(a.lastPlayedAt ?? ""))
+            .slice(0, RECENT_LIMIT),
+        [snapshot?.games],
+    );
+
     if (fatal && !snapshot) {
         return (
-            <div className="splash">
-                <div className="splash-card">
-                    <h1>{t("common.appName")}</h1>
-                    <p>{fatal}</p>
-                    <button type="button" className="button primary" onClick={() => void refresh()}>
-                        {t("common.retry")}
-                    </button>
+            <div className="flex h-full flex-col items-center justify-center gap-4 bg-surface p-6 text-center">
+                <img src={PRODUCT_MARK_SRC} className="h-10 w-10" alt="" aria-hidden draggable={false} />
+                <div>
+                    <h1 className="m-0 text-base font-semibold text-fg">{t("common.appName")}</h1>
+                    <p className="nl-selectable-text m-0 mt-1 text-sm text-fg-muted">{fatal}</p>
                 </div>
+                <Button variant="primary" onClick={() => void refresh()}>{t("common.retry")}</Button>
             </div>
         );
     }
 
     if (!snapshot) {
         return (
-            <div className="splash">
-                <div className="splash-mark">N</div>
-                <p>{t("common.loading")}</p>
+            <div className="flex h-full flex-col items-center justify-center gap-3 bg-surface text-sm text-fg-muted">
+                <img src={PRODUCT_MARK_SRC} className="h-10 w-10" alt="" aria-hidden draggable={false} />
+                <span className="flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {t("common.loading")}
+                </span>
             </div>
         );
     }
 
     const running = new Set(snapshot.runningGameIds);
+    const launchLabel = (game: LibraryGame): string =>
+        game.effectiveLaunchMode === "quickStart" ? t("launcher.menu.quickStart") : t("launcher.menu.start");
 
     return (
-        <div className="app">
-            <header className="topbar">
-                <div className="brand">
-                    <div className="brand-mark" aria-hidden="true">N</div>
-                    <div>
-                        <h1>{t("common.appName")}</h1>
-                        <p>
-                            {snapshot.games.length === 0
-                                ? t("launcher.subtitle.empty")
-                                : (
-                                    <>
-                                        {tn("launcher.subtitle.games", snapshot.games.length)}
-                                        {running.size > 0
-                                            ? ` · ${tn("launcher.subtitle.running", running.size)}`
-                                            : null}
-                                    </>
-                                )}
-                        </p>
-                    </div>
-                </div>
-                <div className="topbar-actions">
-                    <button
-                        type="button"
-                        className="button primary"
-                        onClick={() => void installFromDialog()}
-                        disabled={installing}
-                    >
-                        <PlusIcon />
-                        {installing ? t("launcher.importing") : t("launcher.importGame")}
-                    </button>
-                    <button
-                        type="button"
-                        className="icon-button"
-                        onClick={() => setDialog({ kind: "settings" })}
-                        aria-label={t("settings.title")}
-                    >
-                        <GearIcon />
-                    </button>
-                </div>
-            </header>
-
-            <main className="library">
-                {snapshot.games.length === 0 ? (
-                    <div className="empty-state">
-                        <div className="empty-mark" aria-hidden="true"><PlusIcon size={28} /></div>
-                        <h2>{t("launcher.empty.title")}</h2>
-                        <p>{t("launcher.empty.description")}</p>
-                        <button type="button" className="button primary" onClick={() => void installFromDialog()}>
-                            {t("launcher.empty.action")}
-                        </button>
-                    </div>
+        <>
+            <TooltipHost />
+            <AppShell
+                platform={snapshot.platform}
+                sidebar={
+                    <Sidebar
+                        appVersion={snapshot.appVersion}
+                        page={page}
+                        onPage={setPage}
+                        gameCount={snapshot.games.length}
+                        recent={recent}
+                        running={running}
+                        onLaunch={game => void launch(game, game.effectiveLaunchMode)}
+                        onMenu={(game, event) => enterMenu(game, event)}
+                        launchHint={launchLabel}
+                    />
+                }
+            >
+                {page === "library" ? (
+                    <LibraryPage
+                        games={snapshot.games}
+                        running={running}
+                        installing={installing}
+                        launchLabel={launchLabel}
+                        onImport={() => void installFromDialog()}
+                        onLaunch={game => void launch(game, game.effectiveLaunchMode)}
+                        onMenu={enterMenu}
+                    />
                 ) : (
-                    <div className="tile-grid">
-                        {snapshot.games.map(game => (
-                            <Tile
-                                key={game.gameId}
-                                game={game}
-                                running={running.has(game.gameId)}
-                                onLaunch={() => void launch(game, game.effectiveLaunchMode)}
-                                onMenu={event => enterMenu(game, event)}
-                            />
-                        ))}
-                    </div>
+                    <SettingsPage snapshot={snapshot} onUpdate={updateSettings} notify={notify} />
                 )}
-            </main>
+            </AppShell>
 
             {dragging ? (
-                <div className="drop-overlay">
-                    <div className="drop-card">
-                        <PlusIcon size={26} />
-                        <span>{t("launcher.drag.overlay")}</span>
+                <div className="pointer-events-none fixed inset-0 z-[70] flex animate-fade-in items-center justify-center bg-black/60 backdrop-blur-sm">
+                    <div className="flex flex-col items-center gap-3 rounded-lg border-2 border-dashed border-primary bg-surface-overlay px-10 py-8 text-fg shadow-2xl">
+                        <Download className="h-7 w-7 text-primary" />
+                        <span className="text-sm">{t("launcher.drag.overlay")}</span>
                     </div>
                 </div>
             ) : null}
@@ -386,17 +383,8 @@ export function App() {
                 />
             ) : null}
 
-            {dialog?.kind === "settings" ? (
-                <SettingsPanel
-                    snapshot={snapshot}
-                    onUpdate={updateSettings}
-                    onClose={() => setDialog(null)}
-                    notify={notify}
-                />
-            ) : null}
-
             <Toasts items={toasts} onDismiss={id => setToasts(current => current.filter(item => item.id !== id))} />
-        </div>
+        </>
     );
 }
 
@@ -418,12 +406,14 @@ function buildMenuEntries(
         {
             kind: "item",
             label: t("launcher.menu.start"),
+            icon: <Play className="h-4 w-4" />,
             hint: game.effectiveLaunchMode === "start" ? t("launcher.menu.defaultHint") : undefined,
             onSelect: () => void actions.launch(game, "start"),
         },
         {
             kind: "item",
             label: t("launcher.menu.quickStart"),
+            icon: <FastForward className="h-4 w-4" />,
             hint: game.effectiveLaunchMode === "quickStart" ? t("launcher.menu.defaultHint") : undefined,
             disabled: !game.capabilities.quickStart,
             onSelect: () => void actions.launch(game, "quickStart"),
@@ -431,6 +421,7 @@ function buildMenuEntries(
         {
             kind: "item",
             label: t("launcher.menu.continue"),
+            icon: <History className="h-4 w-4" />,
             disabled: !game.latestSaveId,
             hint: game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined,
             onSelect: () => void actions.launch(game, "continue"),
@@ -457,37 +448,15 @@ function buildMenuEntries(
             onSelect: () => void actions.setGameLaunchMode(game.gameId, "quickStart"),
         },
         { kind: "separator" },
-        { kind: "item", label: t("launcher.menu.saves"), onSelect: () => actions.openSaves(game) },
-        { kind: "item", label: t("launcher.menu.info"), onSelect: () => actions.openInfo(game) },
+        { kind: "item", label: t("launcher.menu.saves"), icon: <Archive className="h-4 w-4" />, onSelect: () => actions.openSaves(game) },
+        { kind: "item", label: t("launcher.menu.info"), icon: <Info className="h-4 w-4" />, onSelect: () => actions.openInfo(game) },
         { kind: "separator" },
-        { kind: "item", label: t("launcher.menu.remove"), onSelect: () => void actions.removeGame(game) },
+        {
+            kind: "item",
+            label: t("launcher.menu.remove"),
+            icon: <Trash2 className="h-4 w-4" />,
+            danger: true,
+            onSelect: () => void actions.removeGame(game),
+        },
     ];
-}
-
-function PlusIcon(props: { size?: number }) {
-    return (
-        <svg viewBox="0 0 16 16" width={props.size ?? 16} height={props.size ?? 16} aria-hidden="true">
-            <path
-                d="M8 2.5v11M2.5 8h11"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-            />
-        </svg>
-    );
-}
-
-function GearIcon() {
-    return (
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path
-                d="M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2Zm5.4 2.6c0 .4 0 .8-.1 1.2l1.3 1-1.3 2.2-1.5-.6c-.6.5-1.3.9-2 .9l-.3 1.6H5.4l-.3-1.6c-.8-.2-1.4-.5-2-.9l-1.5.6-1.3-2.2 1.3-1a7 7 0 0 1 0-2.4l-1.3-1 1.3-2.2 1.5.6c.6-.4 1.2-.7 2-.9L5.4 1.5h5.2l.3 1.6c.7.2 1.4.5 2 .9l1.5-.6 1.3 2.2-1.3 1c.1.4.1.8.1 1.4Z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.1"
-                strokeLinejoin="round"
-            />
-        </svg>
-    );
 }

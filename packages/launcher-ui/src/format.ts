@@ -78,7 +78,3 @@ export function saveSlotTitle(slot: SaveSlotSummary): string {
 export function saveCountLabel(count: number): string {
     return tn("launcher.tile.saveCount", count);
 }
-
-export function joinClasses(...values: Array<string | false | null | undefined>): string {
-    return values.filter(Boolean).join(" ");
-}

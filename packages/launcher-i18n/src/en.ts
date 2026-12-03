@@ -47,13 +47,25 @@ export const en = {
         },
         importGame: "Import game",
         importing: "Importing…",
+        nav: {
+            library: "Library",
+            settings: "Settings",
+            recent: "Recently played",
+        },
+        search: {
+            placeholder: "Search games",
+            clear: "Clear search",
+            noMatch: "No games match “{query}”.",
+        },
         empty: {
             title: "No games",
             description: "Imported .nlgame packages appear here.",
             action: "Import game package",
+            dragHint: "You can also drop packages into this window.",
         },
         tile: {
             running: "Running",
+            moreActions: "More actions",
             saveCount: {
                 one: "{count} save",
                 other: "{count} saves",
@@ -130,6 +142,10 @@ export const en = {
         loading: "Loading saves…",
         importSaves: "Import saves",
         exportSaves: "Export saves",
+        confirmDelete: "Confirm delete",
+        badge: {
+            auto: "Auto",
+        },
         reveal: "Show save file",
         runningNotice: "The game is running. Importing and deleting saves are unavailable.",
         empty: {
@@ -198,6 +214,13 @@ export const en = {
         dataLocation: "Data location",
         dataLocationHelp: "Games, saves and settings are stored here.",
         portableNote: "Portable mode keeps data beside the application.",
+        general: "General",
+        themeLabel: "Theme",
+        data: "Data",
+        openFolder: "Open folder",
+        about: "About",
+        version: "Version",
+        platform: "Platform",
         open: "Open",
     },
 

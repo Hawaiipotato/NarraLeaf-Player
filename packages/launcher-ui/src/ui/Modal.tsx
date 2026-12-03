@@ -1,0 +1,98 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
+import { t } from "../i18n";
+import { cn } from "./cn";
+
+const SIZE_CLASS = {
+    sm: "max-w-[500px]",
+    md: "max-w-lg",
+    lg: "max-w-2xl",
+    xl: "max-w-4xl",
+} as const;
+
+/**
+ * Dialog shell, the same layout, colours and motion as Studio's `Modal`.
+ *
+ * Escape closes it, and so does a press that both starts and ends on the backdrop: a drag that
+ * began inside the panel and was released outside it is a text selection, not a dismissal.
+ */
+export function Modal(props: {
+    title: string;
+    onClose: () => void;
+    children: ReactNode;
+    footer?: ReactNode;
+    size?: keyof typeof SIZE_CLASS;
+    bodyClassName?: string;
+}) {
+    const panelRef = useRef<HTMLDivElement | null>(null);
+    const pressStartedOnBackdrop = useRef(false);
+    const { onClose } = props;
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent): void => {
+            if (event.key === "Escape") {
+                event.stopPropagation();
+                onClose();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [onClose]);
+
+    useEffect(() => {
+        const previous = document.activeElement as HTMLElement | null;
+        panelRef.current?.focus();
+        return () => previous?.focus?.();
+    }, []);
+
+    return createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div
+                className="fixed inset-0 animate-fade-in bg-black/60 backdrop-blur-sm"
+                onPointerDown={() => {
+                    pressStartedOnBackdrop.current = true;
+                }}
+                onClick={event => {
+                    const closes = pressStartedOnBackdrop.current && event.target === event.currentTarget;
+                    pressStartedOnBackdrop.current = false;
+                    if (closes) {
+                        onClose();
+                    }
+                }}
+            />
+            <div
+                ref={panelRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label={props.title}
+                tabIndex={-1}
+                className={cn(
+                    "relative flex max-h-[90vh] w-full animate-scale-in flex-col overflow-hidden rounded-lg border border-edge bg-surface-raised shadow-2xl outline-none",
+                    SIZE_CLASS[props.size ?? "md"],
+                )}
+            >
+                <div className="flex items-center justify-between gap-1 border-b border-edge px-6 py-4">
+                    <h2 className="m-0 min-w-0 flex-1 truncate text-base font-semibold text-fg">{props.title}</h2>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="ml-auto cursor-default rounded-md p-1 transition-colors hover:bg-fill"
+                        aria-label={t("common.close")}
+                    >
+                        <X className="h-5 w-5 text-fg-muted" strokeWidth={2} />
+                    </button>
+                </div>
+                <div className={cn("min-h-0 flex-1 overflow-y-auto px-6 py-4 text-fg", props.bodyClassName)}>
+                    {props.children}
+                </div>
+                {props.footer ? (
+                    <div className="flex items-center justify-end gap-2 border-t border-edge bg-surface-overlay px-6 py-4">
+                        {props.footer}
+                    </div>
+                ) : null}
+            </div>
+        </div>,
+        document.body,
+    );
+}

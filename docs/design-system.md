@@ -44,41 +44,46 @@ Studio 把亮色块限定在 `.nl-studio` 下，因为同一份 stylesheet 也�
 
 `edge` 只用于 `border`，`fill` 只用于 `background`。游戏磁贴里的图片遮罩、模态背板与阴影属于 Studio 明文列出的例外，保持硬编码。
 
-## 3. 形状与尺寸
+## 3. 实现方式
+
+启动器和 Studio 用同一套技术栈：Tailwind 3、`cn()`（clsx + tailwind-merge）、lucide 图标。`packages/launcher-ui/tailwind.config.js` 从 Studio 的配置复制，工具类同名同值（`bg-surface-raised`、`text-fg-muted`、`border-edge`、`bg-fill`、`text-2xs`、`font-normal` = 300）。组件里只写工具类，`styles.css` 只放 token 值、主题切换和少数文档级规则（焦点、滚动条、拖动区）。
+
+`src/ui/` 是从 Studio `lib/components/elements` 移植的基础件，类名与 Studio 保持一致：
+
+| 文件 | 内容 |
+|---|---|
+| `controls.tsx` | `Button` / `IconButton`、`Input`、`Select`（原生 select 套 Studio 触发器外观）、`Badge`、`InfoField`、`dialogFooterButtonClass`、尺寸刻度与 `TEXT` 文字层级 |
+| `Modal.tsx` | Studio `Modal` 的布局、配色与动效 |
+| `ContextMenu.tsx` | Studio 菜单：`px-3 py-1.5 text-sm` 行，悬停与键盘焦点同一种 `bg-fill` |
+| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title` |
+| `Toasts.tsx` | Studio 通知卡：`surface-overlay`、左侧 2px 类型色条 |
+
+新写组件先在 Studio 找对应件照搬类名，不要自造颜色、圆角或字号。
+
+在浏览器里改界面：`yarn workspace @narraleaf/player-launcher-ui dev`。页面没有宿主时会装上 `src/dev/mockLauncher.ts` 的内存数据（只在开发构建里）；`?empty` 看空库，`?platform=windows` 看非 macOS 的窗口框架。
+
+## 4. 形状与尺寸
 
 | 场景 | 值 |
 |---|---|
-| 控件圆角（按钮、菜单项、卡片） | 6px（Studio `rounded-md`） |
-| 浮层圆角（模态 8px；菜单 6px） | 8px / 6px |
-| 磁贴 / 卡片圆角 | 6px |
-| 普通控件高度 | 36px（`md`） |
-| 紧凑控件 / 菜单行 | 28–30px（`sm`） |
-| 图标按钮 | 36px 正方形，与同行控件等高 |
-| 模态宽度 | 500px；宽版 896px |
+| 控件、卡片、磁贴 | `rounded-md` |
+| 浮层（模态、菜单、提示、通知） | 模态与通知 `rounded-lg`，菜单与提示 `rounded-md` |
+| 控件高度 | `sm` 28px / `md` 36px / `lg` 40px，用 `min-h-*` |
+| 图标按钮 | 同一刻度的正方形 |
+| 模态宽度 | `sm` 500px、`md` 512px、`lg` 672px、`xl` 896px |
 
-同一行的按钮与选择框高度一致。磁贴按 16:9 排列，窄窗口降为 4:3 或单列。
+同一行控件传同一个 `size`，不要再手钉高度。
 
-## 4. 文字层级
+## 5. 文字层级与交互态
 
-采用 Studio 的 page 密度：
+采用 Studio 的 page 密度（`TEXT`）：title 16px semibold，section 14px semibold，item 14px，label 12px `fg-muted`，meta 12px `fg-subtle`；最小字号 `text-2xs`（11px）。title、section、item 一律 `text-fg`。
 
-| 级别 | 字号 / 字重 | 用途 |
-|---|---|---|
-| title | 16px semibold | 窗口标题、模态标题 |
-| section | 14px semibold | 设置分组、磁贴标题 |
-| item | 14px regular | 列表主文字、字段值 |
-| label | 12px regular，`fg-muted` | 字段名 |
-| meta | 12px，`fg-subtle`；最小 11px | 时间、计数、说明 |
-
-中文界面句末不加句号；英文提示句末加句号。三种语言的文案都由 catalog 提供。
-
-## 5. 交互态
-
-- hover：行与图标按钮使用 `--nl-fill`，卡片只改变边框到 `--nl-edge-strong`。
-- focus：原生控件移除默认 outline，改用 `border-color: --nl-primary-ink`；磁贴与文字按钮保留可见焦点线。
-- selected：强调色填充或左侧/底部强调线，不使用彩色底块。
-- disabled：`opacity: 0.5`，光标 `not-allowed`。
-- 动效：小交互 150ms，浮层 200ms。`prefers-reduced-motion` 下全部压到 0.01ms。
+- hover：行与图标按钮 `hover:bg-fill`；卡片提一档边框与填充。
+- focus：原生控件的 outline 被全局清掉，改用 `focus:border-primary`；需要可见焦点圈的用 `.nl-focus-ring`。
+- selected：侧栏当前项 `bg-fill text-fg`；菜单里的值项画勾。
+- disabled：`disabled:opacity-50 disabled:cursor-not-allowed`。
+- 动效：小交互 `duration-150`，浮层 200ms（`animate-fade-in` / `animate-scale-in`）。`prefers-reduced-motion` 下压到 0.01ms。
+- 媒体例外：封面、遮罩、模态背板、封面上的状态角标保留硬编码深色，不跟随主题。
 
 ## 6. 文案与 i18n
 
@@ -107,10 +112,12 @@ UI 与主进程共用同一份 catalog。UI 用 `navigator.languages` 解析语�
 
 ## 7. 布局
 
-- 顶栏：品牌标记 32px，标题 16px，副标题一行 meta；右侧导入按钮与设置图标。
-- 游戏库：自适应磁贴网格，间距 12px，容器最大 1600px。
-- 磁贴：图片或强调色生成的封面，底部遮罩上放标题与状态；运行中的磁贴用强调色边框和成功色圆点。
-- 右键菜单：`surface-raised`、6px 圆角、268px 宽，分组标题用 11px `fg-subtle`，选中项画勾。
-- 存档管理：宽版模态，槽位行由截图、标题、时间、最后一句台词组成；删除是两段式确认。
-- 设置：分组用 1px 分隔线；多选项使用原生 `select`，不新造分段控件。
-- 空状态：标题、一行说明、一个主操作按钮。
+照 Studio 启动器（`NavigationLayout`）排：
+
+- 窗口无边框。左侧 240px 侧栏铺 `fill-subtle`，右侧顶部 40px 标题条 `surface-sunken`。macOS 的红绿灯落在侧栏顶部 40px 拖动区里；Windows / Linux 用原生窗口按钮叠在标题条右端，颜色随主题由主进程更新。
+- 侧栏：产品标记与版本号，分隔线，「游戏库」，「最近游玩」最多 5 个（点一下按默认方式启动，右键同磁贴菜单），底部「设置」。
+- 游戏库：头部是无边框搜索框和主按钮「导入游戏」，下面是 `minmax(220px, 1fr)` 自适应网格，间距 16px。
+- 磁贴：上面 16:9 封面，下面在主题表面上写标题和一行事实（作者 · 上次游玩 · 存档数），文字不压在图上。悬停时封面上显示这次点击会用的启动方式；右下角 `⋮` 与右键打开同一菜单。运行中的磁贴边框用成功色，封面左上角有「正在运行」角标。
+- 空库：Studio 的欢迎块，标题、一行说明、一个方形操作块，下方一行拖放提示。
+- 设置：页面而不是模态，与 Studio 设置窗口同样的行：左边名称和一句说明，右边 `w-56` 控件列。
+- 存档管理、游戏信息：`Modal`，底栏左边是次要操作，右边是「完成」。

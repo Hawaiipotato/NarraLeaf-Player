@@ -1,8 +1,13 @@
+import type { ReactNode } from "react";
+import { Copy, FolderOpen } from "lucide-react";
 import type { LibraryGame } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatRelative } from "../format";
-import { Modal } from "./Modal";
+import { Modal } from "../ui/Modal";
+import { Badge, IconButton, InfoField, TEXT, dialogFooterButtonClass } from "../ui/controls";
+import { cn } from "../ui/cn";
+import { GameArt } from "./GameArt";
 
 export function GameInfo(props: {
     game: LibraryGame;
@@ -11,10 +16,11 @@ export function GameInfo(props: {
     onClose: () => void;
 }) {
     const api = getLauncher();
+    const { game } = props;
 
     const copyId = async (): Promise<void> => {
         try {
-            await navigator.clipboard.writeText(props.game.gameId);
+            await navigator.clipboard.writeText(game.gameId);
             props.notify("success", t("common.copied"));
         } catch {
             props.notify("error", t("common.copyFailed"));
@@ -24,83 +30,82 @@ export function GameInfo(props: {
     return (
         <Modal
             title={t("info.title")}
-            subtitle={props.game.title}
+            size="lg"
             onClose={props.onClose}
             footer={
                 <>
                     <button
                         type="button"
-                        className="button"
-                        onClick={() => void api.revealGameFolder(props.game.gameId)}
+                        className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`}
+                        onClick={() => void api.revealGameFolder(game.gameId)}
                     >
+                        <FolderOpen className="h-4 w-4" />
                         {t("info.openFolder")}
                     </button>
-                    <button
-                        type="button"
-                        className="button primary"
-                        onClick={props.onClose}
-                    >
-                        {t("common.close")}
+                    <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={props.onClose}>
+                        {t("common.done")}
                     </button>
                 </>
             }
         >
-            <dl className="info-grid">
-                <div>
-                    <dt>{t("info.fields.title")}</dt>
-                    <dd>{props.game.title}</dd>
+            <div className="mb-5 flex items-center gap-4">
+                <span className="relative block aspect-video w-36 shrink-0 overflow-hidden rounded-md border border-edge-subtle">
+                    <GameArt game={game} variant="cover" className="absolute inset-0 [&_span]:text-3xl" />
+                </span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <span className={cn("truncate", TEXT.title)}>{game.title}</span>
+                        {props.running ? <Badge tone="success">{t("info.running")}</Badge> : null}
+                    </div>
+                    <div className={cn("mt-1", TEXT.meta)}>{game.author} · {game.version}</div>
                 </div>
-                <div>
-                    <dt>{t("info.fields.author")}</dt>
-                    <dd>{props.game.author}</dd>
-                </div>
-                <div>
-                    <dt>{t("info.fields.version")}</dt>
-                    <dd>{props.game.version}</dd>
-                </div>
-                <div>
-                    <dt>{t("info.fields.status")}</dt>
-                    <dd>{props.running ? t("info.running") : t("info.notRunning")}</dd>
-                </div>
-                <div>
-                    <dt>{t("info.fields.gameId")}</dt>
-                    <dd className="info-id">
-                        <code>{props.game.gameId}</code>
-                        <button type="button" className="text-button" onClick={() => void copyId()}>
-                            {t("common.copy")}
-                        </button>
-                    </dd>
-                </div>
-                <div>
-                    <dt>{t("info.fields.installedAt")}</dt>
-                    <dd>{formatDate(props.game.installedAt)}</dd>
-                </div>
-                <div>
-                    <dt>{t("info.fields.lastPlayed")}</dt>
-                    <dd>{formatRelative(props.game.lastPlayedAt)}</dd>
-                </div>
-                <div>
-                    <dt>{t("info.fields.launchCount")}</dt>
-                    <dd>{tn("info.launches", props.game.launchCount)}</dd>
-                </div>
-                <div className="info-wide">
-                    <dt>{t("info.fields.installDir")}</dt>
-                    <dd><code>{props.game.installDir}</code></dd>
-                </div>
-                <div className="info-wide">
-                    <dt>{t("info.fields.saveFile")}</dt>
-                    <dd className="info-id">
-                        <code>{props.game.saveFilePath}</code>
-                        <button
-                            type="button"
-                            className="text-button"
-                            onClick={() => void api.revealSave(props.game.gameId)}
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+                <InfoField label={t("info.fields.installedAt")}>{formatDate(game.installedAt)}</InfoField>
+                <InfoField label={t("info.fields.lastPlayed")}>{formatRelative(game.lastPlayedAt)}</InfoField>
+                <InfoField label={t("info.fields.launchCount")}>{tn("info.launches", game.launchCount)}</InfoField>
+                <InfoField label={t("info.fields.status")}>{props.running ? t("info.running") : t("info.notRunning")}</InfoField>
+                <PathField
+                    label={t("info.fields.gameId")}
+                    value={game.gameId}
+                    action={
+                        <IconButton size="sm" onClick={() => void copyId()} aria-label={t("common.copy")} data-tip={t("common.copy")}>
+                            <Copy className="h-3.5 w-3.5" />
+                        </IconButton>
+                    }
+                />
+                <PathField label={t("info.fields.installDir")} value={game.installDir} />
+                <PathField
+                    label={t("info.fields.saveFile")}
+                    value={game.saveFilePath}
+                    action={
+                        <IconButton
+                            size="sm"
+                            onClick={() => void api.revealSave(game.gameId)}
+                            aria-label={t("info.reveal")}
+                            data-tip={t("info.reveal")}
                         >
-                            {t("info.reveal")}
-                        </button>
-                    </dd>
-                </div>
-            </dl>
+                            <FolderOpen className="h-3.5 w-3.5" />
+                        </IconButton>
+                    }
+                />
+            </div>
         </Modal>
+    );
+}
+
+/** A full-width value that is a path or an identifier: monospace, selectable, with one action beside it. */
+function PathField(props: { label: string; value: string; action?: ReactNode }) {
+    return (
+        <div className="col-span-2 min-w-0">
+            <div className={cn("mb-1", TEXT.label)}>{props.label}</div>
+            <div className="flex items-start gap-2">
+                <code className="nl-selectable-text min-w-0 flex-1 break-all rounded-md bg-fill-subtle px-2 py-1.5 font-mono text-xs text-fg-muted">
+                    {props.value}
+                </code>
+                {props.action}
+            </div>
+        </div>
     );
 }

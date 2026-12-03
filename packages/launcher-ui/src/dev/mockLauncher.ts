@@ -1,0 +1,176 @@
+/**
+ * An in-memory `LauncherApi` for working on the launcher page in a plain browser (`vite dev`).
+ *
+ * It is installed only by the dev entry, only when no host has provided `window.launcher`, so the
+ * Electron window and the mobile shells never see it. URL parameters pick a scenario:
+ * `?empty` for an empty library, `?platform=windows` for the non-macOS frame.
+ */
+import type {
+    LauncherApi,
+    LauncherSettings,
+    LauncherSnapshot,
+    LibraryGame,
+    SaveSlotSummary,
+} from "@narraleaf/player-launcher-protocol";
+
+function art(from: string, to: string, label: string): string {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">`
+        + `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs>`
+        + `<rect width="320" height="180" fill="url(#g)"/>`
+        + `<circle cx="250" cy="40" r="22" fill="#fff" opacity=".7"/>`
+        + `<path d="M0 150 Q80 110 160 140 T320 130 V180 H0Z" fill="#000" opacity=".35"/>`
+        + `<text x="20" y="40" font-family="sans-serif" font-size="18" fill="#fff" opacity=".9">${label}</text></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function icon(color: string): string {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="${color}"/>`
+        + `<path d="M20 44c4-14 12-22 26-24-2 14-10 22-26 24z" fill="#fff" opacity=".9"/></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const hoursAgo = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
+
+function game(partial: Partial<LibraryGame> & Pick<LibraryGame, "gameId" | "title" | "author">): LibraryGame {
+    const slug = partial.gameId.slice(1).replace("/", "__");
+    return {
+        version: "1.0.0",
+        hostApi: 1,
+        accentColor: null,
+        capabilities: { quickStart: true },
+        installedAt: hoursAgo(200),
+        installDir: `/Users/demo/Library/Application Support/NarraLeaf Player/games/${slug}`,
+        saveFilePath: `/Users/demo/Library/Application Support/NarraLeaf Player/saves/${slug}.nlsave`,
+        lastPlayedAt: null,
+        launchCount: 0,
+        launchModeOverride: null,
+        effectiveLaunchMode: "start",
+        saveCount: 0,
+        latestSaveAt: null,
+        latestSaveId: null,
+        iconUrls: {},
+        ...partial,
+    };
+}
+
+export function installMockLauncher(): void {
+    const params = new URLSearchParams(window.location.search);
+    const platform = params.get("platform") === "windows" ? "windows" : "macos";
+    let settings: LauncherSettings = { defaultLaunchMode: "start", theme: "system" };
+    let games: LibraryGame[] = params.has("empty") ? [] : [
+        game({
+            gameId: "@mewbaka/sable-hours",
+            title: "Sable Hours",
+            author: "Mewbaka",
+            version: "1.2.0",
+            iconUrls: { wide: art("#2d4a7a", "#0b0d12", "Sable Hours"), tile: icon("#40a8c4") },
+            lastPlayedAt: hoursAgo(2),
+            launchCount: 14,
+            saveCount: 6,
+            latestSaveAt: hoursAgo(2),
+            latestSaveId: "@autosave.0",
+        }),
+        game({
+            gameId: "@lantern/lantern-hours",
+            title: "灯笼时刻",
+            author: "Lantern Team",
+            accentColor: "#c46e9c",
+            lastPlayedAt: hoursAgo(30),
+            launchCount: 3,
+            saveCount: 2,
+            latestSaveAt: hoursAgo(30),
+            latestSaveId: "slot-1",
+            effectiveLaunchMode: "quickStart",
+        }),
+        game({
+            gameId: "@narraleaf/winter-tree",
+            title: "冬之树 Winter Tree",
+            author: "NarraLeaf",
+            accentColor: "#7384ca",
+            iconUrls: { tile: icon("#5d6aa3") },
+            capabilities: { quickStart: false },
+        }),
+        game({
+            gameId: "@sakura/sakura-school",
+            title: "樱花学园 ～放课后的约定～",
+            author: "Sakura Works",
+            iconUrls: { wide: art("#c46e9c", "#3b1f33", "Sakura School") },
+            lastPlayedAt: hoursAgo(120),
+            launchCount: 1,
+        }),
+        game({
+            gameId: "@narraleaf/fixture",
+            title: "Fixture Game",
+            author: "NarraLeaf",
+            accentColor: "#40a8c4",
+        }),
+    ];
+    let running: string[] = params.has("empty") ? [] : ["@lantern/lantern-hours"];
+    const listeners = { library: new Set<() => void>(), game: new Set<(state: never) => void>(), toast: new Set<(toast: never) => void>() };
+
+    const slots: SaveSlotSummary[] = [
+        { id: "@autosave.0", createdAt: hoursAgo(2), updatedAt: hoursAgo(2), playtimeSeconds: 4_380, reserved: true, autoSaveIndex: 0, speaker: "Iris", line: "So the clock tower has been stopped all this time. Then who has been ringing the bell every night?" },
+        { id: "@autosave.1", createdAt: hoursAgo(5), updatedAt: hoursAgo(5), playtimeSeconds: 3_900, reserved: true, autoSaveIndex: 1, line: "The rain had not let up since the evening train left." },
+        { id: "slot-1", createdAt: hoursAgo(26), updatedAt: hoursAgo(26), playtimeSeconds: 2_100, reserved: false, autoSaveIndex: null, speaker: "Noel", line: "Don't look back. Whatever you hear, keep walking." },
+        { id: "slot-2", createdAt: hoursAgo(90), updatedAt: hoursAgo(90), playtimeSeconds: 40, reserved: false, autoSaveIndex: null },
+    ];
+
+    const snapshot = (): LauncherSnapshot => ({
+        appVersion: "0.1.0",
+        platform,
+        dataDir: "/Users/demo/Library/Application Support/NarraLeaf Player",
+        savesDir: "/Users/demo/Library/Application Support/NarraLeaf Player/saves",
+        gamesDir: "/Users/demo/Library/Application Support/NarraLeaf Player/games",
+        portable: params.has("portable"),
+        settings,
+        games: games.map(item => ({
+            ...item,
+            effectiveLaunchMode: item.launchModeOverride ?? (item.capabilities.quickStart ? item.effectiveLaunchMode : "start"),
+        })),
+        runningGameIds: running,
+    });
+    const ok = <T>(value: T) => Promise.resolve({ ok: true as const, value });
+    const emitLibrary = (): void => listeners.library.forEach(listener => listener());
+
+    const api: LauncherApi = {
+        getSnapshot: () => Promise.resolve(snapshot()),
+        installFromDialog: () => Promise.resolve([]),
+        installPaths: () => Promise.resolve([]),
+        removeGame: gameId => {
+            games = games.filter(item => item.gameId !== gameId);
+            running = running.filter(id => id !== gameId);
+            emitLibrary();
+            return ok({ removed: true, savesDeleted: false });
+        },
+        launchGame: request => {
+            running = [...new Set([...running, request.gameId])];
+            emitLibrary();
+            return ok(null);
+        },
+        setGameLaunchMode: (gameId, mode) => {
+            games = games.map(item => (item.gameId === gameId ? { ...item, launchModeOverride: mode } : item));
+            return ok(null);
+        },
+        setSettings: patch => {
+            settings = { ...settings, ...patch };
+            return ok(settings);
+        },
+        listSaves: () => ok(slots),
+        readSavePreview: (_gameId, id) => ok(id === "slot-2" ? null : art("#1f3a4a", "#0b0d12", id)),
+        deleteSave: () => ok({ deleted: true }),
+        exportSave: () => ok(null),
+        importSave: () => ok(null),
+        revealSave: () => ok(null),
+        revealGameFolder: () => ok(null),
+        revealDataFolder: () => ok(null),
+        openExternal: () => ok(null),
+        pathForFile: () => "",
+        onLibraryChanged: listener => {
+            listeners.library.add(listener);
+            return () => listeners.library.delete(listener);
+        },
+        onGameStateChanged: () => () => undefined,
+        onToast: () => () => undefined,
+    };
+    window.launcher = api;
+}

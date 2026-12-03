@@ -89,6 +89,9 @@ export class AppController {
             const window = this.launcherWindow;
             if (window && !window.isDestroyed()) {
                 window.setBackgroundColor(this.launcherBackgroundColor());
+                if (process.platform !== "darwin") {
+                    window.setTitleBarOverlay(this.launcherTitleBarOverlay());
+                }
             }
         });
         this.progress = new ProgressStore(this.paths.progressDir);
@@ -118,6 +121,13 @@ export class AppController {
             backgroundColor: this.launcherBackgroundColor(),
             title: t("common.appName"),
             autoHideMenuBar: true,
+            // Frameless like Studio's launcher: the page draws a 40px title strip. macOS keeps its
+            // traffic lights, centred on that strip over the sidebar; Windows and Linux get their
+            // native controls as an overlay at the strip's right end, in its colours.
+            titleBarStyle: "hidden",
+            ...(process.platform === "darwin"
+                ? { trafficLightPosition: { x: 14, y: 12 } }
+                : { titleBarOverlay: this.launcherTitleBarOverlay() }),
             webPreferences: {
                 preload: path.join(__dirname, "../preload/launcher.js"),
                 contextIsolation: true,
@@ -160,6 +170,13 @@ export class AppController {
 
     private launcherBackgroundColor(): string {
         return nativeTheme.shouldUseDarkColors ? "#0f1115" : "#eef0f4";
+    }
+
+    /** The title strip is `surface-sunken` with `fg-muted` glyphs; see the launcher's styles.css. */
+    private launcherTitleBarOverlay(): Electron.TitleBarOverlayOptions {
+        return nativeTheme.shouldUseDarkColors
+            ? { color: "#0b0d12", symbolColor: "#9aa3ae", height: 40 }
+            : { color: "#e3e6ec", symbolColor: "#5a6472", height: 40 };
     }
 
     focusLauncher(): void {

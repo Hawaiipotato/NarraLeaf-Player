@@ -36,13 +36,25 @@ export const ja = {
         },
         importGame: "ゲームをインポート",
         importing: "インポート中…",
+        nav: {
+            library: "ライブラリ",
+            settings: "設定",
+            recent: "最近プレイ",
+        },
+        search: {
+            placeholder: "ゲームを検索",
+            clear: "検索をクリア",
+            noMatch: "「{query}」に一致するゲームはありません",
+        },
         empty: {
             title: "ゲームがない",
             description: "インポートした .nlgame パッケージがここに表示される",
             action: "ゲームパッケージを選ぶ",
+            dragHint: "パッケージをウィンドウにドロップしても追加できます",
         },
         tile: {
             running: "実行中",
+            moreActions: "その他の操作",
             saveCount: {
                 other: "{count} 件のセーブ",
             },
@@ -116,6 +128,10 @@ export const ja = {
         loading: "セーブを読み込み中…",
         importSaves: "セーブをインポート",
         exportSaves: "セーブをエクスポート",
+        confirmDelete: "削除を確定",
+        badge: {
+            auto: "オート",
+        },
         reveal: "セーブファイルを表示",
         runningNotice: "ゲームを実行中。セーブのインポートと削除はできない",
         empty: {
@@ -182,6 +198,13 @@ export const ja = {
         dataLocation: "データの場所",
         dataLocationHelp: "ゲーム、セーブ、設定はここに保存される",
         portableNote: "ポータブルモードではデータをアプリケーションの隣に保存する",
+        general: "一般",
+        themeLabel: "テーマ",
+        data: "データ",
+        openFolder: "フォルダを開く",
+        about: "情報",
+        version: "バージョン",
+        platform: "プラットフォーム",
         open: "開く",
     },
 
