@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { cn } from "./cn";
 
 export type MenuEntry =
@@ -16,24 +16,90 @@ export type MenuEntry =
           checked?: boolean;
           danger?: boolean;
           onSelect: () => void;
+      }
+    | {
+          kind: "submenu";
+          label: string;
+          icon?: ReactNode;
+          /** The current value, shown muted at the row's end. */
+          hint?: string | undefined;
+          disabled?: boolean;
+          entries: MenuEntry[];
       };
 
 const EDGE_GAP = 8;
+/** The panel's `py-1` plus its border, so a submenu's first row lines up with its parent row. */
+const PANEL_INSET = 5;
+
+type Anchor =
+    | { kind: "point"; x: number; y: number }
+    | { kind: "row"; rect: DOMRect };
 
 /**
  * Pointer-anchored menu with Studio's `ContextMenu` look: a raised panel, `px-3 py-1.5 text-sm`
  * rows that are muted until hovered, one neutral fill for hover and keyboard focus alike.
  *
- * The panel measures itself before it paints and moves inward to stay inside the window.
+ * A `submenu` entry opens a second panel beside its row on hover, click, `→` or `Enter`; `←` and
+ * `Esc` close it again. Each panel measures itself before it paints and moves inward to stay inside
+ * the window, flipping a submenu to the left when the right side has no room.
  */
 export function ContextMenu(props: { x: number; y: number; entries: MenuEntry[]; onClose: () => void }) {
+    const { onClose } = props;
+
+    useEffect(() => {
+        const onBlur = (): void => onClose();
+        window.addEventListener("blur", onBlur);
+        window.addEventListener("resize", onBlur);
+        return () => {
+            window.removeEventListener("blur", onBlur);
+            window.removeEventListener("resize", onBlur);
+        };
+    }, [onClose]);
+
+    return createPortal(
+        <div
+            className="fixed inset-0 z-[60]"
+            onPointerDown={onClose}
+            onContextMenu={event => {
+                event.preventDefault();
+                onClose();
+            }}
+        >
+            <MenuPanel
+                anchor={{ kind: "point", x: props.x, y: props.y }}
+                entries={props.entries}
+                active
+                onCloseAll={onClose}
+                onCloseSelf={onClose}
+            />
+        </div>,
+        document.body,
+    );
+}
+
+function MenuPanel(props: {
+    anchor: Anchor;
+    entries: MenuEntry[];
+    /** Whether this panel receives the keyboard; false while one of its submenus is open. */
+    active: boolean;
+    onCloseAll: () => void;
+    onCloseSelf: () => void;
+    /** Set when the submenu was opened from the keyboard, so its first row starts focused. */
+    focusFirst?: boolean;
+}) {
     const panelRef = useRef<HTMLDivElement | null>(null);
-    const [position, setPosition] = useState({ left: props.x, top: props.y, ready: false });
-    const [focusIndex, setFocusIndex] = useState(-1);
-    const focusRef = useRef(-1);
+    const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
+    const [position, setPosition] = useState({ left: 0, top: 0, ready: false });
+    const { entries, onCloseAll, onCloseSelf, active } = props;
+    const selectable = entries
+        .map((entry, index) => ((entry.kind === "item" || entry.kind === "submenu") && !entry.disabled ? index : -1))
+        .filter(index => index >= 0);
+    const [focusIndex, setFocusIndex] = useState(props.focusFirst ? selectable[0] ?? -1 : -1);
+    const [open, setOpen] = useState<{ index: number; keyboard: boolean } | null>(null);
+    const focusRef = useRef(focusIndex);
     focusRef.current = focusIndex;
-    const { onClose, entries } = props;
-    const hasIcons = entries.some(entry => entry.kind === "item" && (entry.icon || entry.checked !== undefined));
+    const hasIcons = entries.some(entry =>
+        (entry.kind === "item" && (entry.icon || entry.checked !== undefined)) || (entry.kind === "submenu" && entry.icon));
 
     useLayoutEffect(() => {
         const panel = panelRef.current;
@@ -41,21 +107,40 @@ export function ContextMenu(props: { x: number; y: number; entries: MenuEntry[];
             return;
         }
         const rect = panel.getBoundingClientRect();
-        const left = Math.max(EDGE_GAP, Math.min(props.x, window.innerWidth - rect.width - EDGE_GAP));
-        const top = props.y + rect.height > window.innerHeight - EDGE_GAP
-            ? Math.max(EDGE_GAP, props.y - rect.height)
-            : props.y;
-        setPosition({ left, top, ready: true });
-    }, [props.x, props.y]);
+        const anchor = props.anchor;
+        let left: number;
+        let top: number;
+        if (anchor.kind === "point") {
+            left = Math.min(anchor.x, window.innerWidth - rect.width - EDGE_GAP);
+            top = anchor.y + rect.height > window.innerHeight - EDGE_GAP ? anchor.y - rect.height : anchor.y;
+        } else {
+            const roomRight = window.innerWidth - anchor.rect.right - EDGE_GAP;
+            left = rect.width <= roomRight ? anchor.rect.right - 4 : anchor.rect.left - rect.width + 4;
+            top = Math.min(anchor.rect.top - PANEL_INSET, window.innerHeight - rect.height - EDGE_GAP);
+        }
+        setPosition({ left: Math.max(EDGE_GAP, left), top: Math.max(EDGE_GAP, top), ready: true });
+        // The anchor is captured when the panel opens; a re-render must not move an open panel.
+    }, []);
 
+    const openSubmenu = (index: number, keyboard: boolean): void => {
+        const entry = entries[index];
+        if (entry?.kind !== "submenu" || entry.disabled) {
+            return;
+        }
+        setOpen({ index, keyboard });
+    };
+
+    // Only the innermost open panel listens, so `↓` moves within the submenu, not behind it.
+    const listening = active && open === null;
     useEffect(() => {
-        const selectable = entries
-            .map((entry, index) => (entry.kind === "item" && !entry.disabled ? index : -1))
-            .filter(index => index >= 0);
+        if (!listening) {
+            return;
+        }
         const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === "Escape") {
+            if (event.key === "Escape" || (event.key === "ArrowLeft" && props.anchor.kind === "row")) {
+                event.preventDefault();
                 event.stopPropagation();
-                onClose();
+                onCloseSelf();
                 return;
             }
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -70,35 +155,28 @@ export function ContextMenu(props: { x: number; y: number; entries: MenuEntry[];
                 });
                 return;
             }
-            if (event.key === "Enter" || event.key === " ") {
-                const entry = entries[focusRef.current];
-                if (entry?.kind === "item" && !entry.disabled) {
-                    event.preventDefault();
-                    entry.onSelect();
-                    onClose();
-                }
+            const entry = entries[focusRef.current];
+            if (entry?.kind === "submenu" && (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+                openSubmenu(focusRef.current, true);
+                return;
+            }
+            if ((event.key === "Enter" || event.key === " ") && entry?.kind === "item" && !entry.disabled) {
+                event.preventDefault();
+                entry.onSelect();
+                onCloseAll();
             }
         };
-        const onBlur = (): void => onClose();
         window.addEventListener("keydown", onKeyDown, true);
-        window.addEventListener("blur", onBlur);
-        window.addEventListener("resize", onBlur);
-        return () => {
-            window.removeEventListener("keydown", onKeyDown, true);
-            window.removeEventListener("blur", onBlur);
-            window.removeEventListener("resize", onBlur);
-        };
-    }, [entries, onClose]);
+        return () => window.removeEventListener("keydown", onKeyDown, true);
+        // `selectable` is derived from `entries` on every render.
+    }, [listening, entries, onCloseAll, onCloseSelf]);
 
-    return createPortal(
-        <div
-            className="fixed inset-0 z-[60]"
-            onPointerDown={onClose}
-            onContextMenu={event => {
-                event.preventDefault();
-                onClose();
-            }}
-        >
+    const openEntry = open ? entries[open.index] : undefined;
+    const openRow = open ? rowRefs.current[open.index] : null;
+
+    return (
+        <>
             <div
                 ref={panelRef}
                 role="menu"
@@ -120,45 +198,83 @@ export function ContextMenu(props: { x: number; y: number; entries: MenuEntry[];
                             </div>
                         );
                     }
-                    const focused = focusIndex === index;
+                    const isSubmenu = entry.kind === "submenu";
+                    const expanded = isSubmenu && open?.index === index;
+                    const focused = focusIndex === index || expanded;
+                    const danger = entry.kind === "item" && entry.danger;
+                    const checked = entry.kind === "item" ? entry.checked : undefined;
                     return (
                         <div
                             key={`${entry.label}-${index}`}
-                            role={entry.checked !== undefined ? "menuitemradio" : "menuitem"}
-                            aria-checked={entry.checked}
+                            ref={element => {
+                                rowRefs.current[index] = element;
+                            }}
+                            role={checked !== undefined ? "menuitemradio" : "menuitem"}
+                            aria-checked={checked}
+                            aria-haspopup={isSubmenu ? "menu" : undefined}
+                            aria-expanded={isSubmenu ? expanded : undefined}
                             aria-disabled={entry.disabled || undefined}
                             className={cn(
                                 "flex cursor-default items-center gap-2 px-3 py-1.5 text-sm transition-colors duration-150",
                                 entry.disabled
                                     ? "cursor-not-allowed text-fg-muted opacity-50"
                                     : focused
-                                        ? cn("bg-fill", entry.danger ? "text-danger" : "text-fg")
-                                        : entry.danger
+                                        ? cn("bg-fill", danger ? "text-danger" : "text-fg")
+                                        : danger
                                             ? "text-danger hover:bg-fill"
                                             : "text-fg-muted hover:bg-fill hover:text-fg",
                             )}
-                            onMouseEnter={() => setFocusIndex(entry.disabled ? -1 : index)}
-                            onMouseLeave={() => setFocusIndex(-1)}
+                            onMouseEnter={() => {
+                                setFocusIndex(entry.disabled ? -1 : index);
+                                if (isSubmenu) {
+                                    openSubmenu(index, false);
+                                } else {
+                                    setOpen(null);
+                                }
+                            }}
+                            onMouseLeave={() => {
+                                if (!isSubmenu) {
+                                    setFocusIndex(-1);
+                                }
+                            }}
                             onClick={() => {
                                 if (entry.disabled) {
                                     return;
                                 }
+                                if (entry.kind === "submenu") {
+                                    openSubmenu(index, false);
+                                    return;
+                                }
                                 entry.onSelect();
-                                onClose();
+                                onCloseAll();
                             }}
                         >
                             {hasIcons ? (
                                 <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
-                                    {entry.checked ? <Check className="h-3.5 w-3.5 text-primary" /> : entry.icon ?? null}
+                                    {checked ? <Check className="h-3.5 w-3.5 text-primary" /> : entry.icon ?? null}
                                 </span>
                             ) : null}
                             <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                            {entry.hint ? <span className="shrink-0 pl-4 text-xs text-fg-subtle">{entry.hint}</span> : null}
+                            {entry.hint ? <span className="max-w-[50%] shrink-0 truncate pl-4 text-xs text-fg-subtle">{entry.hint}</span> : null}
+                            {isSubmenu ? <ChevronRight className="-mr-1 h-3.5 w-3.5 shrink-0 text-fg-subtle" aria-hidden /> : null}
                         </div>
                     );
                 })}
             </div>
-        </div>,
-        document.body,
+            {open && openEntry?.kind === "submenu" && openRow ? (
+                <MenuPanel
+                    key={open.index}
+                    anchor={{ kind: "row", rect: openRow.getBoundingClientRect() }}
+                    entries={openEntry.entries}
+                    active={active}
+                    focusFirst={open.keyboard}
+                    onCloseAll={onCloseAll}
+                    onCloseSelf={() => {
+                        setFocusIndex(open.index);
+                        setOpen(null);
+                    }}
+                />
+            ) : null}
+        </>
     );
 }

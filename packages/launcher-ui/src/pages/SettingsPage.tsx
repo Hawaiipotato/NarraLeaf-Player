@@ -61,6 +61,18 @@ export function SettingsPage(props: {
                             <option value="dark">{t("settings.theme.dark")}</option>
                         </Select>
                     </SettingRow>
+                    <SettingRow label={t("settings.liveTiles")} description={t("settings.liveTilesHelp")}>
+                        <Select
+                            value={settings.liveTiles ? "on" : "off"}
+                            aria-label={t("settings.liveTiles")}
+                            onChange={event => {
+                                void props.onUpdate({ liveTiles: event.target.value === "on" });
+                            }}
+                        >
+                            <option value="on">{t("settings.on")}</option>
+                            <option value="off">{t("settings.off")}</option>
+                        </Select>
+                    </SettingRow>
                 </Section>
 
                 <Section title={t("settings.data")}>

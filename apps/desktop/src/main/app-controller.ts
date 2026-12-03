@@ -22,8 +22,11 @@ import {
     type LaunchMode,
     type LaunchRequest,
     type LibraryGame,
+    type LibraryLayout,
     type Result,
     type SaveSlotSummary,
+    normalizeLayout,
+    sameLayout,
 } from "@narraleaf/player-launcher-protocol";
 import type { PlayerLaunchOptions, PlayerSaveHeader } from "@narraleaf/player-protocol";
 import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
@@ -106,6 +109,7 @@ export class AppController {
     async start(): Promise<void> {
         await this.server.start();
         this.library.cleanupOldVersions();
+        this.persistLayout();
     }
 
     createLauncherWindow(): BrowserWindow {
@@ -213,8 +217,43 @@ export class AppController {
             portable: this.paths.portable,
             settings,
             games,
+            layout: this.currentLayout(),
             runningGameIds: [...this.running.keys()],
         };
+    }
+
+    setLayout(layout: unknown): Result<LibraryLayout> {
+        if (!layout || typeof layout !== "object") {
+            return failure("invalid_argument", t("errors.invalidLayout"));
+        }
+        const normalized = normalizeLayout(layout, this.layoutHints());
+        this.libraryState.setLayout(normalized);
+        this.notifyLibraryChanged(true);
+        return { ok: true, value: normalized };
+    }
+
+    /** The stored arrangement fitted to what is installed right now. */
+    private currentLayout(): LibraryLayout {
+        return normalizeLayout(this.libraryState.getLayout(), this.layoutHints());
+    }
+
+    /**
+     * Writes the fitted arrangement back after the set of games changed, so a new game's position
+     * is fixed where it first appeared and a removed game's old place is forgotten.
+     */
+    private persistLayout(): void {
+        const stored = this.libraryState.getLayout();
+        const next = this.currentLayout();
+        if (stored === null || !sameLayout(stored as LibraryLayout, next)) {
+            this.libraryState.setLayout(next);
+        }
+    }
+
+    private layoutHints(): { gameId: string; hasWideArt: boolean }[] {
+        return this.library.list().map(game => ({
+            gameId: game.gameId,
+            hasWideArt: this.library.iconFile(game.gameId, "wide") !== null,
+        }));
     }
 
     async installFromDialog(): Promise<InstallReport[]> {
@@ -242,6 +281,7 @@ export class AppController {
             reports.push(report);
         }
         if (reports.some(report => report.ok)) {
+            this.persistLayout();
             this.notifyLibraryChanged(true);
         }
         return reports;
@@ -277,6 +317,7 @@ export class AppController {
             return { ok: false, error: toLauncherError(error, t("errors.removeFailed")) };
         }
         this.libraryState.forget(gameId);
+        this.persistLayout();
         let savesDeleted = false;
         if (deleteSaves) {
             this.saves.close(gameId);
@@ -355,6 +396,9 @@ export class AppController {
             && patch.theme !== "light"
             && patch.theme !== "dark") {
             return failure("invalid_argument", t("errors.invalidTheme"));
+        }
+        if (patch.liveTiles !== undefined && typeof patch.liveTiles !== "boolean") {
+            return failure("invalid_argument", t("errors.invalidSettings"));
         }
         const settings = this.settingsStore.update(patch);
         nativeTheme.themeSource = settings.theme;
@@ -575,11 +619,15 @@ export class AppController {
         let saveCount = 0;
         let latestSaveAt: string | null = null;
         let latestSaveId: string | null = null;
+        let latestLine: string | null = null;
+        let latestSpeaker: string | null = null;
         try {
             const summary = this.saves.peek(game.gameId);
             saveCount = summary.count;
             latestSaveAt = summary.latestUpdatedAt;
             latestSaveId = summary.latestSaveId;
+            latestLine = summary.latestLine;
+            latestSpeaker = summary.latestSpeaker;
         } catch {
             // A damaged save file must not hide the game from the launcher.
         }
@@ -609,6 +657,8 @@ export class AppController {
             saveCount,
             latestSaveAt,
             latestSaveId,
+            latestLine,
+            latestSpeaker,
             iconUrls: {
                 ...(tile ? { tile } : {}),
                 ...(wide ? { wide } : {}),

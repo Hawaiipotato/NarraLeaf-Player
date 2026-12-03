@@ -45,6 +45,9 @@ export type SaveSummary = {
     count: number;
     latestUpdatedAt: string | null;
     latestSaveId: string | null;
+    /** From the newest slot's header, for the live tile. */
+    latestLine: string | null;
+    latestSpeaker: string | null;
 };
 
 export class SaveStore {
@@ -124,16 +127,29 @@ export class SaveStore {
             "SELECT COUNT(*) AS count, MAX(updated_at) AS latest FROM slots",
         ).get() as { count: number; latest: number | null };
         let latestSaveId: string | null = null;
+        let latestLine: string | null = null;
+        let latestSpeaker: string | null = null;
         if (row.latest !== null) {
             const latest = database.prepare(
-                "SELECT id FROM slots ORDER BY updated_at DESC LIMIT 1",
-            ).get() as { id: string } | undefined;
+                "SELECT id, header_json FROM slots ORDER BY updated_at DESC LIMIT 1",
+            ).get() as { id: string; header_json: string } | undefined;
             latestSaveId = latest?.id ?? null;
+            if (latest) {
+                try {
+                    const header = parseStoredHeader(JSON.parse(latest.header_json));
+                    latestLine = header.line ?? null;
+                    latestSpeaker = header.speaker ?? null;
+                } catch {
+                    // A damaged header still leaves the slot loadable by id; the tile just shows less.
+                }
+            }
         }
         return {
             count: row.count,
             latestUpdatedAt: row.latest === null ? null : new Date(row.latest).toISOString(),
             latestSaveId,
+            latestLine,
+            latestSpeaker,
         };
     }
 
@@ -398,7 +414,7 @@ export class SaveStoreRegistry {
     /** A summary without creating a file for a game that has never saved. */
     peek(gameId: string): SaveSummary {
         if (!this.hasFile(gameId) && !this.stores.has(gameId)) {
-            return { count: 0, latestUpdatedAt: null, latestSaveId: null };
+            return { count: 0, latestUpdatedAt: null, latestSaveId: null, latestLine: null, latestSpeaker: null };
         }
         return this.get(gameId).summary();
     }
@@ -514,16 +530,29 @@ export function validateSaveFile(filePath: string, expectedGameId: string): Save
             "SELECT COUNT(*) AS count, MAX(updated_at) AS latest FROM slots",
         ).get() as { count: number; latest: number | null };
         let latestSaveId: string | null = null;
+        let latestLine: string | null = null;
+        let latestSpeaker: string | null = null;
         if (row.latest !== null) {
             const latest = database.prepare(
-                "SELECT id FROM slots ORDER BY updated_at DESC LIMIT 1",
-            ).get() as { id: string } | undefined;
+                "SELECT id, header_json FROM slots ORDER BY updated_at DESC LIMIT 1",
+            ).get() as { id: string; header_json: string } | undefined;
             latestSaveId = latest?.id ?? null;
+            if (latest) {
+                try {
+                    const header = parseStoredHeader(JSON.parse(latest.header_json));
+                    latestLine = header.line ?? null;
+                    latestSpeaker = header.speaker ?? null;
+                } catch {
+                    // A damaged header still leaves the slot loadable by id; the tile just shows less.
+                }
+            }
         }
         return {
             count: row.count,
             latestUpdatedAt: row.latest === null ? null : new Date(row.latest).toISOString(),
             latestSaveId,
+            latestLine,
+            latestSpeaker,
         };
     } finally {
         database.close();

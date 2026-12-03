@@ -3,14 +3,17 @@
  *
  * It is installed only by the dev entry, only when no host has provided `window.launcher`, so the
  * Electron window and the mobile shells never see it. URL parameters pick a scenario:
- * `?empty` for an empty library, `?platform=windows` for the non-macOS frame.
+ * `?empty` for an empty library, `?platform=windows` for the non-macOS frame, `?static` to start with
+ * live tiles off.
  */
-import type {
-    LauncherApi,
-    LauncherSettings,
-    LauncherSnapshot,
-    LibraryGame,
-    SaveSlotSummary,
+import {
+    normalizeLayout,
+    type LauncherApi,
+    type LauncherSettings,
+    type LauncherSnapshot,
+    type LibraryGame,
+    type LibraryLayout,
+    type SaveSlotSummary,
 } from "@narraleaf/player-launcher-protocol";
 
 function art(from: string, to: string, label: string): string {
@@ -48,6 +51,8 @@ function game(partial: Partial<LibraryGame> & Pick<LibraryGame, "gameId" | "titl
         saveCount: 0,
         latestSaveAt: null,
         latestSaveId: null,
+        latestLine: null,
+        latestSpeaker: null,
         iconUrls: {},
         ...partial,
     };
@@ -56,7 +61,7 @@ function game(partial: Partial<LibraryGame> & Pick<LibraryGame, "gameId" | "titl
 export function installMockLauncher(): void {
     const params = new URLSearchParams(window.location.search);
     const platform = params.get("platform") === "windows" ? "windows" : "macos";
-    let settings: LauncherSettings = { defaultLaunchMode: "start", theme: "system" };
+    let settings: LauncherSettings = { defaultLaunchMode: "start", theme: "system", liveTiles: !params.has("static") };
     let games: LibraryGame[] = params.has("empty") ? [] : [
         game({
             gameId: "@mewbaka/sable-hours",
@@ -69,6 +74,8 @@ export function installMockLauncher(): void {
             saveCount: 6,
             latestSaveAt: hoursAgo(2),
             latestSaveId: "@autosave.0",
+            latestSpeaker: "Iris",
+            latestLine: "So the clock tower has been stopped all this time. Then who has been ringing the bell every night?",
         }),
         game({
             gameId: "@lantern/lantern-hours",
@@ -80,6 +87,7 @@ export function installMockLauncher(): void {
             saveCount: 2,
             latestSaveAt: hoursAgo(30),
             latestSaveId: "slot-1",
+            latestLine: "灯笼一盏接一盏地亮起来，河对岸却始终没有回应",
             effectiveLaunchMode: "quickStart",
         }),
         game({
@@ -105,6 +113,22 @@ export function installMockLauncher(): void {
             accentColor: "#40a8c4",
         }),
     ];
+    const hints = () => games.map(item => ({ gameId: item.gameId, hasWideArt: item.iconUrls.wide !== undefined }));
+    let layout: LibraryLayout = normalizeLayout({
+        groups: [
+            {
+                id: "playing",
+                name: "Playing",
+                tiles: [
+                    { gameId: "@mewbaka/sable-hours", size: "wide" },
+                    { gameId: "@lantern/lantern-hours", size: "medium" },
+                    { gameId: "@narraleaf/winter-tree", size: "small" },
+                    { gameId: "@narraleaf/fixture", size: "small" },
+                ],
+            },
+            { id: "later", name: "", tiles: [{ gameId: "@sakura/sakura-school", size: "large" }] },
+        ],
+    }, hints());
     let running: string[] = params.has("empty") ? [] : ["@lantern/lantern-hours"];
     const listeners = { library: new Set<() => void>(), game: new Set<(state: never) => void>(), toast: new Set<(toast: never) => void>() };
 
@@ -127,6 +151,7 @@ export function installMockLauncher(): void {
             ...item,
             effectiveLaunchMode: item.launchModeOverride ?? (item.capabilities.quickStart ? item.effectiveLaunchMode : "start"),
         })),
+        layout: normalizeLayout(layout, hints()),
         runningGameIds: running,
     });
     const ok = <T>(value: T) => Promise.resolve({ ok: true as const, value });
@@ -154,6 +179,10 @@ export function installMockLauncher(): void {
         setSettings: patch => {
             settings = { ...settings, ...patch };
             return ok(settings);
+        },
+        setLayout: next => {
+            layout = normalizeLayout(next, hints());
+            return ok(layout);
         },
         listSaves: () => ok(slots),
         readSavePreview: (_gameId, id) => ok(id === "slot-2" ? null : art("#1f3a4a", "#0b0d12", id)),

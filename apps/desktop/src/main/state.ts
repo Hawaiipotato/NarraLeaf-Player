@@ -4,6 +4,7 @@ import {
     DEFAULT_LAUNCHER_SETTINGS,
     type DefaultLaunchMode,
     type LauncherSettings,
+    type LibraryLayout,
     type ThemePreference,
 } from "@narraleaf/player-launcher-protocol";
 
@@ -38,6 +39,11 @@ export type GameLibraryState = {
 type LibraryStateFile = {
     schemaVersion: 1;
     games: Record<string, GameLibraryState>;
+    /**
+     * The tile arrangement as last stored. Kept raw: it is normalized against the installed games
+     * every time it is read, so a removed game or a hand-edited file cannot break the grid.
+     */
+    layout?: unknown;
 };
 
 export class SettingsStore {
@@ -101,6 +107,15 @@ export class LibraryStateStore {
         return this.state.games;
     }
 
+    getLayout(): unknown {
+        return this.state.layout ?? null;
+    }
+
+    setLayout(layout: LibraryLayout): void {
+        this.state.layout = layout;
+        this.save();
+    }
+
     private save(): void {
         writeJsonFileAtomic(this.file, this.state);
     }
@@ -113,6 +128,7 @@ function normalizeSettings(value: unknown): LauncherSettings {
     return {
         defaultLaunchMode: mode === "quickStart" ? "quickStart" : "start",
         theme: theme === "light" || theme === "dark" ? theme as ThemePreference : "system",
+        liveTiles: typeof record.liveTiles === "boolean" ? record.liveTiles : DEFAULT_LAUNCHER_SETTINGS.liveTiles,
     };
 }
 
@@ -120,6 +136,10 @@ function normalizeLibraryState(value: unknown): LibraryStateFile {
     const state: LibraryStateFile = { schemaVersion: 1, games: {} };
     if (!value || typeof value !== "object") {
         return state;
+    }
+    const layout = (value as { layout?: unknown }).layout;
+    if (layout && typeof layout === "object") {
+        state.layout = layout;
     }
     const games = (value as { games?: unknown }).games;
     if (!games || typeof games !== "object" || Array.isArray(games)) {

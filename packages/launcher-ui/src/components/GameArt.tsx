@@ -6,15 +6,23 @@ import { cn } from "../ui/cn";
 /**
  * A game's picture, at one of two shapes.
  *
- * - `cover`: the 16:9 tile face. The packaged wide or large art when there is one, otherwise a
- *   gradient in the game's accent colour with its tile icon (or its initial) in the middle.
+ * - `cover`: a tile face of any shape. The packaged wide or large art when there is one (`prefer`
+ *   picks which is tried first, so a square tile reaches for the square art), otherwise a gradient
+ *   in the game's accent colour with its tile icon (or its initial) in the middle.
  * - `icon`: a small square for lists. The tile icon when there is one, otherwise the initial on the
  *   accent colour, like Studio's project monograms.
  *
  * This is media, not chrome: like Studio's thumbnails and monograms it keeps its own dark colours
  * in both themes, because the art a game ships with does not change with the reader's OS.
  */
-export function GameArt(props: { game: LibraryGame; variant: "cover" | "icon"; className?: string }) {
+export function GameArt(props: {
+    game: LibraryGame;
+    variant: "cover" | "icon";
+    prefer?: "wide" | "large";
+    /** Scales the fallback initial with the tile instead of a fixed size. */
+    initialClassName?: string | undefined;
+    className?: string;
+}) {
     const { game } = props;
     const accent = accentOf(game);
     const style = { "--art-accent": accent } as CSSProperties;
@@ -36,7 +44,9 @@ export function GameArt(props: { game: LibraryGame; variant: "cover" | "icon"; c
         );
     }
 
-    const cover = game.iconUrls.wide ?? game.iconUrls.large;
+    const cover = props.prefer === "large"
+        ? game.iconUrls.large ?? game.iconUrls.wide
+        : game.iconUrls.wide ?? game.iconUrls.large;
     const emblem = game.iconUrls.tile;
     return (
         <span aria-hidden className={cn("relative block overflow-hidden", props.className)} style={style}>
@@ -55,7 +65,9 @@ export function GameArt(props: { game: LibraryGame; variant: "cover" | "icon"; c
                     {emblem ? (
                         <img src={emblem} alt="" draggable={false} className="max-h-[44%] max-w-[36%] rounded-md object-contain" />
                     ) : (
-                        <span className="text-5xl font-semibold leading-none text-white/85">{initialOf(game.title)}</span>
+                        <span className={cn("text-5xl font-semibold leading-none text-white/85", props.initialClassName)}>
+                            {initialOf(game.title)}
+                        </span>
                     )}
                 </span>
             )}

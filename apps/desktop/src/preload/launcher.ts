@@ -23,6 +23,7 @@ const CHANNEL = {
     launchGame: "launcher:launchGame",
     setGameLaunchMode: "launcher:setGameLaunchMode",
     setSettings: "launcher:setSettings",
+    setLayout: "launcher:setLayout",
     listSaves: "launcher:listSaves",
     readSavePreview: "launcher:readSavePreview",
     deleteSave: "launcher:deleteSave",
@@ -52,6 +53,7 @@ const api: LauncherApi = {
     setGameLaunchMode: (gameId, mode) =>
         ipcRenderer.invoke(CHANNEL.setGameLaunchMode, gameId, mode),
     setSettings: patch => ipcRenderer.invoke(CHANNEL.setSettings, patch),
+    setLayout: layout => ipcRenderer.invoke(CHANNEL.setLayout, layout),
     listSaves: gameId => ipcRenderer.invoke(CHANNEL.listSaves, gameId),
     readSavePreview: (gameId, id) =>
         ipcRenderer.invoke(CHANNEL.readSavePreview, gameId, id),

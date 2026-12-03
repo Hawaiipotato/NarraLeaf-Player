@@ -6,6 +6,10 @@
  * and React types is what lets the mobile shells reuse it unchanged.
  */
 
+import type { LibraryLayout } from "./layout.js";
+
+export * from "./layout.js";
+
 export const LAUNCHER_CHANNEL = {
     snapshot: "launcher:snapshot",
     installFromDialog: "launcher:installFromDialog",
@@ -14,6 +18,7 @@ export const LAUNCHER_CHANNEL = {
     launchGame: "launcher:launchGame",
     setGameLaunchMode: "launcher:setGameLaunchMode",
     setSettings: "launcher:setSettings",
+    setLayout: "launcher:setLayout",
     listSaves: "launcher:listSaves",
     readSavePreview: "launcher:readSavePreview",
     deleteSave: "launcher:deleteSave",
@@ -44,11 +49,14 @@ export type ThemePreference = "system" | "light" | "dark";
 export type LauncherSettings = {
     defaultLaunchMode: DefaultLaunchMode;
     theme: ThemePreference;
+    /** Whether medium and larger tiles turn over to show the last played time and line. */
+    liveTiles: boolean;
 };
 
 export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
     defaultLaunchMode: "start",
     theme: "system",
+    liveTiles: true,
 };
 
 export type LauncherErrorCode =
@@ -109,6 +117,12 @@ export type LibraryGame = {
     saveCount: number;
     latestSaveAt: string | null;
     latestSaveId: string | null;
+    /**
+     * The line on screen when the newest save was written, and who said it. Both come from the save
+     * header (`line`, `speaker`), which only newer exports fill in; the live tile shows them.
+     */
+    latestLine: string | null;
+    latestSpeaker: string | null;
     iconUrls: GameIconUrls;
 };
 
@@ -122,6 +136,8 @@ export type LauncherSnapshot = {
     portable: boolean;
     settings: LauncherSettings;
     games: LibraryGame[];
+    /** Already normalized against `games`: every installed game appears exactly once. */
+    layout: LibraryLayout;
     runningGameIds: string[];
 };
 
@@ -195,6 +211,8 @@ export interface LauncherApi {
     launchGame(request: LaunchRequest): Promise<Result<null>>;
     setGameLaunchMode(gameId: string, mode: DefaultLaunchMode | null): Promise<Result<null>>;
     setSettings(patch: Partial<LauncherSettings>): Promise<Result<LauncherSettings>>;
+    /** Replaces the tile arrangement. The host normalizes it and returns what it stored. */
+    setLayout(layout: LibraryLayout): Promise<Result<LibraryLayout>>;
     listSaves(gameId: string): Promise<Result<SaveSlotSummary[]>>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;

@@ -3,18 +3,28 @@ import {
     Archive,
     Download,
     FastForward,
+    FolderInput,
+    Grid2x2,
     History,
     Info,
     Loader2,
+    MousePointerClick,
     Play,
+    Plus,
     Trash2,
 } from "lucide-react";
-import type {
-    InstallReport,
-    LauncherSettings,
-    LauncherSnapshot,
-    LibraryGame,
-    LaunchMode,
+import {
+    locateTile,
+    moveTile,
+    resizeTile,
+    TILE_SIZES,
+    type InstallReport,
+    type LauncherSettings,
+    type LauncherSnapshot,
+    type LibraryGame,
+    type LibraryLayout,
+    type LaunchMode,
+    type TileSize,
 } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "./api";
 import { t, tn } from "./i18n";
@@ -48,6 +58,7 @@ export function App() {
     const [installing, setInstalling] = useState(false);
     const [dragging, setDragging] = useState(false);
     const [page, setPage] = useState<LauncherPage>("library");
+    const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
     const toastId = useRef(1);
     const dragDepth = useRef(0);
 
@@ -251,6 +262,25 @@ export function App() {
         await refresh();
     };
 
+    /**
+     * Shows the new arrangement at once and stores it in the background. The host answers with the
+     * normalized layout, which replaces the optimistic one; a failure reloads what the host has.
+     */
+    const applyLayout = useCallback(async (layout: LibraryLayout): Promise<void> => {
+        setSnapshot(current => (current ? { ...current, layout } : current));
+        try {
+            const result = await api.setLayout(layout);
+            if (result.ok) {
+                setSnapshot(current => (current ? { ...current, layout: result.value } : current));
+                return;
+            }
+            notify("error", result.error.message);
+        } catch {
+            notify("error", t("errors.requestFailed"));
+        }
+        await refresh();
+    }, [api, notify, refresh]);
+
     const removeGame = async (game: LibraryGame): Promise<void> => {
         const result = await api.removeGame(game.gameId);
         if (!result.ok) {
@@ -328,12 +358,17 @@ export function App() {
                 {page === "library" ? (
                     <LibraryPage
                         games={snapshot.games}
+                        layout={snapshot.layout}
                         running={running}
                         installing={installing}
+                        liveTiles={snapshot.settings.liveTiles}
                         launchLabel={launchLabel}
+                        renamingGroupId={renamingGroupId}
+                        onRenamingGroupChange={setRenamingGroupId}
                         onImport={() => void installFromDialog()}
                         onLaunch={game => void launch(game, game.effectiveLaunchMode)}
                         onMenu={enterMenu}
+                        onLayoutChange={layout => void applyLayout(layout)}
                     />
                 ) : (
                     <SettingsPage snapshot={snapshot} onUpdate={updateSettings} notify={notify} />
@@ -360,6 +395,27 @@ export function App() {
                         removeGame,
                         openSaves: game => setDialog({ kind: "saves", gameId: game.gameId }),
                         openInfo: game => setDialog({ kind: "info", gameId: game.gameId }),
+                        resize: (game, size) => void applyLayout(resizeTile(snapshot.layout, game.gameId, size)),
+                        moveToGroup: (game, groupId) => {
+                            const group = snapshot.layout.groups.find(entry => entry.id === groupId);
+                            if (group) {
+                                void applyLayout(moveTile(snapshot.layout, game.gameId, {
+                                    kind: "group",
+                                    groupId,
+                                    index: group.tiles.length,
+                                }));
+                            }
+                        },
+                        moveToNewGroup: game => {
+                            const groupId = `g-${Date.now().toString(36)}`;
+                            setPage("library");
+                            setRenamingGroupId(groupId);
+                            void applyLayout(moveTile(snapshot.layout, game.gameId, {
+                                kind: "newGroup",
+                                groupIndex: snapshot.layout.groups.length,
+                                groupId,
+                            }));
+                        },
                     })}
                 />
             ) : null}
@@ -397,11 +453,20 @@ function buildMenuEntries(
         removeGame: (game: LibraryGame) => Promise<void>;
         openSaves: (game: LibraryGame) => void;
         openInfo: (game: LibraryGame) => void;
+        resize: (game: LibraryGame, size: TileSize) => void;
+        moveToGroup: (game: LibraryGame, groupId: string) => void;
+        moveToNewGroup: (game: LibraryGame) => void;
     },
 ): MenuEntry[] {
     const globalDefault = snapshot.settings.defaultLaunchMode === "start"
         ? t("launcher.menu.startMode")
         : t("launcher.menu.quickStartMode");
+    const placement = locateTile(snapshot.layout, game.gameId);
+    const currentSize = placement?.tile.size ?? null;
+    const currentGroupId = placement ? snapshot.layout.groups[placement.groupIndex]?.id ?? null : null;
+    const modeLabel = game.effectiveLaunchMode === "quickStart"
+        ? t("launcher.menu.quickStartMode")
+        : t("launcher.menu.startMode");
     return [
         {
             kind: "item",
@@ -427,25 +492,71 @@ function buildMenuEntries(
             onSelect: () => void actions.launch(game, "continue"),
         },
         { kind: "separator" },
-        { kind: "label", text: t("launcher.menu.defaultLaunchMode") },
         {
-            kind: "item",
-            label: t("launcher.menu.followGlobal", { mode: globalDefault }),
-            checked: game.launchModeOverride === null,
-            onSelect: () => void actions.setGameLaunchMode(game.gameId, null),
+            kind: "submenu",
+            label: t("launcher.menu.defaultLaunchMode"),
+            icon: <MousePointerClick className="h-4 w-4" />,
+            hint: modeLabel,
+            entries: [
+                {
+                    kind: "item",
+                    label: t("launcher.menu.followGlobal", { mode: globalDefault }),
+                    checked: game.launchModeOverride === null,
+                    onSelect: () => void actions.setGameLaunchMode(game.gameId, null),
+                },
+                {
+                    kind: "item",
+                    label: t("launcher.menu.startMode"),
+                    checked: game.launchModeOverride === "start",
+                    onSelect: () => void actions.setGameLaunchMode(game.gameId, "start"),
+                },
+                {
+                    kind: "item",
+                    label: t("launcher.menu.quickStartMode"),
+                    checked: game.launchModeOverride === "quickStart",
+                    disabled: !game.capabilities.quickStart,
+                    onSelect: () => void actions.setGameLaunchMode(game.gameId, "quickStart"),
+                },
+            ],
         },
         {
-            kind: "item",
-            label: t("launcher.menu.startMode"),
-            checked: game.launchModeOverride === "start",
-            onSelect: () => void actions.setGameLaunchMode(game.gameId, "start"),
+            kind: "submenu",
+            label: t("launcher.menu.tileSize"),
+            icon: <Grid2x2 className="h-4 w-4" />,
+            hint: currentSize ? t(`launcher.tile.size.${currentSize}`) : undefined,
+            disabled: currentSize === null,
+            entries: TILE_SIZES.map(size => ({
+                kind: "item" as const,
+                label: t(`launcher.tile.size.${size}`),
+                checked: currentSize === size,
+                onSelect: () => actions.resize(game, size),
+            })),
         },
         {
-            kind: "item",
-            label: t("launcher.menu.quickStartMode"),
-            checked: game.launchModeOverride === "quickStart",
-            disabled: !game.capabilities.quickStart,
-            onSelect: () => void actions.setGameLaunchMode(game.gameId, "quickStart"),
+            kind: "submenu",
+            label: t("launcher.menu.moveToGroup"),
+            icon: <FolderInput className="h-4 w-4" />,
+            disabled: placement === null,
+            entries: [
+                ...snapshot.layout.groups.map(group => ({
+                    kind: "item" as const,
+                    label: group.name || t("launcher.group.unnamed"),
+                    // Unnamed groups would read the same; the first game tells them apart.
+                    hint: group.name
+                        ? undefined
+                        : snapshot.games.find(entry => entry.gameId === group.tiles[0]?.gameId)?.title,
+                    checked: group.id === currentGroupId,
+                    disabled: group.id === currentGroupId,
+                    onSelect: () => actions.moveToGroup(game, group.id),
+                })),
+                { kind: "separator" as const },
+                {
+                    kind: "item" as const,
+                    label: t("launcher.menu.newGroup"),
+                    icon: <Plus className="h-4 w-4" />,
+                    onSelect: () => actions.moveToNewGroup(game),
+                },
+            ],
         },
         { kind: "separator" },
         { kind: "item", label: t("launcher.menu.saves"), icon: <Archive className="h-4 w-4" />, onSelect: () => actions.openSaves(game) },

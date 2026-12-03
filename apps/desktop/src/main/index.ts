@@ -247,6 +247,8 @@ function registerIpc(active: AppController): void {
             active.setGameLaunchMode(requireString(gameId), parseLaunchModeOverride(mode))));
     ipcMain.handle(LAUNCHER_CHANNEL.setSettings,
         resultHandler(active, (event, patch: unknown) => active.setSettings(parseSettingsPatch(patch))));
+    ipcMain.handle(LAUNCHER_CHANNEL.setLayout,
+        resultHandler(active, (event, layout: unknown) => active.setLayout(layout)));
     ipcMain.handle(LAUNCHER_CHANNEL.listSaves,
         resultHandler(active, (event, gameId: unknown) => active.listSaves(requireString(gameId))));
     ipcMain.handle(LAUNCHER_CHANNEL.readSavePreview,
@@ -356,6 +358,12 @@ function parseSettingsPatch(value: unknown): Partial<LauncherSettings> {
             throw new Error("Invalid theme");
         }
         patch.theme = record.theme;
+    }
+    if (record.liveTiles !== undefined) {
+        if (typeof record.liveTiles !== "boolean") {
+            throw new Error("Invalid live tiles setting");
+        }
+        patch.liveTiles = record.liveTiles;
     }
     return patch;
 }
