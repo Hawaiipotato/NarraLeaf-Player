@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -60,6 +61,8 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     /** Whether the page has a sheet or page open that Back should close (`setBackHandler`). */
     private var backClaimed = false
     private var backCallback: Any? = null
+    /** The status bar and gesture bar heights in CSS pixels, handed to the page as `--nl-inset-*`. */
+    private var pageInsets = 0f to 0f
 
     @SuppressLint("RequiresFeature")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,6 +71,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         dialogs = Dialogs(this)
         root = FrameLayout(this)
         setContentView(root)
+        drawBehindSystemBars()
         root.setOnApplyWindowInsetsListener { view, insets -> applyInsets(view, insets) }
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
@@ -100,6 +104,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                     // swallow Back with nothing to close.
                     claimBack(false)
                 }
+
+                override fun onPageCommitVisible(view: WebView, url: String?) = pushInsets()
+
+                override fun onPageFinished(view: WebView, url: String?) = pushInsets()
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     // The page cannot be revived in this WebView; everything it shows comes from the
@@ -566,20 +574,82 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
         } else {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            window.decorView.systemUiVisibility = LAYOUT_BEHIND_BARS or
+                (if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+        }
+    }
+
+    /**
+     * The page runs edge to edge: its app bar sits under the status bar and its lists scroll under
+     * the gesture bar, padded by `--nl-inset-top` and `--nl-inset-bottom`. The sides (a display
+     * cutout, a landscape navigation bar) and the keyboard are still padded here, so the page only
+     * ever deals with the top and bottom bars.
+     */
+    @Suppress("DEPRECATION") // statusBarColor and navigationBarColor: what Android 14 and earlier read.
+    private fun drawBehindSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or LAYOUT_BEHIND_BARS
+        }
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
         }
     }
 
     private fun applyInsets(view: View, insets: WindowInsets): WindowInsets {
+        val left: Int
+        val right: Int
+        val top: Int
+        val bottom: Int
+        val keyboard: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            return WindowInsets.CONSUMED
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            left = bars.left
+            right = bars.right
+            top = bars.top
+            bottom = bars.bottom
+            keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
+        } else {
+            @Suppress("DEPRECATION")
+            val stableBottom = insets.stableInsetBottom
+            @Suppress("DEPRECATION")
+            val windowBottom = insets.systemWindowInsetBottom
+            @Suppress("DEPRECATION")
+            left = insets.systemWindowInsetLeft
+            @Suppress("DEPRECATION")
+            right = insets.systemWindowInsetRight
+            @Suppress("DEPRECATION")
+            top = insets.systemWindowInsetTop
+            bottom = stableBottom
+            keyboard = if (windowBottom > stableBottom) windowBottom else 0
         }
-        @Suppress("DEPRECATION")
-        view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-        @Suppress("DEPRECATION")
-        return insets.consumeSystemWindowInsets()
+        // With the keyboard up the WebView ends above it, so nothing of the page is under the
+        // gesture bar any more.
+        view.setPadding(left, 0, right, keyboard)
+        val density = resources.displayMetrics.density
+        pageInsets = top / density to (if (keyboard > 0) 0 else bottom) / density
+        pushInsets()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsets.CONSUMED
+        } else {
+            @Suppress("DEPRECATION")
+            insets.consumeSystemWindowInsets()
+        }
+    }
+
+    private fun pushInsets() {
+        if (!::webView.isInitialized) {
+            return
+        }
+        val (top, bottom) = pageInsets
+        webView.evaluateJavascript(
+            "(s=>{s.setProperty('--nl-inset-top','${top}px');s.setProperty('--nl-inset-bottom','${bottom}px')})(document.documentElement.style)",
+            null,
+        )
     }
 
     private fun readAsset(path: String): String = assets.open(path).use { it.readBytes().decodeToString() }
@@ -589,6 +659,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         private const val REQUEST_INSTALL = 1
         private const val REQUEST_EXPORT = 2
         private const val REQUEST_IMPORT = 3
+
+        @Suppress("DEPRECATION")
+        private const val LAYOUT_BEHIND_BARS = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
 
         /** What this host offers beyond the common API (`LauncherFeatures`). */
         val FEATURES = buildJsonObject {

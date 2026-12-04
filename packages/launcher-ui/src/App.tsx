@@ -400,7 +400,7 @@ export function App() {
         <TouchLayoutContext.Provider value={touch}>
             {touch ? null : <TooltipHost />}
             {touch ? (
-                <div className="fixed inset-0 overflow-hidden bg-surface text-fg">{libraryPage}</div>
+                <div className="fixed inset-0 overflow-hidden bg-surface pt-[var(--nl-inset-top)] text-fg">{libraryPage}</div>
             ) : (
             <AppShell
                 platform={snapshot.platform}
@@ -516,6 +516,7 @@ function buildMenuEntries(
             icon: <Play className="h-4 w-4" />,
             hint: game.effectiveLaunchMode === "start" ? t("launcher.menu.defaultHint") : undefined,
             emphasis: game.effectiveLaunchMode === "start",
+            detail: t("launcher.menu.startDetail"),
             onSelect: () => void actions.launch(game, "start"),
         },
         {
@@ -524,6 +525,7 @@ function buildMenuEntries(
             icon: <FastForward className="h-4 w-4" />,
             hint: game.effectiveLaunchMode === "quickStart" ? t("launcher.menu.defaultHint") : undefined,
             emphasis: game.effectiveLaunchMode === "quickStart",
+            detail: t("launcher.menu.quickStartDetail"),
             disabled: !game.capabilities.quickStart,
             onSelect: () => void actions.launch(game, "quickStart"),
         },
@@ -533,6 +535,7 @@ function buildMenuEntries(
             icon: <History className="h-4 w-4" />,
             disabled: !game.latestSaveId,
             hint: game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined,
+            detail: t("launcher.menu.continueNone"),
             onSelect: () => void actions.launch(game, "continue"),
         },
     ];

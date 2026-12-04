@@ -17,6 +17,8 @@ export type MenuEntry =
           danger?: boolean;
           /** Drawn as the leading action where a menu has room to single one out (the phone sheet). */
           emphasis?: boolean;
+          /** What the item does, for a menu that writes it under the label when `hint` is unset. */
+          detail?: string;
           onSelect: () => void;
       }
     | {

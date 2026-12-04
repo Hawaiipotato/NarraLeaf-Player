@@ -35,7 +35,7 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
                 "pointer-events-none fixed z-[80] flex flex-col gap-2",
                 placement === "corner"
                     ? "right-4 top-[calc(var(--nl-titlebar-height)+1rem)] w-96 max-w-[calc(100vw-2rem)]"
-                    : cn("inset-x-4 mx-auto max-w-xl", placement === "aboveFab" ? "bottom-24" : "bottom-4"),
+                    : cn("inset-x-4 mx-auto max-w-xl", placement === "aboveFab" ? "bottom-[calc(6rem+var(--nl-inset-bottom))]" : "bottom-[calc(1rem+var(--nl-inset-bottom))]"),
             )}
             aria-live="polite"
         >

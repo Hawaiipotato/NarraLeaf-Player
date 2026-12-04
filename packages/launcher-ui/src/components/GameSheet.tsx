@@ -8,7 +8,8 @@ import { GameArt } from "./GameArt";
 
 /**
  * A game's menu in the phone layout, opened by a long press on its tile: who the game is, the three
- * ways to launch it as large buttons side by side (the default one filled), then the same rows the
+ * ways to launch it as large buttons side by side (the default one filled, each with a line saying
+ * what it does or when the save is from), then the same rows the
  * desktop's pointer menu has.
  */
 export function GameSheet(props: {
@@ -50,7 +51,7 @@ export function GameSheet(props: {
                         {entry.icon}
                         <span className="w-full truncate text-center text-sm font-medium">{entry.label}</span>
                         <span className={cn("h-4 w-full truncate text-center text-2xs", entry.emphasis ? "text-on-primary/80" : "text-fg-subtle")}>
-                            {entry.hint ?? ""}
+                            {entry.hint ?? entry.detail ?? ""}
                         </span>
                     </button>
                 ) : null)}

@@ -49,6 +49,13 @@
 
     /* Height of the window's title strip; the native window controls are laid over it. */
     --nl-titlebar-height: 40px;
+
+    /*
+     * The system bars a mobile host draws the page under (status bar, gesture bar), in CSS pixels.
+     * The Android launcher sets them; elsewhere they stay zero.
+     */
+    --nl-inset-top: 0px;
+    --nl-inset-bottom: 0px;
 }
 
 @media (prefers-color-scheme: light) {

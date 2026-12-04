@@ -84,10 +84,14 @@ export function FullPage(props: {
             aria-modal="true"
             aria-label={props.title}
             tabIndex={-1}
-            className="fixed inset-0 z-50 flex animate-page-in flex-col bg-surface text-fg outline-none"
+            className="fixed inset-0 z-50 flex animate-page-in flex-col bg-surface pt-[var(--nl-inset-top)] text-fg outline-none"
         >
             <AppBar leading={<BackButton onClick={onClose} />} title={props.title} actions={props.actions} className="border-b border-edge-subtle" />
-            <div className={cn("min-h-0 flex-1 overflow-y-auto", props.bodyClassName)}>{props.children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+                <div className={props.bodyClassName}>{props.children}</div>
+                {/* Scrolls clear of the gesture bar the page is drawn under. */}
+                <div className="h-[var(--nl-inset-bottom)]" aria-hidden />
+            </div>
         </div>,
         document.body,
     );

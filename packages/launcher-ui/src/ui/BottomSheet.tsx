@@ -62,7 +62,7 @@ export function BottomSheet(props: { label: string; onClose: () => void; childre
                 aria-label={props.label}
                 className={cn(
                     "absolute inset-x-0 bottom-0 mx-auto flex max-h-[85vh] max-w-xl animate-sheet-in flex-col overflow-hidden",
-                    "rounded-t-2xl border-t border-edge bg-surface-raised pb-[env(safe-area-inset-bottom)] text-fg shadow-2xl",
+                    "rounded-t-2xl border-t border-edge bg-surface-raised pb-[var(--nl-inset-bottom)] text-fg shadow-2xl",
                     drag.current === null && "transition-transform duration-200",
                 )}
                 style={pull > 0 ? { transform: `translateY(${pull}px)` } : undefined}

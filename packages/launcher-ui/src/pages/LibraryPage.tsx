@@ -301,7 +301,7 @@ export function LibraryPage(props: {
                 </div>
             )}
 
-            <div className={cn("min-h-0 flex-1 overflow-y-auto", touch ? "px-4 pb-24 pt-1" : "-mx-1 px-1 pb-1 pt-1")}>
+            <div className={cn("min-h-0 flex-1 overflow-y-auto", touch ? "px-4 pb-[calc(6rem+var(--nl-inset-bottom))] pt-1" : "-mx-1 px-1 pb-1 pt-1")}>
                 <div ref={setGridElement}>
                     {searching ? (
                         matches.length === 0 ? (
@@ -414,7 +414,7 @@ export function LibraryPage(props: {
                     onClick={props.onImport}
                     disabled={props.installing}
                     className={cn(
-                        "fixed bottom-4 right-4 z-30 flex h-14 cursor-default items-center gap-2 rounded-2xl bg-primary px-5",
+                        "fixed bottom-[calc(1rem+var(--nl-inset-bottom))] right-4 z-30 flex h-14 cursor-default items-center gap-2 rounded-2xl bg-primary px-5",
                         "text-sm font-medium text-on-primary shadow-lg shadow-black/30 transition active:brightness-110 disabled:opacity-60",
                     )}
                 >
