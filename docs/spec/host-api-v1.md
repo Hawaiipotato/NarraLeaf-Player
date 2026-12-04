@@ -137,6 +137,19 @@ type SaveHeader = {
 - 能力字符串见 `@narraleaf/player-protocol` 的 `PLAYER_CAPABILITY`。
 - `host.info.capabilities` 与注入的 `capabilities` 是同一份列表，表示**这个游戏当前可用**的能力：`launch.quickStart` 只在 `manifest.capabilities.quickStart === true` 时出现，宿主不应在 `host.info` 里无条件宣称它。
 
+## 各端能力
+
+`capabilities` 按平台不同。下表是各端实现报告的能力；不在列表里的方法仍然可以调用，按「不支持」一栏的方式回答，游戏据此走降级分支。
+
+| 能力 | 桌面（Electron） | Android |
+|---|---|---|
+| `launch.quickStart` | 游戏声明时报告 | 游戏声明时报告 |
+| `saves.file` / `saves.capture` / `persistence.store` | 报告 | 报告 |
+| `window.fullscreen` | 报告，可切换 | 不报告；游戏总是全屏，`window.getFullscreen` 返回 `true`，`window.setFullscreen` 接受参数但不改变任何东西 |
+| `window.scale` | 报告 | 不报告；`window.getScale` 返回 `1`，`window.setScale` 返回 `unsupported` |
+| `screenshot.save` | 报告 | 不报告；`screenshot.save` 返回 `{ outcome: "unsupported" }` |
+| `progress.transfer` | 报告 | 不报告；设备上没有与 Studio 版本共用的进度目录，`progress.read` / `progress.write` 返回 `unsupported` |
+
 ## 各端传输
 
 | 平台 | 注入方式 | 回复 |

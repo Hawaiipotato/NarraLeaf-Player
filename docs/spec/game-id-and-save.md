@@ -86,7 +86,7 @@ CREATE TABLE persistence (
 VACUUM INTO '/path/to/export.nlsave';
 ```
 
-`VACUUM INTO` 需要 SQLite ≥ 3.27。Android 9 及更早的系统 SQLite 不满足；Player 端必须使用 bundled SQLite（`androidx.sqlite`），或把 minSdk 提到 29。iOS 15+ 与 Electron 38 自带的 SQLite 都满足。
+`VACUUM INTO` 需要 SQLite ≥ 3.27。Android 10（API 29）及更早的系统 SQLite 不满足（API 29 自带 3.22，Android 11 起才是 3.28），所以 Android Player 使用随应用打包的 SQLite（`androidx.sqlite:sqlite-bundled`），minSdk 26，不依赖系统版本。iOS 15+ 与 Electron 38 自带的 SQLite 都满足。
 
 导出后写入游戏名与时间作为建议文件名，并校验新文件可打开。
 
@@ -105,7 +105,7 @@ VACUUM INTO '/path/to/export.nlsave';
 |---|---|
 | Windows | `%APPDATA%\NarraLeaf Player\saves\`；exe 旁有 `portable` 标记文件时用 `PORTABLE_EXECUTABLE_DIR` 下的 `data\saves\` |
 | macOS | `~/Library/Application Support/NarraLeaf Player/saves/`（不能放进 .app，会破坏签名） |
-| Android | 应用私有目录；通过 SAF 导入导出 |
+| Android | 应用私有目录下的 `files/saves/`；不可更改，通过系统文件选择器（SAF）导入导出 |
 | iOS | `Documents/Saves/`，开启 `UIFileSharingEnabled` |
 
 上表是默认位置。备份放在存档目录下的 `backups/`。

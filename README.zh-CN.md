@@ -14,7 +14,7 @@
 
 Player 只运行编译后的游戏包（`.nlgame`），不读取 Studio 的可编辑工程包
 
-当前进度：P0 契约、P1 Studio 导出管线已完成；P2 桌面 MVP 的启动器、游戏库、游戏窗口、SQLite 存档与存档管理已落地。macOS 打包与 `.nlgame` 文件关联已在发布构建中验证；Windows 安装包与文件关联尚未验证。
+当前进度：P0 契约、P1 Studio 导出管线已完成；P2 桌面 MVP 的启动器、游戏库、游戏窗口、SQLite 存档与存档管理已落地。macOS 打包与 `.nlgame` 文件关联已在发布构建中验证；Windows 安装包与文件关联尚未验证。P3 Android 端（Android 8.0 / API 26 起）已有同一套启动器、每个游戏独立的 WebView origin、存档与导入导出；在 API 35 模拟器上验证过桌面导出的 `.nlsave` 导入后槽位与截图一致，Android 导出的文件桌面也能读回。
 
 ## 目录结构
 
@@ -27,6 +27,8 @@ packages/launcher-protocol/ 启动器页面与各端宿主之间的 IPC 契约
 packages/launcher-i18n/     en / zh / ja 界面文案与翻译器
 packages/launcher-ui/       React 磁贴启动器，四端共用
 apps/desktop/               Electron 宿主（Windows / macOS）
+apps/android/               Android 宿主：:core（包格式、存档、Host API、游戏库，JVM 测试）与 :app
+fixtures/                   共享夹具：游戏包、桌面写出的存档、端到端测试游戏
 ```
 
 ## 开发
@@ -46,6 +48,19 @@ yarn build
 yarn test
 yarn typecheck
 ```
+
+### Android
+
+需要 JDK 17 与 Android SDK（platform 36）。APK 内置启动器页面和文案目录，先构建它们：
+
+```sh
+yarn build:packages
+yarn workspace @narraleaf/player-launcher-ui build
+cd apps/android
+./gradlew :core:test :app:assembleDebug
+```
+
+调试版 APK 输出到 `apps/android/app/build/outputs/apk/debug/`。`:core` 的测试在 JVM 上直接读 `fixtures/`，不需要模拟器。
 
 ## 相关仓库
 

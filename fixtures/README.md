@@ -29,3 +29,23 @@ node apps/desktop/scripts/save-fixture.mjs read <某个 .nlsave> [gameId]   # �
 ```
 
 脚本用 Electron 自带的 Node 运行（`better-sqlite3` 在 `rebuild:native` 之后按 Electron ABI 编译）。
+
+## 端到端测试游戏
+
+`e2e-game/` 是一个很小的游戏，用来在真实宿主上手动检查 Host API：启动方式（开始、快速开始、从存档继续）、存档与截图、持久化计数、IndexedDB 按 origin 隔离，以及跨游戏 fetch 和子框架发出的 Host API 请求都必须失败。页面上的日志区逐项写出结果。
+
+```sh
+yarn build:packages
+node fixtures/e2e-game/pack.mjs <输出目录>
+```
+
+产物不进仓库：
+
+| 文件 | 用途 |
+|---|---|
+| `fixture.nlgame` | `@narraleaf/fixture`，声明快速开始；`saves/desktop.nlsave` 就属于这个游戏 |
+| `e2e-b.nlgame` | `@narraleaf/e2e-b`，不声明快速开始；第二个 origin，用来检查隔离与快速开始置灰 |
+| `e2e-b-signed-1.1.0.nlgame` | e2e-b 用钥匙 A 签名，装在未签名版本之上后钉住 A |
+| `e2e-b-signed-1.2.0.nlgame` | e2e-b 用钥匙 B 签名，装在 1.1.0 之上必须警告「签名密钥不一致」 |
+
+两把钥匙每次运行重新生成，指纹用 `nlgame verify <文件>` 查看，再和游戏信息里显示的比对。

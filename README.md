@@ -14,7 +14,7 @@
 
 NarraLeaf Player runs compiled game packages (`.nlgame`) only. It does not read the editable project packages that Studio works on.
 
-Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. macOS packaging and `.nlgame` file association are verified in a release build; the Windows installer and file association are not yet verified.
+Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. macOS packaging and `.nlgame` file association are verified in a release build; the Windows installer and file association are not yet verified. The P3 Android app (Android 8.0 / API 26 and later) runs the same launcher, each game in its own WebView origin, and saves with import and export; on an API 35 emulator a desktop-exported `.nlsave` imports with the same slots and captures, and an Android export reads back on the desktop.
 
 ## Layout
 
@@ -27,6 +27,8 @@ packages/launcher-protocol/ IPC contract between the launcher page and each host
 packages/launcher-i18n/     en / zh / ja interface copy and translator
 packages/launcher-ui/       React tile launcher shared by every host
 apps/desktop/               Electron host for Windows and macOS
+apps/android/               Android host: :core (format, saves, Host API, library; JVM tests) and :app
+fixtures/                   Shared packages, a desktop-written save and an end-to-end test game
 ```
 
 ## Development
@@ -46,6 +48,19 @@ yarn build
 yarn test
 yarn typecheck
 ```
+
+### Android
+
+JDK 17 and the Android SDK (platform 36) are required. The APK carries the launcher page and the message catalogs, so build those first:
+
+```sh
+yarn build:packages
+yarn workspace @narraleaf/player-launcher-ui build
+cd apps/android
+./gradlew :core:test :app:assembleDebug
+```
+
+The debug APK is written to `apps/android/app/build/outputs/apk/debug/`. The `:core` tests run on the JVM against `fixtures/` and need no emulator.
 
 ## Related repositories
 
