@@ -74,23 +74,40 @@ jobs:
   android:
     name: Android
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: apps/android
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      # The APK carries the launcher page and the message catalogs; Gradle copies both from here.
+      - name: Build the launcher page and catalogs
+        run: |
+          yarn build:packages
+          yarn workspace @narraleaf/player-launcher-ui build
       - uses: actions/setup-java@v4
         with:
           distribution: zulu
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - name: Core tests against the shared fixtures
-        run: ./gradlew :core:test --console=plain
-      - name: Upload test reports
+      - name: Core tests, debug APK and lint
+        working-directory: apps/android
+        run: ./gradlew :core:test :app:assembleDebug :app:lint --console=plain
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: narraleaf-player-android-debug
+          path: apps/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload test and lint reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: android-test-reports
-          path: apps/android/*/build/reports/tests/
+          name: android-reports
+          path: |
+            apps/android/*/build/reports/tests/
+            apps/android/app/build/reports/lint-results-*.html
           retention-days: 7
