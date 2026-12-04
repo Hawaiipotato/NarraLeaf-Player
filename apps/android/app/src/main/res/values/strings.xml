@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Everything the player reads comes from launcher-i18n; only the app name lives here. -->
+    <string name="app_name" translatable="false">NarraLeaf Player</string>
+</resources>

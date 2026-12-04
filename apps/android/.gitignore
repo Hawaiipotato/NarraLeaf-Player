@@ -4,5 +4,3 @@ local.properties
 .kotlin/
 *.iml
 .idea/
-# Copied from packages/launcher-ui/dist by the app build; never edited by hand.
-app/src/main/assets/launcher/

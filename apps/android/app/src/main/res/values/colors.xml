@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The launcher page surface (nl-surface in packages/launcher-ui/src/styles.css), light and dark. -->
+    <color name="surface_light">#EEF0F4</color>
+    <color name="surface_dark">#0F1115</color>
+    <color name="launcher_icon_background">#0F1115</color>
+    <color name="launcher_icon_leaf">#40A8C4</color>
+</resources>

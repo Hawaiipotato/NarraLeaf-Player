@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "narraleaf-player-android"
-include(":core")
+include(":core", ":app")

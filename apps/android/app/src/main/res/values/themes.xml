@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      The launcher page follows prefers-color-scheme, which the WebView takes from this theme's
+      isLightTheme. values-night/themes.xml is the dark half.
+    -->
+    <style name="Theme.Player" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/surface_light</item>
+        <item name="android:colorAccent">#2D768A</item>
+    </style>
+
+    <style name="Theme.Player.Game" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
+    </style>
+</resources>

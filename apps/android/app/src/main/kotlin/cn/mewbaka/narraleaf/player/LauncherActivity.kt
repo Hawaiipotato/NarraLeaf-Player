@@ -1,0 +1,563 @@
+package cn.mewbaka.narraleaf.player
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.UiModeManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import cn.mewbaka.narraleaf.player.core.InstallReport
+import cn.mewbaka.narraleaf.player.core.LauncherError
+import cn.mewbaka.narraleaf.player.core.LauncherService
+import java.io.File
+import java.util.UUID
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+
+/**
+ * The tile launcher: `packages/launcher-ui` in a WebView, with `window.launcher` provided by
+ * `assets/bridge/launcher.js` and answered here. Also the entry point for packages opened from other
+ * apps (VIEW and SEND intents).
+ *
+ * Only the launcher origin's main frame can reach the bridge: the message listener and the injected
+ * script are both limited to [LauncherAssets.ORIGIN], and [onBridgeMessage] checks again.
+ */
+class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
+    private lateinit var app: PlayerApp
+    private lateinit var root: FrameLayout
+    private lateinit var webView: WebView
+    private lateinit var dialogs: Dialogs
+    private var replyProxy: JavaScriptReplyProxy? = null
+    private val queuedEvents = mutableListOf<String>()
+    private var pendingPick: Pair<Int, (List<Uri>) -> Unit>? = null
+
+    @SuppressLint("RequiresFeature")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        app = PlayerApp.of(this)
+        dialogs = Dialogs(this)
+        root = FrameLayout(this)
+        setContentView(root)
+        root.setOnApplyWindowInsetsListener { view, insets -> applyInsets(view, insets) }
+
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) {
+            // An outdated system WebView cannot host the launcher safely; say so instead of half-working.
+            root.addView(TextView(this).apply { text = app.messages.t("errors.requestFailed"); setPadding(48, 48, 48, 48) })
+            return
+        }
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        val assets = LauncherAssets(assets, app.library)
+        webView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.textZoom = 100
+            settings.setSupportZoom(false)
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    assets.intercept(request) ?: blocked()
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    // The launcher is one document; links leave through openExternal.
+                    return request.url.host != LauncherAssets.HOST
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    // The page cannot be revived in this WebView; everything it shows comes from the
+                    // stores, so start the activity over rather than letting the app go down.
+                    Log.w(TAG, "Launcher renderer gone (crashed=${detail.didCrash()})")
+                    recreate()
+                    return true
+                }
+            }
+        }
+        val origins = setOf(LauncherAssets.ORIGIN)
+        WebViewCompat.addWebMessageListener(webView, "__nlLauncherBridge", origins) { _, message, sourceOrigin, isMainFrame, proxy ->
+            onBridgeMessage(message, sourceOrigin, isMainFrame, proxy)
+        }
+        WebViewCompat.addDocumentStartJavaScript(webView, readAsset("bridge/launcher.js"), origins)
+        root.addView(webView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        applyTheme(app.settings.get().theme)
+        app.addListener(this)
+        webView.loadUrl(LauncherAssets.ENTRY_URL)
+        if (savedInstanceState == null) {
+            handlePackageIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handlePackageIntent(intent)
+    }
+
+    override fun onDestroy() {
+        app.removeListener(this)
+        dialogs.dismissAll()
+        pendingPick?.second?.invoke(emptyList())
+        pendingPick = null
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::webView.isInitialized) {
+            applyTheme(app.settings.get().theme)
+        }
+    }
+
+    // region Bridge
+
+    @SuppressLint("RequiresFeature") // onCreate refuses to run without WEB_MESSAGE_LISTENER.
+    private fun onBridgeMessage(message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, proxy: JavaScriptReplyProxy) {
+        if (!isMainFrame || sourceOrigin.toString().trimEnd('/') != LauncherAssets.ORIGIN) {
+            return
+        }
+        if (replyProxy !== proxy) {
+            replyProxy = proxy
+            queuedEvents.forEach(proxy::postMessage)
+            queuedEvents.clear()
+        }
+        val request = runCatching { Json.parseToJsonElement(message.data ?: "") }.getOrNull() as? JsonObject ?: return
+        val id = (request["id"] as? JsonPrimitive)?.content?.toIntOrNull() ?: return
+        val method = request["method"].stringOrNull() ?: return
+        val args = request["args"] as? JsonArray ?: JsonArray(emptyList())
+        val reply = { result: JsonElement ->
+            app.main.post {
+                proxy.postMessage(buildJsonObject { put("id", JsonPrimitive(id)); put("result", result) }.toString())
+            }
+            Unit
+        }
+        try {
+            dispatch(method, args, reply)
+        } catch (error: Exception) {
+            reply(LauncherService.fail("internal", error.message ?: app.messages.t("errors.requestFailed")))
+        }
+    }
+
+    private fun dispatch(method: String, args: JsonArray, reply: (JsonElement) -> Unit) {
+        val service = app.service
+        val arg = { index: Int -> args.getOrNull(index) }
+        val gameIdArg = { arg(0).stringOrNull() }
+        when (method) {
+            "getSnapshot" -> background(reply) { service.snapshot(FEATURES) }
+            "installFromDialog" -> pickDocuments(REQUEST_INSTALL, multiple = true) { uris ->
+                if (uris.isEmpty()) {
+                    reply(JsonArray(emptyList()))
+                } else {
+                    app.io.execute { reply(JsonArray(install(uris).map(LauncherService::installReport))) }
+                }
+            }
+            // Android hands the launcher content URIs, never paths; the page has none to send.
+            "installPaths" -> reply(JsonArray(emptyList()))
+            "removeGame" -> removeGame(gameIdArg(), reply)
+            "launchGame" -> launchGame(arg(0), reply)
+            "setGameLaunchMode" -> background(reply, notify = true) { service.setGameLaunchMode(gameIdArg(), arg(1)) }
+            "setSettings" -> background(reply, notify = true) {
+                service.setSettings(arg(0)).also { result ->
+                    if (result.isOk()) {
+                        val theme = app.settings.get().theme
+                        app.main.post { applyTheme(theme) }
+                    }
+                }
+            }
+            "setLayout" -> background(reply, notify = true) { service.setLayout(arg(0)) }
+            "listSaves" -> background(reply) { service.listSaves(gameIdArg()) }
+            "readSavePreview" -> background(reply) { service.readSavePreview(gameIdArg(), arg(1).stringOrNull()) }
+            "deleteSave" -> background(reply, notify = true) { service.deleteSave(gameIdArg(), arg(1).stringOrNull()) }
+            "exportSave" -> exportSave(gameIdArg(), reply)
+            "importSave" -> importSave(gameIdArg(), reply)
+            "openExternal" -> openExternal(arg(0).stringOrNull(), reply)
+            "chooseSaveLocation", "resetSaveLocation", "revealSaveLocation", "revealSave", "revealGameFolder", "revealDataFolder" ->
+                reply(LauncherService.fail("unsupported", app.messages.t("errors.requestFailed")))
+            else -> reply(LauncherService.fail("unsupported", app.messages.t("errors.requestFailed")))
+        }
+    }
+
+    private fun background(reply: (JsonElement) -> Unit, notify: Boolean = false, block: () -> JsonObject) {
+        app.io.execute {
+            val result = try {
+                block()
+            } catch (error: Exception) {
+                LauncherService.fail("internal", error.message ?: app.messages.t("errors.requestFailed"))
+            }
+            if (notify && result.isOk()) {
+                app.notifyLibraryChanged()
+            }
+            reply(result)
+        }
+    }
+
+    @SuppressLint("RequiresFeature") // As above: the bridge exists only when the feature does.
+    private fun send(event: String, payload: JsonElement? = null) {
+        val message = buildJsonObject {
+            put("event", JsonPrimitive(event))
+            payload?.let { put("payload", it) }
+        }.toString()
+        val proxy = replyProxy
+        if (proxy == null) {
+            queuedEvents += message
+        } else {
+            proxy.postMessage(message)
+        }
+    }
+
+    private fun toast(kind: String, message: String) {
+        app.main.post {
+            send("toast", buildJsonObject { put("kind", JsonPrimitive(kind)); put("message", JsonPrimitive(message)) })
+        }
+    }
+
+    override fun onLibraryChanged() = send("libraryChanged")
+
+    override fun onGameStateChanged(gameId: String, running: Boolean) = send(
+        "gameStateChanged",
+        buildJsonObject {
+            put("gameId", JsonPrimitive(gameId))
+            put("running", JsonPrimitive(running))
+            put("windowId", JsonNull)
+        },
+    )
+
+    // endregion
+
+    // region Games
+
+    private fun launchGame(request: JsonElement?, reply: (JsonElement) -> Unit) {
+        app.io.execute {
+            val (plan, failure) = app.service.planLaunch(request)
+            if (plan == null) {
+                reply(failure ?: LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
+                return@execute
+            }
+            app.main.post {
+                try {
+                    startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
+                } catch (error: Exception) {
+                    reply(LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
+                    return@post
+                }
+                app.io.execute {
+                    app.service.recordLaunch(plan.game.gameId)
+                    app.notifyLibraryChanged()
+                    reply(LauncherService.ok(JsonNull))
+                }
+            }
+        }
+    }
+
+    private fun removeGame(gameId: String?, reply: (JsonElement) -> Unit) {
+        app.io.execute {
+            val game = gameId?.let(app.library::get)
+            if (game == null) {
+                reply(LauncherService.fail("not_found", app.messages.t("errors.notInstalled")))
+                return@execute
+            }
+            val t = app.messages
+            app.main.post {
+                dialogs.choose(
+                    t.t("launcher.dialog.remove.title"),
+                    "${t.t("launcher.dialog.remove.message", mapOf("title" to game.manifest.title))}\n\n${t.t("launcher.dialog.remove.detail")}",
+                    listOf(t.t("launcher.dialog.remove.keepSaves"), t.t("launcher.dialog.remove.deleteSaves"), t.t("common.cancel")),
+                ) { choice ->
+                    if (choice == 2) {
+                        reply(LauncherService.ok(buildJsonObject { put("removed", JsonPrimitive(false)); put("savesDeleted", JsonPrimitive(false)) }))
+                        return@choose
+                    }
+                    background(reply, notify = true) { app.service.removeGame(game.gameId, deleteSaves = choice == 1) }
+                }
+            }
+        }
+    }
+
+    private fun handlePackageIntent(intent: Intent?) {
+        val uris = when (intent?.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra())
+            Intent.ACTION_SEND_MULTIPLE -> intent.streamExtras()
+            else -> emptyList()
+        }
+        if (uris.isEmpty()) {
+            return
+        }
+        app.io.execute { reportInstallResults(install(uris)) }
+    }
+
+    /** Copy each document to the cache and install it, asking the library's questions as dialogs. */
+    private fun install(uris: List<Uri>): List<InstallReport> {
+        val prompts = InstallDialogs(dialogs, app.messages)
+        val reports = uris.map { uri ->
+            val name = displayName(uri) ?: uri.lastPathSegment ?: "package.nlgame"
+            val copy = File(cacheDir, "imports/${UUID.randomUUID()}.nlgame")
+            try {
+                copyToFile(uri, copy)
+                app.library.install(copy, name, prompts)
+            } catch (error: Exception) {
+                Log.w(TAG, "Cannot install $name", error)
+                InstallReport.Failed(name, LauncherError("io_error", app.messages.t("errors.readPackage")))
+            } finally {
+                copy.delete()
+            }
+        }
+        reports.filterIsInstance<InstallReport.Failed>().forEach { Log.i(TAG, "Not installed: ${it.file}: ${it.error.code} ${it.error.message}") }
+        if (reports.any { it is InstallReport.Installed }) {
+            app.service.persistLayout()
+            app.notifyLibraryChanged()
+        }
+        return reports
+    }
+
+    /** The desktop's `reportInstallResults`, for packages that arrived from other apps. */
+    private fun reportInstallResults(reports: List<InstallReport>) {
+        val t = app.messages
+        val succeeded = reports.filterIsInstance<InstallReport.Installed>()
+        if (succeeded.size == 1) {
+            val only = succeeded.single()
+            val key = when (only.action) {
+                "updated" -> "launcher.install.updated"
+                "reinstalled" -> "launcher.install.reinstalled"
+                else -> "launcher.install.imported"
+            }
+            toast("success", t.t(key, mapOf("title" to only.title)))
+        } else if (succeeded.size > 1) {
+            toast("success", t.tn("launcher.install.importedMany", succeeded.size))
+        }
+        reports.filterIsInstance<InstallReport.Failed>().firstOrNull()?.let { toast("error", it.error.message) }
+    }
+
+    // endregion
+
+    // region Saves
+
+    private fun exportSave(gameId: String?, reply: (JsonElement) -> Unit) {
+        if (gameId == null || app.library.get(gameId) == null) {
+            reply(LauncherService.fail("not_found", app.messages.t("errors.notInstalled")))
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/octet-stream")
+            .putExtra(Intent.EXTRA_TITLE, app.service.exportFileName(gameId))
+        startPick(REQUEST_EXPORT, intent) { uris ->
+            val target = uris.firstOrNull()
+            if (target == null) {
+                reply(LauncherService.ok(JsonNull))
+                return@startPick
+            }
+            app.io.execute {
+                val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
+                try {
+                    val result = app.service.exportSave(gameId, scratch)
+                    if (!result.isOk()) {
+                        reply(result)
+                        return@execute
+                    }
+                    val output = contentResolver.openOutputStream(target, "wt") ?: error("No output stream")
+                    output.use { stream -> scratch.inputStream().use { it.copyTo(stream) } }
+                    val name = displayName(target) ?: target.lastPathSegment.orEmpty()
+                    reply(LauncherService.ok(buildJsonObject { put("path", JsonPrimitive(name)) }))
+                } catch (error: Exception) {
+                    reply(LauncherService.fail("io_error", app.messages.t("errors.exportFailed")))
+                } finally {
+                    scratch.delete()
+                }
+            }
+        }
+    }
+
+    private fun importSave(gameId: String?, reply: (JsonElement) -> Unit) {
+        if (gameId == null || app.library.get(gameId) == null) {
+            reply(LauncherService.fail("not_found", app.messages.t("errors.notInstalled")))
+            return
+        }
+        if (app.runningGameId == gameId) {
+            reply(LauncherService.fail("conflict", app.messages.t("errors.gameRunningImport")))
+            return
+        }
+        pickDocuments(REQUEST_IMPORT, multiple = false) { uris ->
+            val source = uris.firstOrNull()
+            if (source == null) {
+                reply(LauncherService.ok(JsonNull))
+                return@pickDocuments
+            }
+            app.io.execute {
+                val scratch = File(cacheDir, "imports/${UUID.randomUUID()}.nlsave")
+                try {
+                    copyToFile(source, scratch)
+                    val result = app.service.importSave(gameId, scratch)
+                    if (result.isOk()) {
+                        app.notifyLibraryChanged()
+                    }
+                    reply(result)
+                } catch (error: Exception) {
+                    reply(LauncherService.fail("io_error", app.messages.t("errors.importFailed")))
+                } finally {
+                    scratch.delete()
+                }
+            }
+        }
+    }
+
+    // endregion
+
+    // region Documents
+
+    private fun pickDocuments(requestCode: Int, multiple: Boolean, onResult: (List<Uri>) -> Unit) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            // Providers rarely know the .nlgame and .nlsave types, so every file is offered and the
+            // library or the save validator rejects the wrong ones.
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        startPick(requestCode, intent, onResult)
+    }
+
+    private fun startPick(requestCode: Int, intent: Intent, onResult: (List<Uri>) -> Unit) {
+        // One picker at a time; a second request cancels the first.
+        pendingPick?.second?.invoke(emptyList())
+        pendingPick = requestCode to onResult
+        try {
+            startActivityForResult(intent, requestCode)
+        } catch (missing: ActivityNotFoundException) {
+            pendingPick = null
+            onResult(emptyList())
+        }
+    }
+
+    @Deprecated("Activity results without androidx.activity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val pending = pendingPick?.takeIf { it.first == requestCode } ?: return
+        pendingPick = null
+        val uris = if (resultCode != RESULT_OK || data == null) {
+            emptyList()
+        } else {
+            val clip = data.clipData
+            if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
+        }
+        pending.second(uris)
+    }
+
+    private fun copyToFile(uri: Uri, target: File) {
+        target.parentFile?.mkdirs()
+        val input = contentResolver.openInputStream(uri) ?: error("No input stream for $uri")
+        input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
+    }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
+    // endregion
+
+    private fun openExternal(url: String?, reply: (JsonElement) -> Unit) {
+        val uri = url?.let(Uri::parse)
+        if (uri == null || uri.scheme !in setOf("http", "https", "mailto")) {
+            reply(LauncherService.fail("invalid_argument", app.messages.t("errors.externalUrl")))
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+            reply(LauncherService.ok(JsonNull))
+        } catch (missing: ActivityNotFoundException) {
+            reply(LauncherService.fail("unsupported", app.messages.t("errors.requestFailed")))
+        }
+    }
+
+    /**
+     * Theme the window and the page. The page follows prefers-color-scheme, which the WebView takes
+     * from the app's night mode; on Android 12 and later that can be set for this app alone.
+     */
+    private fun applyTheme(theme: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val mode = when (theme) {
+                "light" -> UiModeManager.MODE_NIGHT_NO
+                "dark" -> UiModeManager.MODE_NIGHT_YES
+                else -> UiModeManager.MODE_NIGHT_AUTO
+            }
+            getSystemService(UiModeManager::class.java)?.setApplicationNightMode(mode)
+        }
+        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val color = getColor(if (dark) R.color.surface_dark else R.color.surface_light)
+        root.setBackgroundColor(color)
+        webView.setBackgroundColor(color)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
+
+    private fun applyInsets(view: View, insets: WindowInsets): WindowInsets {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            return WindowInsets.CONSUMED
+        }
+        @Suppress("DEPRECATION")
+        view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+        @Suppress("DEPRECATION")
+        return insets.consumeSystemWindowInsets()
+    }
+
+    private fun readAsset(path: String): String = assets.open(path).use { it.readBytes().decodeToString() }
+
+    companion object {
+        private const val TAG = "NarraLeafLauncher"
+        private const val REQUEST_INSTALL = 1
+        private const val REQUEST_EXPORT = 2
+        private const val REQUEST_IMPORT = 3
+
+        /** What this host offers beyond the common API (`LauncherFeatures`). */
+        val FEATURES = buildJsonObject {
+            put("revealInFileManager", JsonPrimitive(false))
+            put("dragAndDrop", JsonPrimitive(false))
+        }
+
+        private fun blocked() = WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), "".byteInputStream())
+    }
+}
+
+internal fun JsonObject.isOk(): Boolean = (this["ok"] as? JsonPrimitive)?.content == "true"
+
+@Suppress("DEPRECATION")
+private fun Intent.streamExtra(): Uri? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else getParcelableExtra(Intent.EXTRA_STREAM)
+
+@Suppress("DEPRECATION")
+private fun Intent.streamExtras(): List<Uri> =
+    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else getParcelableArrayListExtra(Intent.EXTRA_STREAM))
+        .orEmpty()

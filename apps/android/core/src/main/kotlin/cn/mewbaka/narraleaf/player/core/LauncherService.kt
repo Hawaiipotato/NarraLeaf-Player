@@ -1,0 +1,390 @@
+package cn.mewbaka.narraleaf.player.core
+
+import java.io.File
+import java.net.URLEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+
+/** Where the launcher keeps things, shown in Settings and the game-info sheet. */
+data class LauncherPaths(val dataDir: File, val gamesDir: File, val savesDir: File)
+
+/** A resolved launch: which game, and the options its Host API will report. */
+data class LaunchPlan(val game: InstalledGame, val options: LaunchOptions)
+
+/**
+ * The platform-independent half of the desktop's `AppController`: everything the launcher page asks
+ * for that does not need a dialog, a picker or a window. Results are `Result<T>` JSON as the
+ * `LauncherApi` returns them, so the app only forwards them to the page.
+ *
+ * The app owns the questions (remove: keep saves?), the pickers (import, export) and the game
+ * activity, and calls in here with the answers.
+ */
+class LauncherService(
+    private val library: GameLibrary,
+    private val saves: SaveStoreRegistry,
+    private val settings: SettingsStore,
+    private val state: LibraryStateStore,
+    private val paths: LauncherPaths,
+    private val messages: Translator,
+    private val playerVersion: String,
+    /** The page URL of an installed icon. */
+    private val iconUrl: (gameId: String, variant: String, version: String) -> String,
+    private val runningGameIds: () -> Set<String>,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    /** `LauncherSnapshot`. */
+    fun snapshot(features: JsonObject): JsonObject {
+        val current = settings.get()
+        val games = library.list()
+        return buildJsonObject {
+            put("appVersion", JsonPrimitive(playerVersion))
+            put("platform", JsonPrimitive("android"))
+            put("dataDir", JsonPrimitive(paths.dataDir.absolutePath))
+            put("savesDir", JsonPrimitive(saves.directory.absolutePath))
+            put(
+                "saveLocation",
+                buildJsonObject {
+                    put("path", JsonPrimitive(saves.directory.absolutePath))
+                    put("defaultPath", JsonPrimitive(saves.directory.absolutePath))
+                    put("custom", JsonPrimitive(false))
+                    put("available", JsonPrimitive(true))
+                    put("changeable", JsonPrimitive(false))
+                },
+            )
+            put("gamesDir", JsonPrimitive(paths.gamesDir.absolutePath))
+            put("portable", JsonPrimitive(false))
+            put("settings", current.toJson())
+            put("games", JsonArray(games.map { describeGame(it, current) }))
+            put("layout", LibraryLayout.normalize(state.getLayout(), layoutHints(games)))
+            put("runningGameIds", JsonArray(runningGameIds().map(::JsonPrimitive)))
+            put("features", features)
+        }
+    }
+
+    fun setLayout(value: JsonElement?): JsonObject {
+        if (value !is JsonObject) {
+            return fail("invalid_argument", messages.t("errors.invalidLayout"))
+        }
+        val normalized = LibraryLayout.normalize(value, layoutHints(library.list()))
+        state.setLayout(normalized)
+        return ok(normalized)
+    }
+
+    /**
+     * Fix the stored arrangement after the set of games changed, so a new game keeps the place it
+     * first appeared in and a removed game's old place is forgotten.
+     */
+    fun persistLayout() {
+        val next = LibraryLayout.normalize(state.getLayout(), layoutHints(library.list()))
+        if (state.getLayout() != next) {
+            state.setLayout(next)
+        }
+    }
+
+    fun setSettings(patch: JsonElement?): JsonObject {
+        if (patch !is JsonObject) {
+            return fail("invalid_argument", messages.t("errors.invalidSettings"))
+        }
+        val current = settings.get()
+        var next = current
+        patch["defaultLaunchMode"]?.let { value ->
+            val mode = value.asStringOrNull()?.takeIf { it in LauncherSettings.DEFAULT_LAUNCH_MODES }
+                ?: return fail("invalid_argument", messages.t("errors.invalidLaunchMode"))
+            next = next.copy(defaultLaunchMode = mode)
+        }
+        patch["theme"]?.let { value ->
+            val theme = value.asStringOrNull()?.takeIf { it in LauncherSettings.THEMES }
+                ?: return fail("invalid_argument", messages.t("errors.invalidTheme"))
+            next = next.copy(theme = theme)
+        }
+        patch["liveTiles"]?.let { value ->
+            val enabled = value.asBooleanOrNull() ?: return fail("invalid_argument", messages.t("errors.invalidSettings"))
+            next = next.copy(liveTiles = enabled)
+        }
+        return ok(settings.update(next).toJson())
+    }
+
+    fun setGameLaunchMode(gameId: String?, mode: JsonElement?): JsonObject {
+        if (gameId == null || library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        val override = when {
+            mode == null || mode is JsonNull -> null
+            else -> mode.asStringOrNull()?.takeIf { it in LauncherSettings.DEFAULT_LAUNCH_MODES }
+                ?: return fail("invalid_argument", messages.t("errors.invalidLaunchMode"))
+        }
+        state.setLaunchModeOverride(gameId, override)
+        return ok(JsonNull)
+    }
+
+    /**
+     * Turn a `LaunchRequest` into a plan, or a failed `Result` to send back. `continue` needs at least
+     * one save and falls back to the newest; `quickStart` falls back to `start` for a game that does
+     * not declare it.
+     */
+    fun planLaunch(request: JsonElement?): Pair<LaunchPlan?, JsonObject?> {
+        val record = request as? JsonObject
+            ?: return null to fail("invalid_argument", messages.t("errors.notInstalled"))
+        val game = record["gameId"].asStringOrNull()?.let(library::get)
+            ?: return null to fail("not_found", messages.t("errors.notInstalled"))
+        if (game.manifest.hostApi > HostApi.PROTOCOL) {
+            return null to fail("unsupported", messages.t("errors.newerPlayer"))
+        }
+        val requested = record["mode"].asStringOrNull()?.takeIf { it in LaunchOptions.MODES }
+            ?: return null to fail("invalid_argument", messages.t("errors.invalidLaunchMode"))
+        val options = when (requested) {
+            "continue" -> {
+                val summary = try {
+                    saves.peek(game.gameId)
+                } catch (error: SaveStoreException) {
+                    return null to saveFailure(error)
+                }
+                if (summary.count == 0) {
+                    return null to fail("invalid_argument", messages.t("errors.noSaves"))
+                }
+                LaunchOptions("continue", record["saveId"].asStringOrNull()?.takeIf { it.isNotEmpty() } ?: summary.latestSaveId)
+            }
+            "quickStart" -> LaunchOptions(if (game.manifest.quickStart) "quickStart" else "start")
+            else -> LaunchOptions("start")
+        }
+        return LaunchPlan(game, options) to null
+    }
+
+    fun recordLaunch(gameId: String) {
+        state.recordLaunch(gameId, IsoTime.fromMillis(clock()))
+    }
+
+    fun listSaves(gameId: String?): JsonObject {
+        if (gameId == null || library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        return guarded { ok(JsonArray(saves.get(gameId).listHeaders().map(::slotSummary))) }
+    }
+
+    fun readSavePreview(gameId: String?, id: String?): JsonObject {
+        if (gameId == null || library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        if (id.isNullOrEmpty()) {
+            return fail("invalid_argument", messages.t("errors.saveReadFailed"))
+        }
+        return guarded { ok(saves.get(gameId).readPreviewDataUrl(id)?.let(::JsonPrimitive) ?: JsonNull) }
+    }
+
+    fun deleteSave(gameId: String?, id: String?): JsonObject {
+        if (gameId == null || library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        if (gameId in runningGameIds()) {
+            return fail("conflict", messages.t("errors.gameRunningDelete"))
+        }
+        if (id.isNullOrEmpty()) {
+            return fail("invalid_argument", messages.t("errors.saveReadFailed"))
+        }
+        return guarded { ok(buildJsonObject { put("deleted", JsonPrimitive(saves.get(gameId).delete(id))) }) }
+    }
+
+    /** The file name offered when exporting, like the desktop's `<storageKey>-<date>.nlsave`. */
+    fun exportFileName(gameId: String): String =
+        "${GameId.storageKey(gameId)}-${IsoTime.forFileName(clock())}${SaveFormat.FILE_EXTENSION}"
+
+    /** `VACUUM INTO` [destination], a scratch file the app then copies to the picked document. */
+    fun exportSave(gameId: String, destination: File): JsonObject {
+        if (library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        return guarded {
+            saves.get(gameId).exportTo(destination)
+            ok(JsonNull)
+        }
+    }
+
+    /** Validate [source], a local copy of the picked file, back up the current saves and replace them. */
+    fun importSave(gameId: String, source: File): JsonObject {
+        if (library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        if (gameId in runningGameIds()) {
+            return fail("conflict", messages.t("errors.gameRunningImport"))
+        }
+        return guarded {
+            val summary = saves.get(gameId).importFrom(source)
+            ok(
+                buildJsonObject {
+                    put("imported", JsonPrimitive(true))
+                    put("slotCount", JsonPrimitive(summary.count))
+                },
+            )
+        }
+    }
+
+    /**
+     * Remove an installed game after the player answered the keep-saves question. The game must not
+     * be running; the app closes it first.
+     */
+    fun removeGame(gameId: String, deleteSaves: Boolean): JsonObject {
+        if (library.get(gameId) == null) {
+            return fail("not_found", messages.t("errors.notInstalled"))
+        }
+        val removed = try {
+            library.remove(gameId)
+        } catch (error: Exception) {
+            return fail("io_error", error.message ?: messages.t("errors.removeFailed"))
+        }
+        if (!removed) {
+            return fail("io_error", messages.t("errors.removeFailed"))
+        }
+        state.forget(gameId)
+        persistLayout()
+        var savesDeleted = false
+        if (deleteSaves) {
+            saves.close(gameId)
+            val saveFile = saves.fileFor(gameId)
+            saveFile.delete()
+            val stem = saveFile.name.removeSuffix(SaveFormat.FILE_EXTENSION)
+            saves.backupsDirectory.listFiles()
+                ?.filter { it.name.startsWith("$stem-") }
+                ?.forEach { it.delete() }
+            savesDeleted = true
+        }
+        return ok(
+            buildJsonObject {
+                put("removed", JsonPrimitive(true))
+                put("savesDeleted", JsonPrimitive(savesDeleted))
+            },
+        )
+    }
+
+    private fun describeGame(game: InstalledGame, current: LauncherSettings): JsonObject {
+        val gameState = state.get(game.gameId)
+        val override = gameState.launchModeOverride
+        var effective = override ?: current.defaultLaunchMode
+        if (effective == "quickStart" && !game.manifest.quickStart) {
+            effective = "start"
+        }
+        // A damaged save file must not hide the game from the launcher.
+        val summary = runCatching { saves.peek(game.gameId) }.getOrDefault(SaveSummary.EMPTY)
+        val version = encode(game.current.installedAt)
+        return buildJsonObject {
+            put("gameId", JsonPrimitive(game.gameId))
+            put("title", JsonPrimitive(game.manifest.title))
+            put("author", JsonPrimitive(game.manifest.author))
+            put("version", JsonPrimitive(game.manifest.version))
+            put("hostApi", JsonPrimitive(game.manifest.hostApi))
+            put("accentColor", game.manifest.accentColor?.let(::JsonPrimitive) ?: JsonNull)
+            put("capabilities", buildJsonObject { put("quickStart", JsonPrimitive(game.manifest.quickStart)) })
+            put("installedAt", JsonPrimitive(game.current.installedAt))
+            put("installDir", JsonPrimitive(game.installDir.absolutePath))
+            put("saveFilePath", JsonPrimitive(saves.fileFor(game.gameId).absolutePath))
+            put("lastPlayedAt", gameState.lastPlayedAt?.let(::JsonPrimitive) ?: JsonNull)
+            put("launchCount", JsonPrimitive(gameState.launchCount))
+            put("launchModeOverride", override?.let(::JsonPrimitive) ?: JsonNull)
+            put("effectiveLaunchMode", JsonPrimitive(effective))
+            put("saveCount", JsonPrimitive(summary.count))
+            put("latestSaveAt", summary.latestUpdatedAt?.let(::JsonPrimitive) ?: JsonNull)
+            put("latestSaveId", summary.latestSaveId?.let(::JsonPrimitive) ?: JsonNull)
+            put("latestLine", summary.latestLine?.let(::JsonPrimitive) ?: JsonNull)
+            put("latestSpeaker", summary.latestSpeaker?.let(::JsonPrimitive) ?: JsonNull)
+            put(
+                "signer",
+                game.current.signer?.let { signer -> buildJsonObject { put("fingerprint", JsonPrimitive(signer.fingerprint)) } }
+                    ?: JsonNull,
+            )
+            put(
+                "iconUrls",
+                buildJsonObject {
+                    for (variant in ICON_VARIANTS) {
+                        if (library.iconFile(game.gameId, variant) != null) {
+                            put(variant, JsonPrimitive(iconUrl(game.gameId, variant, version)))
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun layoutHints(games: List<InstalledGame>): List<LayoutGameHint> =
+        games.map { LayoutGameHint(it.gameId, library.iconFile(it.gameId, "wide") != null) }
+
+    private inline fun guarded(block: () -> JsonObject): JsonObject = try {
+        block()
+    } catch (error: SaveStoreException) {
+        saveFailure(error)
+    } catch (error: Exception) {
+        fail("io_error", error.message ?: messages.t("errors.saveReadFailed"))
+    }
+
+    private fun saveFailure(error: SaveStoreException): JsonObject = fail(
+        when (error.code) {
+            SaveStoreErrorCode.CONFLICT -> "conflict"
+            SaveStoreErrorCode.UNSUPPORTED -> "unsupported"
+            else -> "io_error"
+        },
+        error.message ?: messages.t("errors.saveReadFailed"),
+    )
+
+    companion object {
+        val ICON_VARIANTS = listOf("tile", "wide", "large")
+        private val AUTOSAVE = Regex("^@autosave\\.(\\d+)$")
+
+        fun ok(value: JsonElement): JsonObject = buildJsonObject {
+            put("ok", JsonPrimitive(true))
+            put("value", value)
+        }
+
+        fun fail(code: String, message: String): JsonObject = buildJsonObject {
+            put("ok", JsonPrimitive(false))
+            put(
+                "error",
+                buildJsonObject {
+                    put("code", JsonPrimitive(code))
+                    put("message", JsonPrimitive(message))
+                },
+            )
+        }
+
+        fun fail(error: LauncherError): JsonObject = fail(error.code, error.message)
+
+        /** `SaveSlotSummary`. */
+        fun slotSummary(header: StoredSaveHeader): JsonObject = buildJsonObject {
+            put("id", JsonPrimitive(header.id))
+            put("createdAt", JsonPrimitive(header.createdAt))
+            put("updatedAt", JsonPrimitive(header.updatedAt))
+            header.playtimeSeconds?.let { put("playtimeSeconds", it) }
+            header.compatibility?.let { put("compatibility", it) }
+            header.line?.takeIf { it.isNotEmpty() }?.let { put("line", JsonPrimitive(it)) }
+            header.speaker?.takeIf { it.isNotEmpty() }?.let { put("speaker", JsonPrimitive(it)) }
+            put("reserved", JsonPrimitive(header.id.startsWith("@")))
+            put("autoSaveIndex", AUTOSAVE.find(header.id)?.groupValues?.get(1)?.toIntOrNull()?.let(::JsonPrimitive) ?: JsonNull)
+        }
+
+        /** `InstallReport`. */
+        fun installReport(report: InstallReport): JsonObject = when (report) {
+            is InstallReport.Installed -> buildJsonObject {
+                put("ok", JsonPrimitive(true))
+                put("file", JsonPrimitive(report.file))
+                put("gameId", JsonPrimitive(report.gameId))
+                put("title", JsonPrimitive(report.title))
+                put("version", JsonPrimitive(report.version))
+                put("action", JsonPrimitive(report.action))
+            }
+            is InstallReport.Failed -> buildJsonObject {
+                put("ok", JsonPrimitive(false))
+                put("file", JsonPrimitive(report.file))
+                put(
+                    "error",
+                    buildJsonObject {
+                        put("code", JsonPrimitive(report.error.code))
+                        put("message", JsonPrimitive(report.error.message))
+                    },
+                )
+            }
+        }
+
+        private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+    }
+}
