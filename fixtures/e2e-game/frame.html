@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<script>
+    // A same-origin subframe asking the host for something. The host must not answer: only the
+    // game's main frame may use the Host API.
+    const host = window.__NL_PLAYER_HOST__;
+    const report = value => parent.postMessage({ subframe: value }, location.origin);
+    if (!host) {
+        report("no host object");
+    } else {
+        let answered = false;
+        host.request("saves.list").then(() => { answered = true; report("answered"); });
+        setTimeout(() => { if (!answered) report("no answer"); }, 3000);
+    }
+</script>
