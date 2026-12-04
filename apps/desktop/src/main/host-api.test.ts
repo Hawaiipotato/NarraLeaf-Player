@@ -41,7 +41,8 @@ function makeApi() {
         setPersistence: vi.fn(),
         removePersistence: vi.fn(),
     };
-    const saves = { get: () => store } as unknown as SaveStoreRegistry;
+    const savesGet = vi.fn(() => store);
+    const saves = { get: savesGet } as unknown as SaveStoreRegistry;
     const progress = {
         read: vi.fn(() => ({ outcome: "missing", document: null, error: null })),
         write: vi.fn(() => ({ outcome: "written", error: null })),
@@ -49,6 +50,7 @@ function makeApi() {
     return {
         api: new HostApi({ paths, saves, progress, playerVersion: "0.1.0" }),
         store,
+        savesGet,
         progress,
     };
 }
@@ -151,6 +153,19 @@ describe("Host API", () => {
         const response = await api.dispatch(context, "progress.write", ["nope"]);
         expect(response).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
         expect(progress.write).not.toHaveBeenCalled();
+    });
+
+    it("ignores a gameId smuggled into the request and uses the sender's own store", async () => {
+        const { api, savesGet, store } = makeApi();
+        const forged = { gameId: "@other/game", id: "slot-1", savedGame: { state: 1 } };
+        await api.dispatch(context, "saves.read", forged);
+        await api.dispatch(context, "saves.write", forged);
+        await api.dispatch(context, "persistence.getAll", { gameId: "@other/game" });
+        expect(savesGet).toHaveBeenCalledTimes(3);
+        for (const call of savesGet.mock.calls) {
+            expect(call).toEqual([manifest.gameId]);
+        }
+        expect(store.write).toHaveBeenCalledWith(expect.not.objectContaining({ gameId: expect.anything() }));
     });
 
     it("refuses unknown methods", async () => {

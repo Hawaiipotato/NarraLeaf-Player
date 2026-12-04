@@ -39,6 +39,7 @@ import { SaveStoreRegistry, SaveStoreError } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
 import { ProgressStore } from "./progress-store";
+import { resolveGameSender } from "./game-sender";
 import {
     checkSaveDirectory,
     planRelocation,
@@ -584,22 +585,13 @@ export class AppController {
 
     /** Which game owns this sender, after checking that the frame is still on that game's origin. */
     resolveGameSender(event: IpcMainInvokeEvent): RunningGame | null {
-        const entry = this.runningByWebContents.get(event.sender.id);
-        if (!entry || entry.window.isDestroyed()) {
-            return null;
-        }
-        const frame = event.senderFrame;
-        if (!frame) {
-            return null;
-        }
-        try {
-            if (new URL(frame.url).origin !== this.server.originFor(entry.gameId)) {
-                return null;
-            }
-        } catch {
-            return null;
-        }
-        return entry;
+        return resolveGameSender({
+            running: this.runningByWebContents,
+            isAlive: entry => !entry.window.isDestroyed(),
+            originFor: gameId => this.server.originFor(gameId),
+            senderId: event.sender.id,
+            frameUrl: event.senderFrame?.url,
+        });
     }
 
     bootConfigForWebContents(webContentsId: number): GameBootConfig | null {
