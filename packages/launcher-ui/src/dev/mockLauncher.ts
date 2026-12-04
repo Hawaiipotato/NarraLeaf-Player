@@ -3,7 +3,8 @@
  *
  * It is installed only by the dev entry, only when no host has provided `window.launcher`, so the
  * Electron window and the mobile shells never see it. URL parameters pick a scenario:
- * `?empty` for an empty library, `?platform=windows` for the non-macOS frame, `?static` to start with
+ * `?empty` for an empty library, `?platform=windows` for the non-macOS frame, `?platform=android`
+ * for a host without file-manager actions, drag and drop or a movable save folder, `?static` to start with
  * live tiles off, `?saves-missing` for a chosen save folder whose drive is unplugged.
  */
 import {
@@ -61,7 +62,9 @@ function game(partial: Partial<LibraryGame> & Pick<LibraryGame, "gameId" | "titl
 
 export function installMockLauncher(): void {
     const params = new URLSearchParams(window.location.search);
-    const platform = params.get("platform") === "windows" ? "windows" : "macos";
+    const requested = params.get("platform");
+    const platform = requested === "windows" || requested === "android" ? requested : "macos";
+    const desktop = platform !== "android";
     let settings: LauncherSettings = { defaultLaunchMode: "start", theme: "system", liveTiles: !params.has("static") };
     let games: LibraryGame[] = params.has("empty") ? [] : [
         game({
@@ -153,7 +156,7 @@ export function installMockLauncher(): void {
             defaultPath: defaultSavesDir,
             custom: savesDir !== defaultSavesDir,
             available: !params.has("saves-missing") || savesDir === defaultSavesDir,
-            changeable: true,
+            changeable: desktop,
         },
         gamesDir: "/Users/demo/Library/Application Support/NarraLeaf Player/games",
         portable: params.has("portable"),
@@ -164,6 +167,7 @@ export function installMockLauncher(): void {
         })),
         layout: normalizeLayout(layout, hints()),
         runningGameIds: running,
+        features: { revealInFileManager: desktop, dragAndDrop: desktop },
     });
     const ok = <T>(value: T) => Promise.resolve({ ok: true as const, value });
     const emitLibrary = (): void => listeners.library.forEach(listener => listener());

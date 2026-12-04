@@ -276,6 +276,14 @@ export const zh = {
         open: "打开",
     },
 
+    game: {
+        leave: {
+            title: "回到启动器？",
+            detail: "上次存档之后的进度会丢失",
+            confirm: "回到启动器",
+        },
+    },
+
     errors: {
         choosePackage: "请选择 .nlgame 游戏包",
         readPackage: "游戏包无法读取",

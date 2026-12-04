@@ -295,6 +295,14 @@ export const en = {
         open: "Open",
     },
 
+    game: {
+        leave: {
+            title: "Return to the launcher?",
+            detail: "Progress since the last save will be lost.",
+            confirm: "Return",
+        },
+    },
+
     errors: {
         choosePackage: "Choose a .nlgame game package.",
         readPackage: "The game package could not be read.",

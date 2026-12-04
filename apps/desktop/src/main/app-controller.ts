@@ -235,6 +235,7 @@ export class AppController {
             games,
             layout: this.currentLayout(),
             runningGameIds: [...this.running.keys()],
+            features: { revealInFileManager: true, dragAndDrop: true },
         };
     }
 

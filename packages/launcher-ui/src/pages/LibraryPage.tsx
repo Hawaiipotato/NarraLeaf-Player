@@ -39,6 +39,8 @@ export function LibraryPage(props: {
     layout: LibraryLayout;
     running: ReadonlySet<string>;
     installing: boolean;
+    /** Whether the host installs packages dropped on the window, so the empty state can say so. */
+    dragAndDrop: boolean;
     liveTiles: boolean;
     launchLabel: (game: LibraryGame) => string;
     renamingGroupId: string | null;
@@ -70,7 +72,7 @@ export function LibraryPage(props: {
     }, [props.layout, byId, needle, searching]);
 
     if (props.games.length === 0) {
-        return <EmptyLibrary installing={props.installing} onImport={props.onImport} />;
+        return <EmptyLibrary installing={props.installing} dragAndDrop={props.dragAndDrop} onImport={props.onImport} />;
     }
 
     const endDrag = (): void => {
@@ -125,7 +127,12 @@ export function LibraryPage(props: {
                 dragging={draggingId === gameId}
                 dropSide={dropSide}
                 onLaunch={() => props.onLaunch(game)}
-                onMenu={(event, anchored) => props.onMenu(game, event, anchored)}
+                onMenu={(event, anchored) => {
+                    // A touch long-press starts a drag and opens the context menu together, and the
+                    // drag never ends; a menu and a drag are never meant to be live at once.
+                    endDrag();
+                    props.onMenu(game, event, anchored);
+                }}
                 {...(arrangeable ? {
                     onDragStart: (event: DragEvent<HTMLDivElement>) => {
                         event.dataTransfer.setData(TILE_DRAG_TYPE, gameId);
@@ -392,7 +399,7 @@ function GroupHeading(props: {
                 className={cn(
                     "min-w-0 cursor-default truncate rounded-md px-1 py-0.5 text-left text-sm transition-colors hover:bg-fill",
                     named ? "text-fg-muted hover:text-fg" : "text-fg-subtle",
-                    !named && props.soleGroup && "opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100",
+                    !named && props.soleGroup && "opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
                 )}
                 data-tip={t("launcher.group.rename")}
             >
@@ -401,7 +408,7 @@ function GroupHeading(props: {
             <button
                 type="button"
                 onClick={props.onMenu}
-                className="cursor-default rounded-md p-1 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 group-hover/heading:opacity-100"
+                className="cursor-default rounded-md p-1 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100"
                 aria-label={t("launcher.group.actions")}
                 data-tip={t("launcher.group.actions")}
             >
@@ -412,7 +419,7 @@ function GroupHeading(props: {
 }
 
 /** Studio's welcome block: a heading, one line, and the action as a large square tile. */
-function EmptyLibrary(props: { installing: boolean; onImport: () => void }) {
+function EmptyLibrary(props: { installing: boolean; dragAndDrop: boolean; onImport: () => void }) {
     return (
         <div className="flex h-full min-h-0 flex-col items-center justify-center gap-8 px-6 pb-10 text-center">
             <div>
@@ -435,7 +442,7 @@ function EmptyLibrary(props: { installing: boolean; onImport: () => void }) {
                 </span>
                 <span className="text-sm">{props.installing ? t("launcher.importing") : t("launcher.empty.action")}</span>
             </button>
-            <p className="m-0 text-xs text-fg-subtle">{t("launcher.empty.dragHint")}</p>
+            {props.dragAndDrop ? <p className="m-0 text-xs text-fg-subtle">{t("launcher.empty.dragHint")}</p> : null}
         </div>
     );
 }

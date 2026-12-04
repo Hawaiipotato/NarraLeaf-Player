@@ -12,6 +12,8 @@ import { GameArt } from "./GameArt";
 export function GameInfo(props: {
     game: LibraryGame;
     running: boolean;
+    /** False on hosts without a file manager to reveal folders in. */
+    canReveal: boolean;
     notify: (kind: "info" | "success" | "error", message: string) => void;
     onClose: () => void;
 }) {
@@ -34,14 +36,16 @@ export function GameInfo(props: {
             onClose={props.onClose}
             footer={
                 <>
-                    <button
-                        type="button"
-                        className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`}
-                        onClick={() => void api.revealGameFolder(game.gameId)}
-                    >
-                        <FolderOpen className="h-4 w-4" />
-                        {t("info.openFolder")}
-                    </button>
+                    {props.canReveal ? (
+                        <button
+                            type="button"
+                            className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`}
+                            onClick={() => void api.revealGameFolder(game.gameId)}
+                        >
+                            <FolderOpen className="h-4 w-4" />
+                            {t("info.openFolder")}
+                        </button>
+                    ) : null}
                     <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={props.onClose}>
                         {t("common.done")}
                     </button>
@@ -80,7 +84,7 @@ export function GameInfo(props: {
                 <PathField
                     label={t("info.fields.saveFile")}
                     value={game.saveFilePath}
-                    action={
+                    action={props.canReveal ? (
                         <IconButton
                             size="sm"
                             onClick={() => void api.revealSave(game.gameId)}
@@ -89,7 +93,7 @@ export function GameInfo(props: {
                         >
                             <FolderOpen className="h-3.5 w-3.5" />
                         </IconButton>
-                    }
+                    ) : undefined}
                 />
             </div>
         </Modal>

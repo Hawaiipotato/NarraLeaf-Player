@@ -172,7 +172,11 @@ export function App() {
         }
     }, [api, installing, notify, reportInstall]);
 
+    const dragAndDrop = snapshot?.features.dragAndDrop ?? false;
     useEffect(() => {
+        if (!dragAndDrop) {
+            return;
+        }
         const hasFiles = (event: DragEvent): boolean =>
             Array.from(event.dataTransfer?.types ?? []).includes("Files");
         const onDragEnter = (event: DragEvent): void => {
@@ -235,7 +239,7 @@ export function App() {
             window.removeEventListener("dragleave", onDragLeave, true);
             window.removeEventListener("drop", onDrop, true);
         };
-    }, [api, installPaths, notify]);
+    }, [api, dragAndDrop, installPaths, notify]);
 
     const enterMenu = (game: LibraryGame, event: MouseEvent<HTMLElement>, anchored = false): void => {
         if (anchored) {
@@ -361,6 +365,7 @@ export function App() {
                         layout={snapshot.layout}
                         running={running}
                         installing={installing}
+                        dragAndDrop={snapshot.features.dragAndDrop}
                         liveTiles={snapshot.settings.liveTiles}
                         launchLabel={launchLabel}
                         renamingGroupId={renamingGroupId}
@@ -424,6 +429,7 @@ export function App() {
                 <SaveManager
                     game={dialogGame}
                     running={running.has(dialogGame.gameId)}
+                    canReveal={snapshot.features.revealInFileManager}
                     notify={notify}
                     onClose={() => setDialog(null)}
                     onChanged={() => void refresh()}
@@ -434,6 +440,7 @@ export function App() {
                 <GameInfo
                     game={dialogGame}
                     running={running.has(dialogGame.gameId)}
+                    canReveal={snapshot.features.revealInFileManager}
                     notify={notify}
                     onClose={() => setDialog(null)}
                 />

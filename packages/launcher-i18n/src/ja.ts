@@ -276,6 +276,14 @@ export const ja = {
         open: "開く",
     },
 
+    game: {
+        leave: {
+            title: "ランチャーに戻りますか？",
+            detail: "最後のセーブ以降の進行状況は失われます",
+            confirm: "戻る",
+        },
+    },
+
     errors: {
         choosePackage: ".nlgame ゲームパッケージを選ぶ",
         readPackage: "ゲームパッケージを読み込めなかった",

@@ -88,20 +88,22 @@ export function SettingsPage(props: {
                         note={snapshot.portable ? t("settings.portableNote") : undefined}
                         below={<code className="nl-selectable-text mt-2 block break-all font-mono text-xs text-fg-muted">{snapshot.dataDir}</code>}
                     >
-                        <Button
-                            size="md"
-                            variant="secondary"
-                            fullWidth
-                            onClick={async () => {
-                                const result = await getLauncher().revealDataFolder();
-                                if (!result.ok) {
-                                    props.notify("error", result.error.message);
-                                }
-                            }}
-                        >
-                            <FolderOpen className="h-4 w-4" />
-                            {t("settings.openFolder")}
-                        </Button>
+                        {snapshot.features.revealInFileManager ? (
+                            <Button
+                                size="md"
+                                variant="secondary"
+                                fullWidth
+                                onClick={async () => {
+                                    const result = await getLauncher().revealDataFolder();
+                                    if (!result.ok) {
+                                        props.notify("error", result.error.message);
+                                    }
+                                }}
+                            >
+                                <FolderOpen className="h-4 w-4" />
+                                {t("settings.openFolder")}
+                            </Button>
+                        ) : null}
                     </SettingRow>
                     {snapshot.saveLocation.changeable ? (
                         <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />

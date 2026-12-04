@@ -15,19 +15,23 @@ export const PRODUCT_MARK_SRC = "./favicon.ico";
  *
  * On macOS the traffic lights sit over the sidebar's top spacer, so that spacer is as tall as the
  * strip and both drag the window. Elsewhere the native controls are a window-controls overlay drawn
- * into the right end of the strip, which carries nothing else.
+ * into the right end of the strip, which carries nothing else. Mobile hosts have no window to drag
+ * or controls to draw, so they get no strip.
+ *
+ * Below the `sm` breakpoint (a phone held upright) the sidebar narrows to a rail of icons.
  */
 export function AppShell(props: { platform: LauncherPlatform; sidebar: ReactNode; children: ReactNode }) {
     const mac = props.platform === "macos";
+    const mobile = props.platform === "android" || props.platform === "ios";
     return (
         <div className="fixed inset-0 overflow-hidden bg-surface text-fg">
-            <div className="grid h-full min-h-0 grid-cols-[240px_minmax(0,1fr)] overflow-hidden">
+            <div className="grid h-full min-h-0 grid-cols-[56px_minmax(0,1fr)] overflow-hidden sm:grid-cols-[240px_minmax(0,1fr)]">
                 <aside className="flex min-h-0 flex-col overflow-hidden border-r border-edge bg-fill-subtle">
                     {mac ? <div className="titlebar-drag h-10 min-h-10 shrink-0 border-b border-edge-subtle" /> : null}
                     <div className="min-h-0 flex-1 overflow-hidden">{props.sidebar}</div>
                 </aside>
                 <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-                    <div className="titlebar-drag h-10 min-h-10 shrink-0 border-b border-edge bg-surface-sunken" />
+                    {mobile ? null : <div className="titlebar-drag h-10 min-h-10 shrink-0 border-b border-edge bg-surface-sunken" />}
                     <main className="min-h-0 min-w-0 flex-1 overflow-hidden">{props.children}</main>
                 </div>
             </div>
@@ -47,10 +51,10 @@ export function Sidebar(props: {
     launchHint: (game: LibraryGame) => string;
 }) {
     return (
-        <div className="flex h-full flex-col gap-3 p-3">
-            <div className="flex items-center gap-2 px-2 py-3">
+        <div className="flex h-full flex-col gap-3 p-2 sm:p-3">
+            <div className="flex items-center justify-center gap-2 py-3 sm:justify-start sm:px-2">
                 <img src={PRODUCT_MARK_SRC} className="h-6 w-6" alt="" aria-hidden draggable={false} />
-                <div className="flex flex-col leading-tight">
+                <div className="hidden flex-col leading-tight sm:flex">
                     <span className="text-sm text-fg">{t("common.appName")}</span>
                     <span className="text-2xs text-fg-muted">v{props.appVersion}</span>
                 </div>
@@ -67,7 +71,7 @@ export function Sidebar(props: {
                 />
 
                 {props.recent.length > 0 ? (
-                    <div className="mt-3 flex min-h-0 flex-col">
+                    <div className="mt-3 hidden min-h-0 flex-col sm:flex">
                         <div className="px-3 pb-1 text-2xs text-fg-subtle">{t("launcher.nav.recent")}</div>
                         <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
                             {props.recent.map(game => (
@@ -113,15 +117,16 @@ function NavItem(props: { active: boolean; icon: ReactNode; text: string; meta?:
         <button
             type="button"
             aria-current={props.active ? "page" : undefined}
+            aria-label={props.text}
             className={cn(
-                "flex w-full cursor-default items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors",
+                "flex w-full cursor-default items-center justify-center gap-2 rounded-md py-3 text-sm transition-colors sm:justify-start sm:px-3 sm:py-2",
                 props.active ? "bg-fill text-fg" : "text-fg-muted hover:bg-fill hover:text-fg",
             )}
             onClick={props.onClick}
         >
             <span className="shrink-0">{props.icon}</span>
-            <span className="min-w-0 flex-1 truncate text-left">{props.text}</span>
-            {props.meta ? <span className="shrink-0 text-2xs text-fg-subtle">{props.meta}</span> : null}
+            <span className="hidden min-w-0 flex-1 truncate text-left sm:inline">{props.text}</span>
+            {props.meta ? <span className="hidden shrink-0 text-2xs text-fg-subtle sm:inline">{props.meta}</span> : null}
         </button>
     );
 }

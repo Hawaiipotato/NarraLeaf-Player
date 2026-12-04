@@ -111,7 +111,7 @@ export function Tile(props: {
                     className={cn(
                         "absolute right-1.5 top-1.5 cursor-default rounded-md bg-black/40 p-1 text-white/85 backdrop-blur-sm transition-opacity hover:bg-black/60 hover:text-white",
                         "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100",
-                        "focus-visible:pointer-events-auto focus-visible:opacity-100",
+                        "focus-visible:pointer-events-auto focus-visible:opacity-100 touch:pointer-events-auto touch:opacity-100",
                     )}
                     data-tip={t("launcher.tile.moreActions")}
                     aria-label={t("launcher.tile.moreActions")}

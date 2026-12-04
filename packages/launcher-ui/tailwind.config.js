@@ -11,6 +11,8 @@
  *
  * @type {import('tailwindcss').Config}
  */
+import plugin from "tailwindcss/plugin";
+
 export default {
     content: {
         relative: true,
@@ -87,5 +89,11 @@ export default {
             },
         },
     },
-    plugins: [],
+    plugins: [
+        // `touch:` styles apply where the primary pointer cannot hover (phones, tablets), so controls
+        // that otherwise appear on hover are always shown there.
+        plugin(({ addVariant }) => {
+            addVariant("touch", "@media (hover: none)");
+        }),
+    ],
 };

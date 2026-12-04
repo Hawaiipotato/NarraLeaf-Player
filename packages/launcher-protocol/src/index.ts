@@ -160,6 +160,17 @@ export type SaveLocationChange = {
     conflicts: number;
 };
 
+/**
+ * What a host offers beyond the common API. The UI hides actions a host lacks by checking these,
+ * never the platform name, so a new host only has to fill them in.
+ */
+export type LauncherFeatures = {
+    /** The reveal actions (data folder, game folder, save file) open the system file manager. */
+    revealInFileManager: boolean;
+    /** Packages dropped on the window install, through `pathForFile` and `installPaths`. */
+    dragAndDrop: boolean;
+};
+
 export type LauncherSnapshot = {
     appVersion: string;
     platform: LauncherPlatform;
@@ -174,6 +185,7 @@ export type LauncherSnapshot = {
     /** Already normalized against `games`: every installed game appears exactly once. */
     layout: LibraryLayout;
     runningGameIds: string[];
+    features: LauncherFeatures;
 };
 
 export type InstallAction = "installed" | "updated" | "reinstalled" | "unchanged";

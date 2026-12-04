@@ -11,6 +11,8 @@ import { GameArt } from "./GameArt";
 export function SaveManager(props: {
     game: LibraryGame;
     running: boolean;
+    /** False on hosts without a file manager to reveal the save file in. */
+    canReveal: boolean;
     notify: (kind: "info" | "success" | "error", message: string) => void;
     onClose: () => void;
     onChanged: () => void;
@@ -106,41 +108,47 @@ export function SaveManager(props: {
             onClose={props.onClose}
             footer={
                 <>
-                    <button type="button" className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`} onClick={() => void revealSave()}>
-                        <FolderOpen className="h-4 w-4" />
-                        {t("saves.reveal")}
-                    </button>
+                    {props.canReveal ? (
+                        <button type="button" className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`} onClick={() => void revealSave()}>
+                            <FolderOpen className="h-4 w-4" />
+                            {t("saves.reveal")}
+                        </button>
+                    ) : null}
                     <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={props.onClose}>
                         {t("common.done")}
                     </button>
                 </>
             }
         >
-            <div className="mb-3 flex items-center gap-3">
-                <GameArt game={props.game} variant="icon" className="h-8 w-8 rounded-md text-sm" />
-                <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm text-fg">{props.game.title}</div>
-                    <div className="text-xs text-fg-subtle">
-                        {slots === null ? t("saves.loading") : tn("saves.count", slots.length)}
+            <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+                <div className="flex min-w-40 flex-1 items-center gap-3">
+                    <GameArt game={props.game} variant="icon" className="h-8 w-8 shrink-0 rounded-md text-sm" />
+                    <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-fg">{props.game.title}</div>
+                        <div className="text-xs text-fg-subtle">
+                            {slots === null ? t("saves.loading") : tn("saves.count", slots.length)}
+                        </div>
                     </div>
                 </div>
-                <IconButton
-                    size="sm"
-                    onClick={() => void load()}
-                    disabled={busy !== null}
-                    aria-label={t("common.refresh")}
-                    data-tip={t("common.refresh")}
-                >
-                    <RefreshCw className="h-4 w-4" />
-                </IconButton>
-                <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || (slots?.length ?? 0) === 0}>
-                    <Upload className="h-3.5 w-3.5" />
-                    {t("saves.exportSaves")}
-                </Button>
-                <Button size="sm" onClick={() => void importSave()} disabled={props.running || busy !== null}>
-                    <Download className="h-3.5 w-3.5" />
-                    {t("saves.importSaves")}
-                </Button>
+                <div className="ml-auto flex items-center gap-2">
+                    <IconButton
+                        size="sm"
+                        onClick={() => void load()}
+                        disabled={busy !== null}
+                        aria-label={t("common.refresh")}
+                        data-tip={t("common.refresh")}
+                    >
+                        <RefreshCw className="h-4 w-4" />
+                    </IconButton>
+                    <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || (slots?.length ?? 0) === 0}>
+                        <Upload className="h-3.5 w-3.5" />
+                        {t("saves.exportSaves")}
+                    </Button>
+                    <Button size="sm" onClick={() => void importSave()} disabled={props.running || busy !== null}>
+                        <Download className="h-3.5 w-3.5" />
+                        {t("saves.importSaves")}
+                    </Button>
+                </div>
             </div>
 
             {props.running ? (
@@ -227,9 +235,9 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
                     <span className="truncate text-sm text-fg">{saveSlotTitle(slot)}</span>
                     {slot.autoSaveIndex !== null ? <Badge>{t("saves.badge.auto")}</Badge> : null}
                 </div>
-                <div className="mt-0.5 flex gap-3 text-xs text-fg-subtle">
+                <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-fg-subtle">
                     <span>{formatDate(slot.updatedAt)}</span>
-                    {playtime ? <span>{playtime}</span> : null}
+                    {playtime ? <span className="whitespace-nowrap">{playtime}</span> : null}
                 </div>
                 {slot.line ? (
                     <p className="m-0 mt-1 line-clamp-2 text-xs text-fg-muted">
@@ -239,13 +247,13 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
                 ) : null}
             </div>
             {armed ? (
-                <Button size="sm" variant="danger" disabled={props.locked} onClick={props.onDelete}>
+                <Button size="sm" variant="danger" className="shrink-0" disabled={props.locked} onClick={props.onDelete}>
                     {t("saves.confirmDelete")}
                 </Button>
             ) : (
                 <IconButton
                     size="sm"
-                    className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 hover:text-danger"
+                    className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger"
                     disabled={props.locked}
                     onClick={() => setArmed(true)}
                     aria-label={t("common.delete")}
