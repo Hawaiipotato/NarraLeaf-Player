@@ -2,6 +2,8 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { t } from "../i18n";
+import { FullPage } from "../layout/MobileShell";
+import { useTouchLayout } from "../layout/touch";
 import { cn } from "./cn";
 
 const SIZE_CLASS = {
@@ -16,8 +18,32 @@ const SIZE_CLASS = {
  *
  * Escape closes it, and so does a press that both starts and ends on the backdrop: a drag that
  * began inside the panel and was released outside it is a text selection, not a dismissal.
+ *
+ * In the phone layout the same dialog is a full page: the back arrow replaces the footer's closing
+ * button, and `actions` (icon buttons) sit in its app bar. The footer is not drawn there, so a
+ * dialog keeps anything it needs on a phone out of the footer.
  */
 export function Modal(props: {
+    title: string;
+    onClose: () => void;
+    children: ReactNode;
+    footer?: ReactNode;
+    size?: keyof typeof SIZE_CLASS;
+    bodyClassName?: string;
+    /** App bar actions in the phone layout. */
+    actions?: ReactNode;
+}) {
+    if (useTouchLayout()) {
+        return (
+            <FullPage title={props.title} onClose={props.onClose} actions={props.actions} bodyClassName={cn("px-4 py-4", props.bodyClassName)}>
+                {props.children}
+            </FullPage>
+        );
+    }
+    return <DesktopModal {...props} />;
+}
+
+function DesktopModal(props: {
     title: string;
     onClose: () => void;
     children: ReactNode;

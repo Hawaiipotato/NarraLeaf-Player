@@ -220,3 +220,30 @@ export function InfoField({ label, children, className }: { label: string; child
         </div>
     );
 }
+
+/** An on/off switch for the phone layout's settings rows. */
+export function Switch(props: { checked: boolean; onChange: (checked: boolean) => void; "aria-label"?: string; disabled?: boolean }) {
+    return (
+        <button
+            type="button"
+            role="switch"
+            aria-checked={props.checked}
+            aria-label={props["aria-label"]}
+            disabled={props.disabled}
+            onClick={() => props.onChange(!props.checked)}
+            className={cn(
+                "relative inline-flex h-7 w-12 shrink-0 cursor-default items-center rounded-full border-2 transition-colors duration-150",
+                "disabled:cursor-not-allowed disabled:opacity-50",
+                props.checked ? "border-transparent bg-primary" : "border-edge-strong bg-fill",
+            )}
+        >
+            <span
+                className={cn(
+                    "absolute rounded-full shadow-sm transition-all duration-150",
+                    props.checked ? "left-[22px] h-5 w-5 bg-on-primary" : "left-1 h-4 w-4 bg-fg-muted",
+                )}
+                aria-hidden
+            />
+        </button>
+    );
+}

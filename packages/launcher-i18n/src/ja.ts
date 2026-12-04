@@ -2,6 +2,7 @@ import type { LocaleMessages } from "./types.js";
 
 export const ja = {
     common: {
+        back: "戻る",
         appName: "NarraLeaf Player",
         close: "閉じる",
         cancel: "キャンセル",
@@ -42,6 +43,7 @@ export const ja = {
             recent: "最近プレイ",
         },
         search: {
+            open: "検索",
             placeholder: "ゲームを検索",
             clear: "検索をクリア",
             noMatch: "「{query}」に一致するゲームはありません",

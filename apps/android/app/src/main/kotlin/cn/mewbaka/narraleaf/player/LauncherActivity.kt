@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
+import android.graphics.Bitmap
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -19,6 +20,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.webkit.JavaScriptReplyProxy
@@ -54,6 +57,9 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     private var replyProxy: JavaScriptReplyProxy? = null
     private val queuedEvents = mutableListOf<String>()
     private var pendingPick: Pair<Int, (List<Uri>) -> Unit>? = null
+    /** Whether the page has a sheet or page open that Back should close (`setBackHandler`). */
+    private var backClaimed = false
+    private var backCallback: Any? = null
 
     @SuppressLint("RequiresFeature")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +95,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                     return request.url.host != LauncherAssets.HOST
                 }
 
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                    // A new document starts with nothing open; a claim left by the old one would
+                    // swallow Back with nothing to close.
+                    claimBack(false)
+                }
+
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     // The page cannot be revived in this WebView; everything it shows comes from the
                     // stores, so start the activity over rather than letting the app go down.
@@ -115,6 +127,39 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handlePackageIntent(intent)
+    }
+
+    /**
+     * While the page claims Back, the gesture closes its top sheet or page (a `back` event) instead
+     * of leaving the launcher. From Android 13 a registered callback takes Back (the manifest opts
+     * in); before that [onBackPressed] checks the flag.
+     */
+    private fun claimBack(claimed: Boolean) {
+        if (claimed == backClaimed) {
+            return
+        }
+        backClaimed = claimed
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (claimed) {
+                val callback = OnBackInvokedCallback { send("back") }
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+                backCallback = callback
+            } else {
+                (backCallback as? OnBackInvokedCallback)?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+                backCallback = null
+            }
+        }
+    }
+
+    /** Back before Android 13; from 13 on [claimBack]'s callback answers it. */
+    @Deprecated("Back before Android 13")
+    @SuppressLint("GestureBackNavigation")
+    override fun onBackPressed() {
+        if (backClaimed) {
+            send("back")
+        } else {
+            super.onBackPressed()
+        }
     }
 
     override fun onDestroy() {
@@ -197,6 +242,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             "exportSave" -> exportSave(gameIdArg(), reply)
             "importSave" -> importSave(gameIdArg(), reply)
             "openExternal" -> openExternal(arg(0).stringOrNull(), reply)
+            "setBackHandler" -> {
+                claimBack((arg(0) as? JsonPrimitive)?.content == "true")
+                reply(LauncherService.ok(JsonNull))
+            }
             "chooseSaveLocation", "resetSaveLocation", "revealSaveLocation", "revealSave", "revealGameFolder", "revealDataFolder" ->
                 reply(LauncherService.fail("unsupported", app.messages.t("errors.requestFailed")))
             else -> reply(LauncherService.fail("unsupported", app.messages.t("errors.requestFailed")))

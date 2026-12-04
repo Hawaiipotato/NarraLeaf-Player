@@ -8,7 +8,7 @@
     let channel = null;
     let nextId = 1;
     const pending = new Map();
-    const listeners = { libraryChanged: new Set(), gameStateChanged: new Set(), toast: new Set() };
+    const listeners = { libraryChanged: new Set(), gameStateChanged: new Set(), toast: new Set(), back: new Set() };
     // Toasts that arrive before the page subscribes (the result of a package opened from another app
     // while the launcher was starting) are kept and handed to the first toast listener.
     const earlyToasts = [];
@@ -104,6 +104,10 @@
         onLibraryChanged: listener => subscribe("libraryChanged", () => listener()),
         onGameStateChanged: listener => subscribe("gameStateChanged", listener),
         onToast: listener => subscribe("toast", listener),
+        setBackHandler: enabled => {
+            call("setBackHandler", enabled === true).catch(() => undefined);
+        },
+        onBack: listener => subscribe("back", () => listener()),
     };
     Object.defineProperty(window, "launcher", { value: Object.freeze(api), writable: false, configurable: false });
 })();

@@ -81,11 +81,26 @@ export default {
                     "0%": { transform: "scale(0.95)", opacity: "0" },
                     "100%": { transform: "scale(1)", opacity: "1" },
                 },
+                "sheet-in": {
+                    "0%": { transform: "translateY(100%)" },
+                    "100%": { transform: "translateY(0)" },
+                },
+                "page-in": {
+                    "0%": { transform: "translateX(24px)", opacity: "0" },
+                    "100%": { transform: "translateX(0)", opacity: "1" },
+                },
+                "snackbar-in": {
+                    "0%": { transform: "translateY(12px)", opacity: "0" },
+                    "100%": { transform: "translateY(0)", opacity: "1" },
+                },
             },
             animation: {
                 "toast-in": "toast-in 0.18s ease-out",
                 "fade-in": "fade-in 0.2s ease-out",
                 "scale-in": "scale-in 0.2s ease-out",
+                "sheet-in": "sheet-in 0.25s cubic-bezier(0.2, 0.8, 0.2, 1)",
+                "page-in": "page-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)",
+                "snackbar-in": "snackbar-in 0.2s ease-out",
             },
         },
     },

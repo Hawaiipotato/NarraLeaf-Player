@@ -15,6 +15,8 @@ export type MenuEntry =
           /** A value item: the tick column shows whether this value is the current one. */
           checked?: boolean;
           danger?: boolean;
+          /** Drawn as the leading action where a menu has room to single one out (the phone sheet). */
+          emphasis?: boolean;
           onSelect: () => void;
       }
     | {

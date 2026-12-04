@@ -6,7 +6,10 @@ import { t, tn } from "../i18n";
 import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
 import { Modal } from "../ui/Modal";
 import { Badge, Button, IconButton, dialogFooterButtonClass } from "../ui/controls";
+import { cn } from "../ui/cn";
 import { GameArt } from "./GameArt";
+import { AppBarButton } from "../layout/MobileShell";
+import { useTouchLayout } from "../layout/touch";
 
 export function SaveManager(props: {
     game: LibraryGame;
@@ -18,6 +21,7 @@ export function SaveManager(props: {
     onChanged: () => void;
 }) {
     const api = getLauncher();
+    const touch = useTouchLayout();
     const [slots, setSlots] = useState<SaveSlotSummary[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState<"import" | "export" | null>(null);
@@ -106,6 +110,23 @@ export function SaveManager(props: {
             title={t("saves.title")}
             size="xl"
             onClose={props.onClose}
+            actions={
+                <>
+                    <AppBarButton onClick={() => void load()} disabled={busy !== null} aria-label={t("common.refresh")}>
+                        <RefreshCw className="h-5 w-5" />
+                    </AppBarButton>
+                    <AppBarButton
+                        onClick={() => void exportSave()}
+                        disabled={busy !== null || (slots?.length ?? 0) === 0}
+                        aria-label={t("saves.exportSaves")}
+                    >
+                        {busy === "export" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
+                    </AppBarButton>
+                    <AppBarButton onClick={() => void importSave()} disabled={props.running || busy !== null} aria-label={t("saves.importSaves")}>
+                        {busy === "import" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}
+                    </AppBarButton>
+                </>
+            }
             footer={
                 <>
                     {props.canReveal ? (
@@ -130,7 +151,7 @@ export function SaveManager(props: {
                         </div>
                     </div>
                 </div>
-                <div className="ml-auto flex items-center gap-2">
+                <div className={cn("ml-auto items-center gap-2", touch ? "hidden" : "flex")}>
                     <IconButton
                         size="sm"
                         onClick={() => void load()}
@@ -184,6 +205,7 @@ export function SaveManager(props: {
                             game={props.game}
                             slot={slot}
                             locked={props.running}
+                            touch={touch}
                             onDelete={() => void deleteSlot(slot)}
                         />
                     ))}
@@ -193,7 +215,7 @@ export function SaveManager(props: {
     );
 }
 
-function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: boolean; onDelete: () => void }) {
+function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: boolean; touch: boolean; onDelete: () => void }) {
     const api = getLauncher();
     const [preview, setPreview] = useState<string | null>(null);
     const [armed, setArmed] = useState(false);
@@ -222,8 +244,8 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
     const playtime = formatPlaytime(slot.playtimeSeconds);
 
     return (
-        <li className="group flex items-center gap-3 rounded-md px-3 py-2.5 transition-colors hover:bg-fill-subtle">
-            <span className="relative block aspect-video w-32 shrink-0 overflow-hidden rounded-md border border-edge-subtle">
+        <li className={cn("group flex items-center gap-3 rounded-md py-2.5 transition-colors hover:bg-fill-subtle", props.touch ? "px-0" : "px-3")}>
+            <span className={cn("relative block aspect-video shrink-0 overflow-hidden rounded-md border border-edge-subtle", props.touch ? "w-24" : "w-32")}>
                 {preview ? (
                     <img src={preview} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
                 ) : (
@@ -247,12 +269,12 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
                 ) : null}
             </div>
             {armed ? (
-                <Button size="sm" variant="danger" className="shrink-0" disabled={props.locked} onClick={props.onDelete}>
+                <Button size={props.touch ? "md" : "sm"} variant="danger" className="shrink-0" disabled={props.locked} onClick={props.onDelete}>
                     {t("saves.confirmDelete")}
                 </Button>
             ) : (
                 <IconButton
-                    size="sm"
+                    size={props.touch ? "lg" : "sm"}
                     className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger"
                     disabled={props.locked}
                     onClick={() => setArmed(true)}

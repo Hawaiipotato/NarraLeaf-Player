@@ -11,6 +11,7 @@
  */
 export const en = {
     common: {
+        back: "Back",
         appName: "NarraLeaf Player",
         close: "Close",
         cancel: "Cancel",
@@ -53,6 +54,7 @@ export const en = {
             recent: "Recently played",
         },
         search: {
+            open: "Search",
             placeholder: "Search games",
             clear: "Clear search",
             noMatch: "No games match “{query}”.",

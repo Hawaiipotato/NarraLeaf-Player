@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, MoreHorizontal, Pencil, Plus, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Loader2, MoreHorizontal, Pencil, Plus, Search, Settings, X } from "lucide-react";
 import {
     moveGroup,
     moveTile,
@@ -14,8 +14,14 @@ import {
 import { t } from "../i18n";
 import { Tile, TILE_CELL, TILE_GAP, type DropSide } from "../components/Tile";
 import { ContextMenu, type MenuEntry } from "../ui/ContextMenu";
+import { MenuSheet } from "../ui/BottomSheet";
+import { useBackLayer } from "../ui/backStack";
 import { Button, Input } from "../ui/controls";
 import { cn } from "../ui/cn";
+import { PRODUCT_MARK_SRC } from "../layout/AppShell";
+import { AppBar, AppBarButton, BackButton } from "../layout/MobileShell";
+import { fluidGrid } from "../layout/fluidGrid";
+import { useTouchLayout } from "../layout/touch";
 
 /** The drag payload type. Anything else (files from the desktop) is left to the window's importer. */
 const TILE_DRAG_TYPE = "application/x-narraleaf-tile";
@@ -33,6 +39,10 @@ type DropTarget =
  * holes. Tiles drag between and within groups; dropping on the zone after the last group starts a
  * new one. Searching flattens the grid to matching tiles and turns rearranging off, since a drop
  * position among filtered tiles would be ambiguous.
+ *
+ * In the phone layout the header is an app bar (search, settings), importing is a floating button,
+ * the grid's cells stretch so the columns fill the width, and tiles do not drag: a long press is the
+ * menu, and the menu's "Move to group" and the group menu do the arranging.
  */
 export function LibraryPage(props: {
     games: LibraryGame[];
@@ -46,6 +56,8 @@ export function LibraryPage(props: {
     renamingGroupId: string | null;
     onRenamingGroupChange: (groupId: string | null) => void;
     onImport: () => void;
+    /** The phone layout's settings button. */
+    onOpenSettings?: () => void;
     onLaunch: (game: LibraryGame) => void;
     onMenu: (game: LibraryGame, event: MouseEvent<HTMLElement>, anchored: boolean) => void;
     onLayoutChange: (layout: LibraryLayout) => void;
@@ -54,6 +66,29 @@ export function LibraryPage(props: {
     const [draggingId, setDraggingId] = useState<string | null>(null);
     const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
     const [groupMenu, setGroupMenu] = useState<{ groupId: string; x: number; y: number } | null>(null);
+    const touch = useTouchLayout();
+    const [searchOpen, setSearchOpen] = useState(false);
+    const closeSearch = (): void => {
+        setSearchOpen(false);
+        setQuery("");
+    };
+    useBackLayer(touch && searchOpen, closeSearch);
+    const [gridElement, setGridElement] = useState<HTMLDivElement | null>(null);
+    const [gridWidth, setGridWidth] = useState(() => Math.max(0, window.innerWidth - 32));
+    useEffect(() => {
+        if (!touch || !gridElement) {
+            return;
+        }
+        const observer = new ResizeObserver(entries => {
+            const width = entries[0]?.contentRect.width;
+            if (width) {
+                setGridWidth(width);
+            }
+        });
+        observer.observe(gridElement);
+        return () => observer.disconnect();
+    }, [touch, gridElement]);
+    const fluid = touch ? fluidGrid(gridWidth, TILE_GAP) : undefined;
     const needle = query.trim().toLocaleLowerCase();
     const byId = useMemo(() => new Map(props.games.map(game => [game.gameId, game])), [props.games]);
     const searching = needle !== "";
@@ -71,8 +106,25 @@ export function LibraryPage(props: {
             });
     }, [props.layout, byId, needle, searching]);
 
+    const settingsButton = touch && props.onOpenSettings ? (
+        <AppBarButton onClick={props.onOpenSettings} aria-label={t("launcher.nav.settings")}>
+            <Settings className="h-5 w-5" />
+        </AppBarButton>
+    ) : null;
+    const productMark = (
+        <span className="grid h-12 w-12 shrink-0 place-items-center">
+            <img src={PRODUCT_MARK_SRC} className="h-6 w-6" alt="" aria-hidden draggable={false} />
+        </span>
+    );
+
     if (props.games.length === 0) {
-        return <EmptyLibrary installing={props.installing} dragAndDrop={props.dragAndDrop} onImport={props.onImport} />;
+        const empty = <EmptyLibrary installing={props.installing} dragAndDrop={props.dragAndDrop} onImport={props.onImport} />;
+        return touch ? (
+            <div className="flex h-full w-full flex-col">
+                <AppBar leading={productMark} title={t("common.appName")} actions={settingsButton} />
+                <div className="min-h-0 flex-1">{empty}</div>
+            </div>
+        ) : empty;
     }
 
     const endDrag = (): void => {
@@ -111,7 +163,7 @@ export function LibraryPage(props: {
         if (!game) {
             return null;
         }
-        const arrangeable = groupId !== null;
+        const arrangeable = groupId !== null && !touch;
         const dropSide = dropTarget?.kind === "tile" && dropTarget.gameId === gameId && draggingId !== gameId
             ? dropTarget.side
             : null;
@@ -124,6 +176,7 @@ export function LibraryPage(props: {
                 launchLabel={props.launchLabel(game)}
                 liveTiles={props.liveTiles}
                 draggable={arrangeable}
+                menuButton={!touch}
                 dragging={draggingId === gameId}
                 dropSide={dropSide}
                 onLaunch={() => props.onLaunch(game)}
@@ -158,78 +211,168 @@ export function LibraryPage(props: {
 
     const groupMenuGroup = groupMenu ? props.layout.groups.find(group => group.id === groupMenu.groupId) : undefined;
     const groupMenuIndex = groupMenuGroup ? props.layout.groups.indexOf(groupMenuGroup) : -1;
+    const groupEntries = (group: LayoutGroup, index: number): MenuEntry[] => [
+        {
+            kind: "item",
+            label: t("launcher.group.rename"),
+            icon: <Pencil className="h-4 w-4" />,
+            onSelect: () => props.onRenamingGroupChange(group.id),
+        },
+        { kind: "separator" },
+        {
+            kind: "item",
+            label: t("launcher.group.moveUp"),
+            icon: <ArrowUp className="h-4 w-4" />,
+            disabled: index <= 0,
+            onSelect: () => props.onLayoutChange(moveGroup(props.layout, group.id, index - 1)),
+        },
+        {
+            kind: "item",
+            label: t("launcher.group.moveDown"),
+            icon: <ArrowDown className="h-4 w-4" />,
+            disabled: index >= props.layout.groups.length - 1,
+            onSelect: () => props.onLayoutChange(moveGroup(props.layout, group.id, index + 1)),
+        },
+    ];
 
     return (
-        <div className="flex h-full w-full flex-col px-6 pb-6 pt-4 text-fg">
-            <div className="mb-3 flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                    <Input
-                        size="sm"
-                        value={query}
-                        onChange={event => setQuery(event.target.value)}
-                        onKeyDown={event => {
-                            if (event.key === "Escape" && query !== "") {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                setQuery("");
-                            }
-                        }}
-                        placeholder={t("launcher.search.placeholder")}
-                        aria-label={t("launcher.search.placeholder")}
-                        leftIcon={<Search className="h-4 w-4" />}
-                        rightIcon={query ? <X className="h-4 w-4" /> : undefined}
-                        rightIconLabel={t("launcher.search.clear")}
-                        onRightIconClick={query ? () => setQuery("") : undefined}
-                        // Borderless until focused, as in Studio: a box spanning the header would
-                        // compete with the grid for attention.
-                        className="border-transparent bg-transparent focus:border-edge-strong"
-                    />
-                </div>
-                <Button size="sm" variant="primary" onClick={props.onImport} disabled={props.installing}>
-                    <Plus className="h-3.5 w-3.5" />
-                    {props.installing ? t("launcher.importing") : t("launcher.importGame")}
-                </Button>
-            </div>
-
-            <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-1 pt-1">
-                {searching ? (
-                    matches.length === 0 ? (
-                        <div className="px-3 py-10 text-center text-sm text-fg-muted">
-                            {t("launcher.search.noMatch", { query: query.trim() })}
-                        </div>
-                    ) : (
-                        <TileGrid>{matches.map(tile => renderTile(tile.gameId, tile.size, null))}</TileGrid>
-                    )
+        <div className={cn("flex h-full w-full flex-col text-fg", !touch && "px-6 pb-6 pt-4")}>
+            {touch ? (
+                searchOpen ? (
+                    <AppBar leading={<BackButton onClick={closeSearch} />}>
+                        <input
+                            autoFocus
+                            value={query}
+                            onChange={event => setQuery(event.target.value)}
+                            placeholder={t("launcher.search.placeholder")}
+                            aria-label={t("launcher.search.placeholder")}
+                            enterKeyHint="search"
+                            className="h-12 min-w-0 flex-1 cursor-text bg-transparent px-1 text-base text-fg placeholder-fg-subtle outline-none"
+                        />
+                        {query ? (
+                            <AppBarButton onClick={() => setQuery("")} aria-label={t("launcher.search.clear")}>
+                                <X className="h-5 w-5" />
+                            </AppBarButton>
+                        ) : null}
+                    </AppBar>
                 ) : (
-                    <div className="flex flex-col gap-5">
-                        {props.layout.groups.map(group => (
-                            <section key={group.id} aria-label={group.name || t("launcher.group.unnamed")}>
-                                <GroupHeading
-                                    group={group}
-                                    soleGroup={props.layout.groups.length === 1}
-                                    editing={props.renamingGroupId === group.id}
-                                    onEdit={() => props.onRenamingGroupChange(group.id)}
-                                    onCommit={name => {
-                                        props.onRenamingGroupChange(null);
-                                        if (name !== group.name) {
-                                            props.onLayoutChange(renameGroup(props.layout, group.id, name));
-                                        }
-                                    }}
-                                    onCancel={() => props.onRenamingGroupChange(null)}
-                                    onMenu={event => {
-                                        const rect = event.currentTarget.getBoundingClientRect();
-                                        setGroupMenu({ groupId: group.id, x: rect.left, y: rect.bottom + 4 });
-                                    }}
-                                />
-                                <TileGrid
+                    <AppBar
+                        leading={productMark}
+                        title={t("common.appName")}
+                        actions={
+                            <>
+                                <AppBarButton onClick={() => setSearchOpen(true)} aria-label={t("launcher.search.open")}>
+                                    <Search className="h-5 w-5" />
+                                </AppBarButton>
+                                {settingsButton}
+                            </>
+                        }
+                    />
+                )
+            ) : (
+                <div className="mb-3 flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                        <Input
+                            size="sm"
+                            value={query}
+                            onChange={event => setQuery(event.target.value)}
+                            onKeyDown={event => {
+                                if (event.key === "Escape" && query !== "") {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setQuery("");
+                                }
+                            }}
+                            placeholder={t("launcher.search.placeholder")}
+                            aria-label={t("launcher.search.placeholder")}
+                            leftIcon={<Search className="h-4 w-4" />}
+                            rightIcon={query ? <X className="h-4 w-4" /> : undefined}
+                            rightIconLabel={t("launcher.search.clear")}
+                            onRightIconClick={query ? () => setQuery("") : undefined}
+                            // Borderless until focused, as in Studio: a box spanning the header would
+                            // compete with the grid for attention.
+                            className="border-transparent bg-transparent focus:border-edge-strong"
+                        />
+                    </div>
+                    <Button size="sm" variant="primary" onClick={props.onImport} disabled={props.installing}>
+                        <Plus className="h-3.5 w-3.5" />
+                        {props.installing ? t("launcher.importing") : t("launcher.importGame")}
+                    </Button>
+                </div>
+            )}
+
+            <div className={cn("min-h-0 flex-1 overflow-y-auto", touch ? "px-4 pb-24 pt-1" : "-mx-1 px-1 pb-1 pt-1")}>
+                <div ref={setGridElement}>
+                    {searching ? (
+                        matches.length === 0 ? (
+                            <div className="px-3 py-10 text-center text-sm text-fg-muted">
+                                {t("launcher.search.noMatch", { query: query.trim() })}
+                            </div>
+                        ) : (
+                            <TileGrid fluid={fluid}>{matches.map(tile => renderTile(tile.gameId, tile.size, null))}</TileGrid>
+                        )
+                    ) : (
+                        <div className={cn("flex flex-col", touch ? "gap-4" : "gap-5")}>
+                            {props.layout.groups.map(group => (
+                                <section key={group.id} aria-label={group.name || t("launcher.group.unnamed")}>
+                                    <GroupHeading
+                                        group={group}
+                                        soleGroup={props.layout.groups.length === 1}
+                                        touch={touch}
+                                        editing={props.renamingGroupId === group.id}
+                                        onEdit={() => props.onRenamingGroupChange(group.id)}
+                                        onCommit={name => {
+                                            props.onRenamingGroupChange(null);
+                                            if (name !== group.name) {
+                                                props.onLayoutChange(renameGroup(props.layout, group.id, name));
+                                            }
+                                        }}
+                                        onCancel={() => props.onRenamingGroupChange(null)}
+                                        onMenu={event => {
+                                            const rect = event.currentTarget.getBoundingClientRect();
+                                            setGroupMenu({ groupId: group.id, x: rect.left, y: rect.bottom + 4 });
+                                        }}
+                                    />
+                                    <TileGrid
+                                        fluid={fluid}
+                                        onDragOver={event => {
+                                            if (!draggingId || !isTileDrag(event)) {
+                                                return;
+                                            }
+                                            event.preventDefault();
+                                            event.dataTransfer.dropEffect = "move";
+                                            if (dropTarget?.kind !== "groupEnd" || dropTarget.groupId !== group.id) {
+                                                setDropTarget({ kind: "groupEnd", groupId: group.id });
+                                            }
+                                        }}
+                                        onDrop={event => {
+                                            if (isTileDrag(event)) {
+                                                event.preventDefault();
+                                                commitDrop();
+                                            }
+                                        }}
+                                        trailingDrop={dropTarget?.kind === "groupEnd" && dropTarget.groupId === group.id}
+                                    >
+                                        {group.tiles.map(tile => renderTile(tile.gameId, tile.size, group.id))}
+                                    </TileGrid>
+                                </section>
+                            ))}
+                            {draggingId ? (
+                                <div
+                                    className={cn(
+                                        "flex h-24 items-center justify-center rounded-md border border-dashed text-sm transition-colors duration-150",
+                                        dropTarget?.kind === "newGroup"
+                                            ? "border-primary bg-fill text-fg"
+                                            : "border-edge-strong text-fg-muted",
+                                    )}
                                     onDragOver={event => {
-                                        if (!draggingId || !isTileDrag(event)) {
+                                        if (!isTileDrag(event)) {
                                             return;
                                         }
                                         event.preventDefault();
                                         event.dataTransfer.dropEffect = "move";
-                                        if (dropTarget?.kind !== "groupEnd" || dropTarget.groupId !== group.id) {
-                                            setDropTarget({ kind: "groupEnd", groupId: group.id });
+                                        if (dropTarget?.kind !== "newGroup") {
+                                            setDropTarget({ kind: "newGroup" });
                                         }
                                     }}
                                     onDrop={event => {
@@ -238,73 +381,46 @@ export function LibraryPage(props: {
                                             commitDrop();
                                         }
                                     }}
-                                    trailingDrop={dropTarget?.kind === "groupEnd" && dropTarget.groupId === group.id}
                                 >
-                                    {group.tiles.map(tile => renderTile(tile.gameId, tile.size, group.id))}
-                                </TileGrid>
-                            </section>
-                        ))}
-                        {draggingId ? (
-                            <div
-                                className={cn(
-                                    "flex h-24 items-center justify-center rounded-md border border-dashed text-sm transition-colors duration-150",
-                                    dropTarget?.kind === "newGroup"
-                                        ? "border-primary bg-fill text-fg"
-                                        : "border-edge-strong text-fg-muted",
-                                )}
-                                onDragOver={event => {
-                                    if (!isTileDrag(event)) {
-                                        return;
-                                    }
-                                    event.preventDefault();
-                                    event.dataTransfer.dropEffect = "move";
-                                    if (dropTarget?.kind !== "newGroup") {
-                                        setDropTarget({ kind: "newGroup" });
-                                    }
-                                }}
-                                onDrop={event => {
-                                    if (isTileDrag(event)) {
-                                        event.preventDefault();
-                                        commitDrop();
-                                    }
-                                }}
-                            >
-                                {t("launcher.group.dropNew")}
-                            </div>
-                        ) : null}
-                    </div>
-                )}
+                                    {t("launcher.group.dropNew")}
+                                </div>
+                            ) : null}
+                        </div>
+                    )}
+                </div>
             </div>
 
             {groupMenu && groupMenuGroup ? (
-                <ContextMenu
-                    x={groupMenu.x}
-                    y={groupMenu.y}
-                    onClose={() => setGroupMenu(null)}
-                    entries={[
-                        {
-                            kind: "item",
-                            label: t("launcher.group.rename"),
-                            icon: <Pencil className="h-4 w-4" />,
-                            onSelect: () => props.onRenamingGroupChange(groupMenuGroup.id),
-                        },
-                        { kind: "separator" },
-                        {
-                            kind: "item",
-                            label: t("launcher.group.moveUp"),
-                            icon: <ArrowUp className="h-4 w-4" />,
-                            disabled: groupMenuIndex <= 0,
-                            onSelect: () => props.onLayoutChange(moveGroup(props.layout, groupMenuGroup.id, groupMenuIndex - 1)),
-                        },
-                        {
-                            kind: "item",
-                            label: t("launcher.group.moveDown"),
-                            icon: <ArrowDown className="h-4 w-4" />,
-                            disabled: groupMenuIndex >= props.layout.groups.length - 1,
-                            onSelect: () => props.onLayoutChange(moveGroup(props.layout, groupMenuGroup.id, groupMenuIndex + 1)),
-                        },
-                    ] satisfies MenuEntry[]}
-                />
+                touch ? (
+                    <MenuSheet
+                        label={groupMenuGroup.name || t("launcher.group.unnamed")}
+                        header={<div className="px-4 pb-2 pt-1 text-base font-medium text-fg">{groupMenuGroup.name || t("launcher.group.unnamed")}</div>}
+                        entries={groupEntries(groupMenuGroup, groupMenuIndex)}
+                        onClose={() => setGroupMenu(null)}
+                    />
+                ) : (
+                    <ContextMenu
+                        x={groupMenu.x}
+                        y={groupMenu.y}
+                        onClose={() => setGroupMenu(null)}
+                        entries={groupEntries(groupMenuGroup, groupMenuIndex)}
+                    />
+                )
+            ) : null}
+
+            {touch ? (
+                <button
+                    type="button"
+                    onClick={props.onImport}
+                    disabled={props.installing}
+                    className={cn(
+                        "fixed bottom-4 right-4 z-30 flex h-14 cursor-default items-center gap-2 rounded-2xl bg-primary px-5",
+                        "text-sm font-medium text-on-primary shadow-lg shadow-black/30 transition active:brightness-110 disabled:opacity-60",
+                    )}
+                >
+                    {props.installing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Plus className="h-5 w-5" />}
+                    {props.installing ? t("launcher.importing") : t("common.import")}
+                </button>
             ) : null}
         </div>
     );
@@ -319,13 +435,15 @@ function TileGrid(props: {
     onDragOver?: (event: DragEvent<HTMLDivElement>) => void;
     onDrop?: (event: DragEvent<HTMLDivElement>) => void;
     trailingDrop?: boolean;
+    /** The phone layout's stretched cells; fixed `TILE_CELL` squares without it. */
+    fluid?: { columns: number; cell: number } | undefined;
 }) {
     return (
         <div
             className={cn("grid rounded-md transition-colors duration-150", props.trailingDrop && "bg-fill-subtle")}
             style={{
-                gridTemplateColumns: `repeat(auto-fill, ${TILE_CELL}px)`,
-                gridAutoRows: `${TILE_CELL}px`,
+                gridTemplateColumns: props.fluid ? `repeat(${props.fluid.columns}, minmax(0, 1fr))` : `repeat(auto-fill, ${TILE_CELL}px)`,
+                gridAutoRows: `${props.fluid?.cell ?? TILE_CELL}px`,
                 gridAutoFlow: "row dense",
                 gap: TILE_GAP,
             }}
@@ -344,6 +462,8 @@ function TileGrid(props: {
 function GroupHeading(props: {
     group: LayoutGroup;
     soleGroup: boolean;
+    /** Phone layout: a sole unnamed group has no heading at all, and the heading is a touch target. */
+    touch?: boolean;
     editing: boolean;
     onEdit: () => void;
     onCommit: (name: string) => void;
@@ -364,9 +484,13 @@ function GroupHeading(props: {
         }
     }, [props.editing, props.group.name]);
 
+    if (props.touch && props.soleGroup && !named && !props.editing) {
+        return null;
+    }
+
     if (props.editing) {
         return (
-            <div className="mb-2 flex h-7 max-w-xs items-center">
+            <div className={cn("mb-2 flex max-w-xs items-center", props.touch ? "h-10" : "h-7")}>
                 <Input
                     ref={inputRef}
                     size="sm"
@@ -392,7 +516,7 @@ function GroupHeading(props: {
     }
 
     return (
-        <div className="group/heading mb-2 flex h-7 items-center gap-1">
+        <div className={cn("group/heading flex items-center gap-1", props.touch ? "-mx-1 mb-1 h-10" : "mb-2 h-7")}>
             <button
                 type="button"
                 onClick={props.onEdit}
@@ -408,7 +532,10 @@ function GroupHeading(props: {
             <button
                 type="button"
                 onClick={props.onMenu}
-                className="cursor-default rounded-md p-1 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100"
+                className={cn(
+                    "cursor-default rounded-md text-fg-subtle transition-opacity hover:bg-fill hover:text-fg",
+                    props.touch ? "p-2.5" : "p-1 opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
+                )}
                 aria-label={t("launcher.group.actions")}
                 data-tip={t("launcher.group.actions")}
             >

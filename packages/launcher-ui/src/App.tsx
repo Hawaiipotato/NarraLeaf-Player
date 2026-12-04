@@ -29,9 +29,12 @@ import {
 import { getLauncher } from "./api";
 import { t, tn } from "./i18n";
 import { GameInfo } from "./components/GameInfo";
+import { GameSheet } from "./components/GameSheet";
 import { SaveManager } from "./components/SaveManager";
 import { formatRelative } from "./format";
 import { AppShell, PRODUCT_MARK_SRC, Sidebar, type LauncherPage } from "./layout/AppShell";
+import { FullPage } from "./layout/MobileShell";
+import { isTouchPlatform, TouchLayoutContext } from "./layout/touch";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ContextMenu, type MenuEntry } from "./ui/ContextMenu";
@@ -340,9 +343,65 @@ export function App() {
     const launchLabel = (game: LibraryGame): string =>
         game.effectiveLaunchMode === "quickStart" ? t("launcher.menu.quickStart") : t("launcher.menu.start");
 
+    const touch = isTouchPlatform(snapshot.platform);
+    const settingsPage = <SettingsPage snapshot={snapshot} onUpdate={updateSettings} notify={notify} onChanged={() => void refresh()} />;
+    const libraryPage = (
+        <LibraryPage
+            games={snapshot.games}
+            layout={snapshot.layout}
+            running={running}
+            installing={installing}
+            dragAndDrop={snapshot.features.dragAndDrop}
+            liveTiles={snapshot.settings.liveTiles}
+            launchLabel={launchLabel}
+            renamingGroupId={renamingGroupId}
+            onRenamingGroupChange={setRenamingGroupId}
+            onImport={() => void installFromDialog()}
+            {...(touch ? { onOpenSettings: () => setPage("settings") } : {})}
+            onLaunch={game => void launch(game, game.effectiveLaunchMode)}
+            onMenu={enterMenu}
+            onLayoutChange={layout => void applyLayout(layout)}
+        />
+    );
+    const menuEntries = menuGame ? buildMenuEntries(menuGame, snapshot, {
+        launch,
+        setGameLaunchMode,
+        removeGame,
+        openSaves: game => setDialog({ kind: "saves", gameId: game.gameId }),
+        openInfo: game => setDialog({ kind: "info", gameId: game.gameId }),
+        resize: (game, size) => void applyLayout(resizeTile(snapshot.layout, game.gameId, size)),
+        moveToGroup: (game, groupId) => {
+            const group = snapshot.layout.groups.find(entry => entry.id === groupId);
+            if (group) {
+                void applyLayout(moveTile(snapshot.layout, game.gameId, {
+                    kind: "group",
+                    groupId,
+                    index: group.tiles.length,
+                }));
+            }
+        },
+        moveToNewGroup: game => {
+            const groupId = `g-${Date.now().toString(36)}`;
+            setPage("library");
+            setRenamingGroupId(groupId);
+            void applyLayout(moveTile(snapshot.layout, game.gameId, {
+                kind: "newGroup",
+                groupIndex: snapshot.layout.groups.length,
+                groupId,
+            }));
+        },
+    }) : null;
+    // Snackbars sit over the import button while the library shows it.
+    const toastPlacement = !touch
+        ? "corner"
+        : page === "library" && dialog === null && snapshot.games.length > 0 ? "aboveFab" : "bottom";
+
     return (
-        <>
-            <TooltipHost />
+        <TouchLayoutContext.Provider value={touch}>
+            {touch ? null : <TooltipHost />}
+            {touch ? (
+                <div className="fixed inset-0 overflow-hidden bg-surface text-fg">{libraryPage}</div>
+            ) : (
             <AppShell
                 platform={snapshot.platform}
                 sidebar={
@@ -359,26 +418,15 @@ export function App() {
                     />
                 }
             >
-                {page === "library" ? (
-                    <LibraryPage
-                        games={snapshot.games}
-                        layout={snapshot.layout}
-                        running={running}
-                        installing={installing}
-                        dragAndDrop={snapshot.features.dragAndDrop}
-                        liveTiles={snapshot.settings.liveTiles}
-                        launchLabel={launchLabel}
-                        renamingGroupId={renamingGroupId}
-                        onRenamingGroupChange={setRenamingGroupId}
-                        onImport={() => void installFromDialog()}
-                        onLaunch={game => void launch(game, game.effectiveLaunchMode)}
-                        onMenu={enterMenu}
-                        onLayoutChange={layout => void applyLayout(layout)}
-                    />
-                ) : (
-                    <SettingsPage snapshot={snapshot} onUpdate={updateSettings} notify={notify} onChanged={() => void refresh()} />
-                )}
+                {page === "library" ? libraryPage : settingsPage}
             </AppShell>
+            )}
+
+            {touch && page === "settings" ? (
+                <FullPage title={t("settings.title")} onClose={() => setPage("library")}>
+                    {settingsPage}
+                </FullPage>
+            ) : null}
 
             {dragging ? (
                 <div className="pointer-events-none fixed inset-0 z-[70] flex animate-fade-in items-center justify-center bg-black/60 backdrop-blur-sm">
@@ -389,40 +437,23 @@ export function App() {
                 </div>
             ) : null}
 
-            {menu && menuGame ? (
-                <ContextMenu
-                    x={menu.x}
-                    y={menu.y}
-                    onClose={() => setMenu(null)}
-                    entries={buildMenuEntries(menuGame, snapshot, {
-                        launch,
-                        setGameLaunchMode,
-                        removeGame,
-                        openSaves: game => setDialog({ kind: "saves", gameId: game.gameId }),
-                        openInfo: game => setDialog({ kind: "info", gameId: game.gameId }),
-                        resize: (game, size) => void applyLayout(resizeTile(snapshot.layout, game.gameId, size)),
-                        moveToGroup: (game, groupId) => {
-                            const group = snapshot.layout.groups.find(entry => entry.id === groupId);
-                            if (group) {
-                                void applyLayout(moveTile(snapshot.layout, game.gameId, {
-                                    kind: "group",
-                                    groupId,
-                                    index: group.tiles.length,
-                                }));
-                            }
-                        },
-                        moveToNewGroup: game => {
-                            const groupId = `g-${Date.now().toString(36)}`;
-                            setPage("library");
-                            setRenamingGroupId(groupId);
-                            void applyLayout(moveTile(snapshot.layout, game.gameId, {
-                                kind: "newGroup",
-                                groupIndex: snapshot.layout.groups.length,
-                                groupId,
-                            }));
-                        },
-                    })}
-                />
+            {menu && menuGame && menuEntries ? (
+                touch ? (
+                    <GameSheet
+                        game={menuGame}
+                        running={running.has(menuGame.gameId)}
+                        launch={menuEntries.launch}
+                        entries={menuEntries.manage}
+                        onClose={() => setMenu(null)}
+                    />
+                ) : (
+                    <ContextMenu
+                        x={menu.x}
+                        y={menu.y}
+                        onClose={() => setMenu(null)}
+                        entries={[...menuEntries.launch, { kind: "separator" }, ...menuEntries.manage]}
+                    />
+                )
             ) : null}
 
             {dialog?.kind === "saves" && dialogGame ? (
@@ -446,8 +477,12 @@ export function App() {
                 />
             ) : null}
 
-            <Toasts items={toasts} onDismiss={id => setToasts(current => current.filter(item => item.id !== id))} />
-        </>
+            <Toasts
+                items={toasts}
+                placement={toastPlacement}
+                onDismiss={id => setToasts(current => current.filter(item => item.id !== id))}
+            />
+        </TouchLayoutContext.Provider>
     );
 }
 
@@ -464,7 +499,7 @@ function buildMenuEntries(
         moveToGroup: (game: LibraryGame, groupId: string) => void;
         moveToNewGroup: (game: LibraryGame) => void;
     },
-): MenuEntry[] {
+): { launch: MenuEntry[]; manage: MenuEntry[] } {
     const globalDefault = snapshot.settings.defaultLaunchMode === "start"
         ? t("launcher.menu.startMode")
         : t("launcher.menu.quickStartMode");
@@ -474,12 +509,13 @@ function buildMenuEntries(
     const modeLabel = game.effectiveLaunchMode === "quickStart"
         ? t("launcher.menu.quickStartMode")
         : t("launcher.menu.startMode");
-    return [
+    const launch: MenuEntry[] = [
         {
             kind: "item",
             label: t("launcher.menu.start"),
             icon: <Play className="h-4 w-4" />,
             hint: game.effectiveLaunchMode === "start" ? t("launcher.menu.defaultHint") : undefined,
+            emphasis: game.effectiveLaunchMode === "start",
             onSelect: () => void actions.launch(game, "start"),
         },
         {
@@ -487,6 +523,7 @@ function buildMenuEntries(
             label: t("launcher.menu.quickStart"),
             icon: <FastForward className="h-4 w-4" />,
             hint: game.effectiveLaunchMode === "quickStart" ? t("launcher.menu.defaultHint") : undefined,
+            emphasis: game.effectiveLaunchMode === "quickStart",
             disabled: !game.capabilities.quickStart,
             onSelect: () => void actions.launch(game, "quickStart"),
         },
@@ -498,7 +535,8 @@ function buildMenuEntries(
             hint: game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined,
             onSelect: () => void actions.launch(game, "continue"),
         },
-        { kind: "separator" },
+    ];
+    const manage: MenuEntry[] = [
         {
             kind: "submenu",
             label: t("launcher.menu.defaultLaunchMode"),
@@ -577,4 +615,5 @@ function buildMenuEntries(
             onSelect: () => void actions.removeGame(game),
         },
     ];
+    return { launch, manage };
 }

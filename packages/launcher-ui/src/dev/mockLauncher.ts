@@ -65,6 +65,8 @@ export function installMockLauncher(): void {
     const requested = params.get("platform");
     const platform = requested === "windows" || requested === "android" ? requested : "macos";
     const desktop = platform !== "android";
+    let backEnabled = false;
+    const backListeners = new Set<() => void>();
     let settings: LauncherSettings = { defaultLaunchMode: "start", theme: "system", liveTiles: !params.has("static") };
     let games: LibraryGame[] = params.has("empty") ? [] : [
         game({
@@ -226,6 +228,30 @@ export function installMockLauncher(): void {
         },
         onGameStateChanged: () => () => undefined,
         onToast: () => () => undefined,
+        // Android's Back gesture, played by Alt+← (or `window.__nlBack()` from the console).
+        ...(desktop ? {} : {
+            setBackHandler: (enabled: boolean) => {
+                backEnabled = enabled;
+            },
+            onBack: (listener: () => void) => {
+                backListeners.add(listener);
+                return () => backListeners.delete(listener);
+            },
+        }),
     };
     window.launcher = api;
+    if (!desktop) {
+        const back = (): void => {
+            if (backEnabled) {
+                backListeners.forEach(listener => listener());
+            }
+        };
+        (window as unknown as { __nlBack: () => void }).__nlBack = back;
+        window.addEventListener("keydown", event => {
+            if (event.altKey && event.key === "ArrowLeft") {
+                event.preventDefault();
+                back();
+            }
+        });
+    }
 }

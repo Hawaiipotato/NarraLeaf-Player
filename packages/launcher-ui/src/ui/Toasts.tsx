@@ -23,11 +23,20 @@ const ICON = {
 /**
  * Corner notifications, the card Studio's notification stack draws: an opaque overlay surface with a
  * two-pixel left stripe and an icon in the type colour. Under the title strip, top right.
+ *
+ * In the phone layout they are snackbars along the bottom edge, lifted over the import button
+ * when it is on screen, newest at the bottom, within reach of the thumb that dismisses them.
  */
-export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => void }) {
+export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => void; placement?: "corner" | "bottom" | "aboveFab" }) {
+    const placement = props.placement ?? "corner";
     return (
         <div
-            className="pointer-events-none fixed right-4 top-[calc(var(--nl-titlebar-height)+1rem)] z-[80] flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2"
+            className={cn(
+                "pointer-events-none fixed z-[80] flex flex-col gap-2",
+                placement === "corner"
+                    ? "right-4 top-[calc(var(--nl-titlebar-height)+1rem)] w-96 max-w-[calc(100vw-2rem)]"
+                    : cn("inset-x-4 mx-auto max-w-xl", placement === "aboveFab" ? "bottom-24" : "bottom-4"),
+            )}
             aria-live="polite"
         >
             {props.items.map(item => {
@@ -37,7 +46,8 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
                         key={item.id}
                         role={item.kind === "error" ? "alert" : "status"}
                         className={cn(
-                            "pointer-events-auto flex w-full animate-toast-in items-start gap-3 rounded-lg p-3",
+                            "pointer-events-auto flex w-full items-start gap-3 rounded-lg p-3",
+                            placement === "corner" ? "animate-toast-in" : "animate-snackbar-in shadow-lg",
                             "border-y border-l-2 border-r border-edge bg-surface-overlay shadow-sm shadow-black/20",
                             ACCENT[item.kind],
                         )}

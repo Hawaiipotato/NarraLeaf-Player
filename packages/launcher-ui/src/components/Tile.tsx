@@ -29,7 +29,7 @@ export type DropSide = "before" | "after";
  * the game was last played and the line on screen in the newest save. Hover holds the current
  * face so a reader is not interrupted; reduced motion and the setting keep the art face.
  *
- * A click launches in the default mode; a right click or the `⋮` button opens the menu. The tile
+ * A click launches in the default mode; a right click, a long press or the `⋮` button opens the menu. The tile
  * is a drag source when the grid allows rearranging, and draws a drop bar on the side it reports.
  */
 export function Tile(props: {
@@ -39,6 +39,8 @@ export function Tile(props: {
     launchLabel: string;
     liveTiles: boolean;
     draggable: boolean;
+    /** The `⋮` button in the corner; off in the phone layout, where a long press opens the menu. */
+    menuButton?: boolean;
     dragging: boolean;
     dropSide: DropSide | null;
     onLaunch: () => void;
@@ -101,7 +103,7 @@ export function Tile(props: {
                 {running ? <RunningBadge small={small} /> : null}
             </button>
 
-            {!small ? (
+            {!small && props.menuButton !== false ? (
                 <button
                     type="button"
                     onClick={event => {

@@ -279,6 +279,12 @@ export interface LauncherApi {
     onLibraryChanged(listener: () => void): () => void;
     onGameStateChanged(listener: (state: GameRuntimeState) => void): () => void;
     onToast(listener: (toast: LauncherToast) => void): () => void;
+    /**
+     * Mobile hosts with a system Back gesture. While enabled, Back is handed to the page through
+     * `onBack` (to close the top sheet or page) instead of leaving the app. Absent on desktop.
+     */
+    setBackHandler?(enabled: boolean): void;
+    onBack?(listener: () => void): () => void;
 }
 
 declare global {

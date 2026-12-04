@@ -8,13 +8,18 @@ import type {
 } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
-import { Button, InfoField, Select, TEXT } from "../ui/controls";
+import { Button, InfoField, Select, Switch, TEXT } from "../ui/controls";
 import { cn } from "../ui/cn";
+import { MenuSheet } from "../ui/BottomSheet";
+import type { MenuEntry } from "../ui/ContextMenu";
+import { useTouchLayout } from "../layout/touch";
 
 /**
  * Launcher settings, drawn the way Studio's settings window draws a category: a page title over a
  * hairline, section names at the `section` level, and one row per setting with its name and a
  * one-line expectation on the left and a fixed-width control on the right.
+ *
+ * The phone layout draws Android's settings list instead (`TouchSettings`).
  */
 export function SettingsPage(props: {
     snapshot: LauncherSnapshot;
@@ -24,6 +29,10 @@ export function SettingsPage(props: {
 }) {
     const { snapshot } = props;
     const settings = snapshot.settings;
+
+    if (useTouchLayout()) {
+        return <TouchSettings {...props} />;
+    }
 
     return (
         <div className="h-full overflow-y-auto">
@@ -244,6 +253,166 @@ function SettingRow(props: {
                 <div className="ml-auto flex w-56 max-w-full flex-col items-end gap-1">{props.children}</div>
             </div>
             {props.below}
+        </div>
+    );
+}
+
+/**
+ * Settings as a phone lists them: a coloured section name, then whole rows to tap. A choice shows its
+ * value under its name and opens a sheet of options; an on/off setting is a switch at the row's end.
+ */
+function TouchSettings(props: {
+    snapshot: LauncherSnapshot;
+    onUpdate: (patch: Partial<LauncherSettings>) => Promise<void>;
+    notify: (kind: "info" | "success" | "error", message: string) => void;
+    onChanged: () => void;
+}) {
+    const { snapshot } = props;
+    const settings = snapshot.settings;
+    const [picker, setPicker] = useState<"launch" | "theme" | null>(null);
+    const launchModeLabel = settings.defaultLaunchMode === "quickStart"
+        ? t("launcher.menu.quickStartMode")
+        : t("launcher.menu.startMode");
+
+    const pickers = {
+        launch: {
+            title: t("settings.defaultLaunchMode"),
+            description: t("settings.defaultLaunchModeHelp"),
+            entries: (["start", "quickStart"] as const).map((mode): MenuEntry => ({
+                kind: "item",
+                label: mode === "start" ? t("launcher.menu.startMode") : t("launcher.menu.quickStartMode"),
+                checked: settings.defaultLaunchMode === mode,
+                onSelect: () => void props.onUpdate({ defaultLaunchMode: mode }),
+            })),
+        },
+        theme: {
+            title: t("settings.themeLabel"),
+            description: undefined,
+            entries: (["system", "light", "dark"] as const).map((theme): MenuEntry => ({
+                kind: "item",
+                label: t(`settings.theme.${theme}`),
+                checked: settings.theme === theme,
+                onSelect: () => void props.onUpdate({ theme }),
+            })),
+        },
+    };
+    const open = picker ? pickers[picker] : null;
+
+    return (
+        <div className="pb-8">
+            <TouchSection title={t("settings.general")}>
+                <TouchRow label={t("settings.defaultLaunchMode")} value={launchModeLabel} onClick={() => setPicker("launch")} />
+            </TouchSection>
+
+            <TouchSection title={t("settings.appearance")}>
+                <TouchRow label={t("settings.themeLabel")} value={t(`settings.theme.${settings.theme}`)} onClick={() => setPicker("theme")} />
+                <TouchRow
+                    label={t("settings.liveTiles")}
+                    value={t("settings.liveTilesHelp")}
+                    onClick={() => void props.onUpdate({ liveTiles: !settings.liveTiles })}
+                    trailing={
+                        <Switch
+                            checked={settings.liveTiles}
+                            aria-label={t("settings.liveTiles")}
+                            onChange={liveTiles => void props.onUpdate({ liveTiles })}
+                        />
+                    }
+                />
+            </TouchSection>
+
+            <TouchSection title={t("settings.data")}>
+                <div className="px-4 py-3">
+                    <div className="text-base text-fg">{t("settings.dataLocation")}</div>
+                    <div className="mt-0.5 text-sm text-fg-muted">{t("settings.dataLocationHelp")}</div>
+                    {snapshot.portable ? <div className="mt-0.5 text-sm text-warning">{t("settings.portableNote")}</div> : null}
+                    <code className="nl-selectable-text mt-2 block break-all font-mono text-xs text-fg-subtle">{snapshot.dataDir}</code>
+                    {snapshot.features.revealInFileManager ? (
+                        <Button
+                            className="mt-3"
+                            onClick={async () => {
+                                const result = await getLauncher().revealDataFolder();
+                                if (!result.ok) {
+                                    props.notify("error", result.error.message);
+                                }
+                            }}
+                        >
+                            <FolderOpen className="h-4 w-4" />
+                            {t("settings.openFolder")}
+                        </Button>
+                    ) : null}
+                </div>
+                {snapshot.saveLocation.changeable ? (
+                    <div className="px-2">
+                        <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />
+                    </div>
+                ) : null}
+            </TouchSection>
+
+            <TouchSection title={t("settings.about")}>
+                <TouchRow label={t("settings.version")} value={snapshot.appVersion} />
+                <TouchRow label={t("settings.platform")} value={platformName(snapshot.platform)} />
+            </TouchSection>
+
+            {open ? (
+                <MenuSheet
+                    label={open.title}
+                    header={
+                        <div className="px-4 pb-2 pt-1">
+                            <div className="text-base font-medium text-fg">{open.title}</div>
+                            {open.description ? <div className="mt-0.5 text-sm text-fg-muted">{open.description}</div> : null}
+                        </div>
+                    }
+                    entries={open.entries}
+                    onClose={() => setPicker(null)}
+                />
+            ) : null}
+        </div>
+    );
+}
+
+function TouchSection(props: { title: string; children: ReactNode }) {
+    return (
+        <section className="border-b border-edge-subtle py-2 last:border-b-0">
+            <h2 className="m-0 px-4 pb-1 pt-3 text-sm font-medium text-primary">{props.title}</h2>
+            {props.children}
+        </section>
+    );
+}
+
+/** A settings row: its name over its value. Tappable when it has `onClick`. */
+function TouchRow(props: { label: string; value?: string; onClick?: () => void; trailing?: ReactNode }) {
+    const content = (
+        <>
+            <span className="min-w-0 flex-1">
+                <span className="block text-base text-fg">{props.label}</span>
+                {props.value ? <span className="mt-0.5 block text-sm text-fg-muted">{props.value}</span> : null}
+            </span>
+            {props.trailing}
+        </>
+    );
+    if (!props.onClick) {
+        return <div className="flex min-h-14 items-center gap-4 px-4 py-3">{content}</div>;
+    }
+    return (
+        // A row holding a switch is a div with a click handler: a button may not contain another.
+        <div
+            role={props.trailing ? undefined : "button"}
+            tabIndex={props.trailing ? undefined : 0}
+            className="flex min-h-14 cursor-default items-center gap-4 px-4 py-3 transition-colors active:bg-fill"
+            onClick={event => {
+                if (event.target instanceof Element && event.target.closest("[role=switch]")) {
+                    return;
+                }
+                props.onClick?.();
+            }}
+            onKeyDown={event => {
+                if (!props.trailing && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    props.onClick?.();
+                }
+            }}
+        >
+            {content}
         </div>
     );
 }

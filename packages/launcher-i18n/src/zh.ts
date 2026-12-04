@@ -2,6 +2,7 @@ import type { LocaleMessages } from "./types.js";
 
 export const zh = {
     common: {
+        back: "返回",
         appName: "NarraLeaf Player",
         close: "关闭",
         cancel: "取消",
@@ -42,6 +43,7 @@ export const zh = {
             recent: "最近游玩",
         },
         search: {
+            open: "搜索",
             placeholder: "搜索游戏",
             clear: "清除搜索",
             noMatch: "没有匹配「{query}」的游戏",
