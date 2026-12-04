@@ -136,6 +136,20 @@ export const zh = {
                 detail: "已安装 {version}，重新安装会替换游戏文件，存档保留",
             },
             replace: "替换",
+            installAnyway: "仍然安装",
+            keyChanged: {
+                title: "签名密钥不一致",
+                detail: "已安装的「{title}」由指纹 {known} 签名，这个包由 {incoming} 签名，可能不是同一个发行者。替换后存档保留",
+            },
+            signatureRemoved: {
+                title: "这个包没有签名",
+                detail: "已安装的「{title}」带有发行者签名（指纹 {known}），这个包没有签名，无法确认来自同一个发行者。替换后存档保留",
+            },
+            publisherKey: {
+                title: "发行者签名不一致",
+                signed: "发行者 {publisher} 的「{knownTitle}」由指纹 {known} 签名。「{title}」使用同一个发行者 ID，但由 {incoming} 签名",
+                unsigned: "发行者 {publisher} 的「{knownTitle}」由指纹 {known} 签名。「{title}」使用同一个发行者 ID，但没有签名",
+            },
             saveConflict: {
                 title: "这个文件夹里已有存档",
                 detail: {
@@ -206,6 +220,7 @@ export const zh = {
             launchCount: "启动次数",
             installDir: "安装位置",
             saveFile: "存档文件",
+            signature: "发行者签名",
         },
         running: "正在运行",
         notRunning: "未运行",
@@ -214,6 +229,10 @@ export const zh = {
         },
         openFolder: "打开游戏文件夹",
         reveal: "定位",
+        signed: "已签名",
+        unsigned: "未签名",
+        unsignedHelp: "这个包没有发行者签名，无法确认它的来源",
+        fingerprintHelp: "可与发行者公布的指纹核对",
     },
 
     settings: {
@@ -260,6 +279,7 @@ export const zh = {
     errors: {
         choosePackage: "请选择 .nlgame 游戏包",
         readPackage: "游戏包无法读取",
+        badSignature: "游戏包的签名与内容不符，可能在发行者签名后被改动过",
         notPackage: "该文件不是 NarraLeaf 游戏包",
         missingRuntime: "游戏包缺少必需的文件：{files}",
         installFailed: "游戏包无法安装",

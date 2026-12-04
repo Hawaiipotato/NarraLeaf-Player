@@ -149,6 +149,20 @@ export const en = {
                 detail: "{version} is installed. Reinstalling replaces the game files. Saves are kept.",
             },
             replace: "Replace",
+            installAnyway: "Install anyway",
+            keyChanged: {
+                title: "Signed by a different publisher key",
+                detail: "The installed {title} is signed by fingerprint {known}. This package is signed by {incoming}, so it may not come from the same publisher. Saves are kept if you replace it.",
+            },
+            signatureRemoved: {
+                title: "This package is not signed",
+                detail: "The installed {title} carries a publisher signature (fingerprint {known}). This package has none, so it cannot be traced to the same publisher. Saves are kept if you replace it.",
+            },
+            publisherKey: {
+                title: "Publisher signature does not match",
+                signed: "{knownTitle} from publisher {publisher} is signed by fingerprint {known}. {title} uses the same publisher ID but is signed by {incoming}.",
+                unsigned: "{knownTitle} from publisher {publisher} is signed by fingerprint {known}. {title} uses the same publisher ID but is not signed.",
+            },
             saveConflict: {
                 title: "Saves already exist in this folder",
                 detail: {
@@ -222,6 +236,7 @@ export const en = {
             launchCount: "Launches",
             installDir: "Install location",
             saveFile: "Save file",
+            signature: "Publisher signature",
         },
         running: "Running",
         notRunning: "Not running",
@@ -231,6 +246,10 @@ export const en = {
         },
         openFolder: "Open game folder",
         reveal: "Show",
+        signed: "Signed",
+        unsigned: "Not signed",
+        unsignedHelp: "This package carries no publisher signature, so its origin cannot be checked.",
+        fingerprintHelp: "Compare this fingerprint with the one the publisher lists.",
     },
 
     settings: {
@@ -279,6 +298,7 @@ export const en = {
     errors: {
         choosePackage: "Choose a .nlgame game package.",
         readPackage: "The game package could not be read.",
+        badSignature: "The package signature does not match its contents. It may have been modified after the publisher signed it.",
         notPackage: "That file is not a NarraLeaf game package.",
         missingRuntime: "The game package is missing required files: {files}.",
         installFailed: "The game package could not be installed.",

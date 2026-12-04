@@ -38,6 +38,7 @@ beforeEach(async () => {
             installId: "1.0.0-test",
             installedAt: "2026-01-01T00:00:00.000Z",
             packageName: "game.nlgame",
+            signer: null,
             packageBytes: 0,
         },
         manifest,

@@ -136,6 +136,20 @@ export const ja = {
                 detail: "{version} がインストールされている。再インストールするとゲームファイルが置き換わる。セーブは残る",
             },
             replace: "置き換える",
+            installAnyway: "それでもインストール",
+            keyChanged: {
+                title: "署名の鍵が一致しない",
+                detail: "インストール済みの「{title}」はフィンガープリント {known} で署名されている。このパッケージは {incoming} で署名されており、同じ発行者とは限らない。置き換えてもセーブは残る",
+            },
+            signatureRemoved: {
+                title: "このパッケージには署名がない",
+                detail: "インストール済みの「{title}」には発行者の署名がある（フィンガープリント {known}）。このパッケージには署名がなく、同じ発行者のものか確認できない。置き換えてもセーブは残る",
+            },
+            publisherKey: {
+                title: "発行者の署名が一致しない",
+                signed: "発行者 {publisher} の「{knownTitle}」はフィンガープリント {known} で署名されている。「{title}」は同じ発行者 ID を使っているが、{incoming} で署名されている",
+                unsigned: "発行者 {publisher} の「{knownTitle}」はフィンガープリント {known} で署名されている。「{title}」は同じ発行者 ID を使っているが、署名がない",
+            },
             saveConflict: {
                 title: "このフォルダには既にセーブがあります",
                 detail: {
@@ -206,6 +220,7 @@ export const ja = {
             launchCount: "起動回数",
             installDir: "インストール先",
             saveFile: "セーブファイル",
+            signature: "発行者の署名",
         },
         running: "実行中",
         notRunning: "停止中",
@@ -214,6 +229,10 @@ export const ja = {
         },
         openFolder: "ゲームフォルダーを開く",
         reveal: "表示",
+        signed: "署名あり",
+        unsigned: "署名なし",
+        unsignedHelp: "このパッケージには発行者の署名がなく、出所を確認できない",
+        fingerprintHelp: "発行者が公開しているフィンガープリントと照合できる",
     },
 
     settings: {
@@ -260,6 +279,7 @@ export const ja = {
     errors: {
         choosePackage: ".nlgame ゲームパッケージを選ぶ",
         readPackage: "ゲームパッケージを読み込めなかった",
+        badSignature: "パッケージの署名が内容と一致しない。発行者の署名後に改変された可能性がある",
         notPackage: "NarraLeaf のゲームパッケージではない",
         missingRuntime: "ゲームパッケージに必須ファイルがない：{files}",
         installFailed: "ゲームパッケージをインストールできなかった",

@@ -46,7 +46,29 @@ export type CurrentInstall = {
     installedAt: string;
     packageName: string;
     packageBytes: number;
+    /**
+     * The publisher key that signed the installed package, or null for an unsigned one. Updates
+     * are checked against it: this is the "trust on first use" pin.
+     */
+    signer: InstallSigner | null;
 };
+
+export type InstallSigner = {
+    publicKey: string;
+    fingerprint: string;
+};
+
+/**
+ * How the incoming package's signature relates to the installed one's.
+ * - `same`: both signed by one key.
+ * - `added`: the installed copy is unsigned, the incoming one is signed.
+ * - `changed`: both signed, by different keys.
+ * - `removed`: the installed copy is signed, the incoming one is not.
+ * - `none`: neither is signed.
+ */
+export type SignatureChange = "same" | "added" | "changed" | "removed" | "none";
+
+export type InstallGameFacts = { title: string; author: string; version: string };
 
 export type InstalledGame = {
     gameId: string;
@@ -60,12 +82,23 @@ export type InstallPrompts = {
     /**
      * Ask before replacing an installed version. Called with `conflict: true` when the incoming
      * package names a different author or title for the same gameId - the case the spec says must
-     * never silently overwrite.
+     * never silently overwrite - or when its signature does not continue the installed one's.
+     * Matching signatures clear the conflict: the same key may rename its own game.
      */
     confirmReplace(input: {
-        existing: { title: string; author: string; version: string };
-        incoming: { title: string; author: string; version: string };
+        existing: InstallGameFacts & { fingerprint: string | null };
+        incoming: InstallGameFacts & { fingerprint: string | null };
         conflict: boolean;
+        signature: SignatureChange;
+    }): Promise<boolean>;
+    /**
+     * Ask before installing a new game whose publisher segment already belongs to a signed game,
+     * when the incoming package is signed by another key or not signed at all.
+     */
+    confirmPublisher(input: {
+        incoming: InstallGameFacts & { fingerprint: string | null };
+        publisher: string;
+        known: { title: string; fingerprint: string };
     }): Promise<boolean>;
 };
 
@@ -163,28 +196,44 @@ export class GameLibrary {
 
         const gameDir = this.gameDir(read.manifest.gameId);
         const existing = this.read(gameDir);
+        const signer: InstallSigner | null = read.signer
+            ? { publicKey: read.signer.publicKey, fingerprint: read.signer.fingerprint }
+            : null;
+        const incoming = {
+            title: read.manifest.title,
+            author: read.manifest.author,
+            version: read.manifest.version,
+            fingerprint: signer?.fingerprint ?? null,
+        };
+        const cancelled: InstallReport = {
+            ok: false,
+            file,
+            error: { code: "cancelled", message: t("errors.cancelled") },
+        };
         if (existing) {
-            const conflict = existing.manifest.author !== read.manifest.author
-                || existing.manifest.title !== read.manifest.title;
+            const signature = signatureChange(existing.current.signer, signer);
+            const conflict = signature === "changed" || signature === "removed"
+                || (signature !== "same"
+                    && (existing.manifest.author !== read.manifest.author
+                        || existing.manifest.title !== read.manifest.title));
             const replace = await prompts.confirmReplace({
                 existing: {
                     title: existing.manifest.title,
                     author: existing.manifest.author,
                     version: existing.manifest.version,
+                    fingerprint: existing.current.signer?.fingerprint ?? null,
                 },
-                incoming: {
-                    title: read.manifest.title,
-                    author: read.manifest.author,
-                    version: read.manifest.version,
-                },
+                incoming,
                 conflict,
+                signature,
             });
             if (!replace) {
-                return {
-                    ok: false,
-                    file,
-                    error: { code: "cancelled", message: t("errors.cancelled") },
-                };
+                return cancelled;
+            }
+        } else {
+            const known = this.knownPublisherKey(read.manifest.gameId, signer);
+            if (known && !(await prompts.confirmPublisher({ incoming, publisher: publisherOf(read.manifest.gameId), known }))) {
+                return cancelled;
             }
         }
 
@@ -194,7 +243,12 @@ export class GameLibrary {
         const stagingDir = path.join(versionsDir, `.staging-${randomUUID()}`);
         try {
             fs.mkdirSync(versionsDir, { recursive: true });
-            await extractPlayerPackage(file, stagingDir, { verify: true });
+            const extracted = await extractPlayerPackage(file, stagingDir, { verify: true });
+            // The prompts above judged the signer `readPlayerPackage` saw; a file replaced while a
+            // dialog was open must not install under that judgement.
+            if ((extracted.signer?.publicKey ?? null) !== (signer?.publicKey ?? null)) {
+                throw new PackageError("bad_signature", "The package changed during installation");
+            }
             fs.renameSync(stagingDir, finalDir);
         } catch (error) {
             fs.rmSync(stagingDir, { recursive: true, force: true });
@@ -210,6 +264,7 @@ export class GameLibrary {
             installedAt: now,
             packageName: path.basename(file),
             packageBytes: read.byteLength,
+            signer,
         };
         try {
             writeJsonFileAtomic(path.join(gameDir, "current.json"), current);
@@ -283,6 +338,23 @@ export class GameLibrary {
         return fs.existsSync(target) && fs.statSync(target).isFile() ? target : null;
     }
 
+    /**
+     * A signed game from the same publisher segment whose key the incoming package does not share,
+     * or null when there is nothing to warn about. A publisher may hold several keys the player
+     * has already accepted; matching any of them is enough.
+     */
+    private knownPublisherKey(gameId: string, signer: InstallSigner | null): { title: string; fingerprint: string } | null {
+        const publisher = publisherOf(gameId);
+        const signed = this.list().filter(game => game.gameId !== gameId
+            && publisherOf(game.gameId) === publisher
+            && game.current.signer !== null);
+        if (signed.length === 0 || (signer && signed.some(game => game.current.signer?.publicKey === signer.publicKey))) {
+            return null;
+        }
+        const first = signed[0]!;
+        return { title: first.manifest.title, fingerprint: first.current.signer!.fingerprint };
+    }
+
     private gameDir(gameId: string): string {
         return path.join(this.paths.gamesDir, gameStorageKey(gameId));
     }
@@ -332,7 +404,35 @@ function parseCurrentInstall(raw: string): CurrentInstall {
         installedAt: value.installedAt,
         packageName: typeof value.packageName === "string" ? value.packageName : "",
         packageBytes: typeof value.packageBytes === "number" ? value.packageBytes : 0,
+        signer: parseSigner(value.signer),
     };
+}
+
+/** Installs from before signing have no field; anything malformed counts as unsigned. */
+function parseSigner(value: unknown): InstallSigner | null {
+    if (!value || typeof value !== "object") {
+        return null;
+    }
+    const record = value as Record<string, unknown>;
+    if (typeof record.publicKey !== "string" || typeof record.fingerprint !== "string") {
+        return null;
+    }
+    return { publicKey: record.publicKey, fingerprint: record.fingerprint };
+}
+
+export function signatureChange(installed: InstallSigner | null, incoming: InstallSigner | null): SignatureChange {
+    if (installed && incoming) {
+        return installed.publicKey === incoming.publicKey ? "same" : "changed";
+    }
+    if (installed) {
+        return "removed";
+    }
+    return incoming ? "added" : "none";
+}
+
+/** `mewbaka` for `@mewbaka/my-game`. */
+export function publisherOf(gameId: string): string {
+    return gameId.replace(/^@/, "").split("/")[0] ?? "";
 }
 
 function isSafeInstallId(value: string): boolean {
@@ -351,6 +451,9 @@ export function toLauncherError(error: unknown, fallback: string): LauncherError
         }
         if (error.code === "not_a_package") {
             return { code: "invalid_argument", message: t("errors.notPackage") };
+        }
+        if (error.code === "bad_signature") {
+            return { code: "invalid_argument", message: t("errors.badSignature") };
         }
         if (error.code === "io_error" || error.code === "checksum_mismatch") {
             return { code: "io_error", message: t("errors.readPackage") };

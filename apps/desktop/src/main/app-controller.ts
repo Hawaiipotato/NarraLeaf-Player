@@ -32,7 +32,7 @@ import {
 } from "@narraleaf/player-launcher-protocol";
 import type { PlayerLaunchOptions, PlayerSaveHeader } from "@narraleaf/player-protocol";
 import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
-import { GameLibrary, toLauncherError, type InstalledGame } from "./library";
+import { GameLibrary, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { LibraryStateStore, SettingsStore } from "./state";
 import { SaveStoreRegistry, SaveStoreError } from "./save-store";
@@ -292,6 +292,7 @@ export class AppController {
         for (const file of unique) {
             const report = await this.library.installFile(file, {
                 confirmReplace: input => this.confirmReplace(input),
+                confirmPublisher: input => this.confirmPublisher(input),
             });
             reports.push(report);
         }
@@ -808,6 +809,7 @@ export class AppController {
             latestSaveId,
             latestLine,
             latestSpeaker,
+            signer: game.current.signer ? { fingerprint: game.current.signer.fingerprint } : null,
             iconUrls: {
                 ...(tile ? { tile } : {}),
                 ...(wide ? { wide } : {}),
@@ -948,35 +950,67 @@ export class AppController {
         window.webContents.send(channel, ...args);
     }
 
-    private async confirmReplace(input: {
-        existing: { title: string; author: string; version: string };
-        incoming: { title: string; author: string; version: string };
-        conflict: boolean;
-    }): Promise<boolean> {
-        const sameVersion = input.existing.version === input.incoming.version;
-        const message = input.conflict
-            ? t("launcher.dialog.conflict.title")
-            : sameVersion
-                ? t("launcher.dialog.reinstall.title")
-                : t("launcher.dialog.update.title");
-        const detail = input.conflict
-            ? t("launcher.dialog.conflict.detail", {
-                title: input.existing.title,
-                author: input.existing.author,
-            })
-            : sameVersion
-                ? t("launcher.dialog.reinstall.detail", { version: input.existing.version })
-                : t("launcher.dialog.update.detail", {
-                    version: input.existing.version,
-                    incoming: input.incoming.version,
-                });
+    private async confirmReplace(input: Parameters<InstallPrompts["confirmReplace"]>[0]): Promise<boolean> {
+        const { existing, incoming } = input;
+        const sameVersion = existing.version === incoming.version;
+        let message: string;
+        let detail: string;
+        if (input.signature === "changed") {
+            message = t("launcher.dialog.keyChanged.title");
+            detail = t("launcher.dialog.keyChanged.detail", {
+                title: existing.title,
+                known: existing.fingerprint ?? "",
+                incoming: incoming.fingerprint ?? "",
+            });
+        } else if (input.signature === "removed") {
+            message = t("launcher.dialog.signatureRemoved.title");
+            detail = t("launcher.dialog.signatureRemoved.detail", {
+                title: existing.title,
+                known: existing.fingerprint ?? "",
+            });
+        } else if (input.conflict) {
+            message = t("launcher.dialog.conflict.title");
+            detail = t("launcher.dialog.conflict.detail", { title: existing.title, author: existing.author });
+        } else if (sameVersion) {
+            message = t("launcher.dialog.reinstall.title");
+            detail = t("launcher.dialog.reinstall.detail", { version: existing.version });
+        } else {
+            message = t("launcher.dialog.update.title");
+            detail = t("launcher.dialog.update.detail", { version: existing.version, incoming: incoming.version });
+        }
+        // A broken signature chain defaults to Cancel: Enter should not be the way past it.
+        const signatureWarning = input.signature === "changed" || input.signature === "removed";
         const response = await this.showMessage({
             type: input.conflict ? "warning" : "question",
             title: message,
             message,
             detail,
             buttons: [t("launcher.dialog.replace"), t("common.cancel")],
-            defaultId: 0,
+            defaultId: signatureWarning ? 1 : 0,
+            cancelId: 1,
+            noLink: true,
+        });
+        return response.response === 0;
+    }
+
+    private async confirmPublisher(input: Parameters<InstallPrompts["confirmPublisher"]>[0]): Promise<boolean> {
+        const message = t("launcher.dialog.publisherKey.title");
+        const values = {
+            knownTitle: input.known.title,
+            publisher: input.publisher,
+            known: input.known.fingerprint,
+            title: input.incoming.title,
+            incoming: input.incoming.fingerprint ?? "",
+        };
+        const response = await this.showMessage({
+            type: "warning",
+            title: message,
+            message,
+            detail: input.incoming.fingerprint
+                ? t("launcher.dialog.publisherKey.signed", values)
+                : t("launcher.dialog.publisherKey.unsigned", values),
+            buttons: [t("launcher.dialog.installAnyway"), t("common.cancel")],
+            defaultId: 1,
             cancelId: 1,
             noLink: true,
         });

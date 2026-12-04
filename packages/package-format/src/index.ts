@@ -34,11 +34,27 @@ export const PLAYER_PACKAGE_FILE_MAX = 100_000;
 
 const MAGIC_PREFIX = Uint8Array.from([0x4e, 0x4c, 0x47, 0x41, 0x4d, 0x45, 0x00]); // "NLGAME\0"
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+export const PLAYER_PACKAGE_SIGNATURE_ALGORITHM = "ed25519";
+export const PLAYER_PACKAGE_PUBLIC_KEY_BYTES = 32;
+export const PLAYER_PACKAGE_SIGNATURE_BYTES = 64;
 
 export type PlayerPackageFileEntry = {
     path: string;
     size: number;
     sha256: string;
+};
+
+/**
+ * An optional publisher signature over {@link playerPackageSignatureStatement}. Both values are
+ * unpadded base64url: the raw 32-byte Ed25519 public key and the raw 64-byte signature.
+ */
+export type PlayerPackageSignature = {
+    algorithm: typeof PLAYER_PACKAGE_SIGNATURE_ALGORITHM;
+    publicKey: string;
+    value: string;
 };
 
 export type PlayerPackageIndex = {
@@ -48,6 +64,7 @@ export type PlayerPackageIndex = {
     createdAt: string;
     directories: string[];
     files: PlayerPackageFileEntry[];
+    signature?: PlayerPackageSignature;
 };
 
 export type PlayerPackageFileLocation = PlayerPackageFileEntry & {
@@ -136,7 +153,9 @@ function validateIndex(value: unknown, bodyLength: number | null): PlayerPackage
         throw new PlayerPackageError("corrupt_index", "The package index has an invalid gameId");
     }
     const createdAt = value.createdAt;
-    if (typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt))) {
+    if (typeof createdAt !== "string"
+        || CONTROL_CHARACTERS.test(createdAt)
+        || !Number.isFinite(Date.parse(createdAt))) {
         throw new PlayerPackageError("corrupt_index", "The package index has an invalid createdAt");
     }
     const directories = readDirectories(value.directories);
@@ -165,6 +184,7 @@ function validateIndex(value: unknown, bodyLength: number | null): PlayerPackage
             );
         }
     }
+    const signature = readSignature(value.signature);
     return {
         format: PLAYER_PACKAGE_FORMAT,
         version: PLAYER_PACKAGE_FORMAT_VERSION,
@@ -172,7 +192,62 @@ function validateIndex(value: unknown, bodyLength: number | null): PlayerPackage
         createdAt,
         directories,
         files,
+        ...(signature ? { signature } : {}),
     };
+}
+
+/**
+ * Shape-check the signature field. Whether the signature verifies is a crypto question answered by
+ * `verifyPlayerPackageSignature` in `./node`; this only makes sure there is something to verify.
+ * An unknown algorithm is a newer package, not an unsigned one: treating it as unsigned would let
+ * anyone downgrade a signed package by renaming the algorithm.
+ */
+function readSignature(value: unknown): PlayerPackageSignature | null {
+    if (value === undefined) {
+        return null;
+    }
+    if (!isRecord(value)) {
+        throw new PlayerPackageError("bad_signature", "The package signature is not an object");
+    }
+    if (value.algorithm !== PLAYER_PACKAGE_SIGNATURE_ALGORITHM) {
+        throw new PlayerPackageError(
+            "unsupported_version",
+            "This package is signed with an algorithm this Player does not know",
+        );
+    }
+    const publicKey = value.publicKey;
+    const signature = value.value;
+    if (!isBase64UrlOfLength(publicKey, PLAYER_PACKAGE_PUBLIC_KEY_BYTES)
+        || !isBase64UrlOfLength(signature, PLAYER_PACKAGE_SIGNATURE_BYTES)) {
+        throw new PlayerPackageError("bad_signature", "The package signature is malformed");
+    }
+    return { algorithm: PLAYER_PACKAGE_SIGNATURE_ALGORITHM, publicKey, value: signature };
+}
+
+function isBase64UrlOfLength(value: unknown, bytes: number): value is string {
+    return typeof value === "string"
+        && value.length === Math.ceil((bytes * 4) / 3)
+        && BASE64URL_PATTERN.test(value);
+}
+
+/**
+ * The bytes a publisher signs: one line per fact, in index order. Paths, the gameId and createdAt
+ * carry no control characters (the index validator rejects them), so joining with newlines is
+ * unambiguous and the Kotlin and Swift readers rebuild the same bytes without canonical JSON.
+ * The signature field itself is not part of it, so a finished package can be signed afterwards by
+ * rewriting only its trailing index.
+ */
+export function playerPackageSignatureStatement(
+    index: Pick<PlayerPackageIndex, "gameId" | "createdAt" | "directories" | "files">,
+): Uint8Array {
+    const lines = [
+        `${PLAYER_PACKAGE_FORMAT}/${PLAYER_PACKAGE_FORMAT_VERSION} signature`,
+        `gameId ${index.gameId}`,
+        `createdAt ${index.createdAt}`,
+        ...index.directories.map(directory => `directory ${directory}`),
+        ...index.files.map(file => `file ${file.sha256} ${file.size} ${file.path}`),
+    ];
+    return new TextEncoder().encode(`${lines.join("\n")}\n`);
 }
 
 function readDirectories(value: unknown): string[] {

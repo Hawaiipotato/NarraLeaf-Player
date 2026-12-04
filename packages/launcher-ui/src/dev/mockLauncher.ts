@@ -53,6 +53,7 @@ function game(partial: Partial<LibraryGame> & Pick<LibraryGame, "gameId" | "titl
         latestSaveId: null,
         latestLine: null,
         latestSpeaker: null,
+        signer: null,
         iconUrls: {},
         ...partial,
     };
@@ -75,6 +76,7 @@ export function installMockLauncher(): void {
             latestSaveAt: hoursAgo(2),
             latestSaveId: "@autosave.0",
             latestSpeaker: "Iris",
+            signer: { fingerprint: "B692 B234 BEE2 409D 105C 1BD0 E4F9 7B06" },
             latestLine: "So the clock tower has been stopped all this time. Then who has been ringing the bell every night?",
         }),
         game({

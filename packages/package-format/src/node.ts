@@ -25,6 +25,14 @@ import {
     type PlayerPackageIndex,
 } from "./index.js";
 import { PlayerPackageError } from "./errors.js";
+import {
+    signPlayerPackageIndex,
+    verifyPlayerPackageSignature,
+    type PlayerPackageSigner,
+    type PublisherKey,
+} from "./signing.js";
+
+export * from "./signing.js";
 
 /**
  * Filesystem side of `.nlgame`: writing a compiled game directory, reading it back, extracting it.
@@ -43,6 +51,7 @@ export type PlayerPackageWriteResult = {
     fileCount: number;
     byteLength: number;
     skippedCount: number;
+    signer: PlayerPackageSigner | null;
 };
 
 export type PlayerPackageReadResult = {
@@ -50,11 +59,15 @@ export type PlayerPackageReadResult = {
     manifest: PlayerGameManifest;
     bodyLength: number;
     byteLength: number;
+    /** Who signed the package; `null` for an unsigned one. A bad signature throws instead. */
+    signer: PlayerPackageSigner | null;
 };
 
 export type PlayerPackageExtractResult = {
     extractedCount: number;
     extractedBytes: number;
+    /** Checked again on extraction so a file swapped after `readPlayerPackage` cannot slip through. */
+    signer: PlayerPackageSigner | null;
 };
 
 export async function writePlayerPackage(input: {
@@ -62,6 +75,8 @@ export async function writePlayerPackage(input: {
     packagePath: string;
     /** Overridable so a test fixture is byte-for-byte reproducible. */
     createdAt?: string;
+    /** Sign the package with this publisher key; see `loadPublisherKey`. */
+    signingKey?: PublisherKey;
 }): Promise<PlayerPackageWriteResult> {
     const manifest = await readSourceManifest(input.sourceDir);
     const walked = await walkSource(input.sourceDir);
@@ -90,7 +105,7 @@ export async function writePlayerPackage(input: {
             entries.push({ path: file.relativePath, size, sha256: hash.digest("hex") });
             byteLength += size;
         }
-        const index: PlayerPackageIndex = {
+        const unsigned: PlayerPackageIndex = {
             format: "narraleaf-player.game-package",
             version: 1,
             gameId: manifest.gameId,
@@ -98,15 +113,10 @@ export async function writePlayerPackage(input: {
             directories: walked.directories,
             files: entries,
         };
-        const indexBytes = encodePlayerPackageIndex(index);
-        if (indexBytes.byteLength > PLAYER_PACKAGE_INDEX_MAX_BYTES) {
-            throw new PlayerPackageError("corrupt_index", "The package index is too large");
-        }
-        await writeChunk(out, indexBytes);
-        const trailer = Buffer.alloc(PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
-        trailer.writeUInt32LE(indexBytes.byteLength, 0);
-        await writeChunk(out, trailer);
-        byteLength += indexBytes.byteLength + PLAYER_PACKAGE_INDEX_LENGTH_SIZE;
+        const index = input.signingKey ? signPlayerPackageIndex(unsigned, input.signingKey) : unsigned;
+        const tail = encodeTail(index);
+        await writeChunk(out, tail);
+        byteLength += tail.byteLength;
         out.end();
         await once(out, "finish");
         return {
@@ -114,6 +124,7 @@ export async function writePlayerPackage(input: {
             fileCount: entries.length,
             byteLength,
             skippedCount: walked.skippedCount,
+            signer: verifyPlayerPackageSignature(index),
         };
     } catch (error) {
         out.destroy();
@@ -126,40 +137,19 @@ export async function writePlayerPackage(input: {
 export async function readPlayerPackage(packagePath: string): Promise<PlayerPackageReadResult> {
     const handle = await fs.open(packagePath, "r");
     try {
-        const stat = await handle.stat();
-        const byteLength = stat.size;
-        if (byteLength < PLAYER_PACKAGE_BODY_OFFSET + PLAYER_PACKAGE_INDEX_LENGTH_SIZE) {
-            throw new PlayerPackageError("not_a_package", "This file is too small to be a game package");
-        }
-        const head = await readExact(handle, 0, PLAYER_PACKAGE_BODY_OFFSET);
-        const version = readPlayerPackageVersion(head);
-        if (version === null) {
-            throw new PlayerPackageError("not_a_package", "This file is not a NarraLeaf Player game package");
-        }
-        if (version > 1) {
-            throw new PlayerPackageError(
-                "unsupported_version",
-                `This package uses format version ${version}, which this Player does not read`,
-            );
-        }
-        const trailer = await readExact(handle, byteLength - PLAYER_PACKAGE_INDEX_LENGTH_SIZE, PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
-        const indexLength = trailer.readUInt32LE(0);
-        if (indexLength === 0 || indexLength > PLAYER_PACKAGE_INDEX_MAX_BYTES) {
-            throw new PlayerPackageError("corrupt_index", "The package index length is invalid");
-        }
-        const indexStart = byteLength - PLAYER_PACKAGE_INDEX_LENGTH_SIZE - indexLength;
-        if (indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
-            throw new PlayerPackageError("corrupt_index", "The package index runs past the file");
-        }
-        const bodyLength = indexStart - PLAYER_PACKAGE_BODY_OFFSET;
-        const indexBytes = await readExact(handle, indexStart, indexLength);
-        const index = decodePlayerPackageIndex(indexBytes, bodyLength);
+        const { index, indexStart, byteLength } = await readIndex(handle);
+        const signer = verifyPlayerPackageSignature(index);
         const manifestEntry = locatePlayerPackageFiles(index)
             .find(entry => entry.path === PLAYER_MANIFEST_FILENAME);
         if (!manifestEntry) {
             throw new PlayerPackageError("missing_manifest", "The package has no manifest.json");
         }
         const manifestBytes = await readExact(handle, manifestEntry.offset, manifestEntry.size);
+        if (createHash("sha256").update(manifestBytes).digest("hex") !== manifestEntry.sha256) {
+            // The signature covers the hash, not the bytes; without this the launcher would show a
+            // title the publisher never signed until extraction caught it.
+            throw new PlayerPackageError("checksum_mismatch", "Checksum mismatch for \"manifest.json\"");
+        }
         const manifest = parseManifestBytes(manifestBytes);
         if (manifest.gameId !== index.gameId) {
             throw new PlayerPackageError(
@@ -167,7 +157,7 @@ export async function readPlayerPackage(packagePath: string): Promise<PlayerPack
                 `manifest.json names "${manifest.gameId}" but the index names "${index.gameId}"`,
             );
         }
-        return { index, manifest, bodyLength, byteLength };
+        return { index, manifest, bodyLength: indexStart - PLAYER_PACKAGE_BODY_OFFSET, byteLength, signer };
     } finally {
         await handle.close();
     }
@@ -181,34 +171,8 @@ export async function extractPlayerPackage(
     const verify = options.verify !== false;
     const handle = await fs.open(packagePath, "r");
     try {
-        const stat = await handle.stat();
-        if (stat.size < PLAYER_PACKAGE_BODY_OFFSET + PLAYER_PACKAGE_INDEX_LENGTH_SIZE) {
-            throw new PlayerPackageError("not_a_package", "This file is too small to be a game package");
-        }
-        const head = await readExact(handle, 0, PLAYER_PACKAGE_BODY_OFFSET);
-        const version = readPlayerPackageVersion(head);
-        if (version === null) {
-            throw new PlayerPackageError("not_a_package", "This file is not a NarraLeaf Player game package");
-        }
-        if (version > PLAYER_PACKAGE_FORMAT_VERSION) {
-            throw new PlayerPackageError(
-                "unsupported_version",
-                `This package uses format version ${version}, which this Player does not read`,
-            );
-        }
-        const trailer = await readExact(handle, stat.size - PLAYER_PACKAGE_INDEX_LENGTH_SIZE, PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
-        const indexLength = trailer.readUInt32LE(0);
-        const indexStart = stat.size - PLAYER_PACKAGE_INDEX_LENGTH_SIZE - indexLength;
-        // Check the declared length before allocating: a crafted trailer could otherwise ask for
-        // up to 4 GiB of index bytes. `readPlayerPackage` already had this guard; extraction is a
-        // public entry point too.
-        if (indexLength === 0
-            || indexLength > PLAYER_PACKAGE_INDEX_MAX_BYTES
-            || indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
-            throw new PlayerPackageError("corrupt_index", "The package index length is invalid");
-        }
-        const indexBytes = await readExact(handle, indexStart, indexLength);
-        const index = decodePlayerPackageIndex(indexBytes, indexStart - PLAYER_PACKAGE_BODY_OFFSET);
+        const { index } = await readIndex(handle);
+        const signer = verify ? verifyPlayerPackageSignature(index) : null;
         await fs.mkdir(destinationDir, { recursive: true });
         const root = path.resolve(destinationDir);
         for (const directory of index.directories) {
@@ -244,10 +208,82 @@ export async function extractPlayerPackage(
             }
             extractedBytes += entry.size;
         }
-        return { extractedCount: index.files.length, extractedBytes };
+        return { extractedCount: index.files.length, extractedBytes, signer };
     } finally {
         await handle.close();
     }
+}
+
+/**
+ * Sign a finished package in place. Only the trailing index changes, so the body is never
+ * rewritten in memory; the work happens on a copy that replaces the original when complete, which
+ * leaves the original intact if anything fails halfway.
+ */
+export async function signPlayerPackage(packagePath: string, key: PublisherKey): Promise<PlayerPackageSigner> {
+    const read = await readPlayerPackage(packagePath);
+    const signed = signPlayerPackageIndex(read.index, key);
+    const tail = encodeTail(signed);
+    const temporary = `${packagePath}.${process.pid}.signing`;
+    await fs.copyFile(packagePath, temporary, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+    try {
+        const handle = await fs.open(temporary, "r+");
+        try {
+            const bodyEnd = PLAYER_PACKAGE_BODY_OFFSET + read.bodyLength;
+            await handle.truncate(bodyEnd);
+            await handle.write(tail, 0, tail.byteLength, bodyEnd);
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
+        await fs.rename(temporary, packagePath);
+    } catch (error) {
+        await fs.rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+    }
+    const signer = verifyPlayerPackageSignature(signed);
+    if (!signer) {
+        throw new PlayerPackageError("bad_signature", "The package was not signed");
+    }
+    return signer;
+}
+
+/** The JSON index followed by its uint32 length: everything after the body. */
+function encodeTail(index: PlayerPackageIndex): Buffer {
+    const indexBytes = encodePlayerPackageIndex(index);
+    const tail = Buffer.alloc(indexBytes.byteLength + PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
+    tail.set(indexBytes, 0);
+    tail.writeUInt32LE(indexBytes.byteLength, indexBytes.byteLength);
+    return tail;
+}
+
+/** Check the magic and trailer, then decode the index. Shared by every reader entry point. */
+async function readIndex(handle: FileHandle): Promise<{ index: PlayerPackageIndex; indexStart: number; byteLength: number }> {
+    const byteLength = (await handle.stat()).size;
+    if (byteLength < PLAYER_PACKAGE_BODY_OFFSET + PLAYER_PACKAGE_INDEX_LENGTH_SIZE) {
+        throw new PlayerPackageError("not_a_package", "This file is too small to be a game package");
+    }
+    const head = await readExact(handle, 0, PLAYER_PACKAGE_BODY_OFFSET);
+    const version = readPlayerPackageVersion(head);
+    if (version === null) {
+        throw new PlayerPackageError("not_a_package", "This file is not a NarraLeaf Player game package");
+    }
+    if (version > PLAYER_PACKAGE_FORMAT_VERSION) {
+        throw new PlayerPackageError(
+            "unsupported_version",
+            `This package uses format version ${version}, which this Player does not read`,
+        );
+    }
+    const trailer = await readExact(handle, byteLength - PLAYER_PACKAGE_INDEX_LENGTH_SIZE, PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
+    const indexLength = trailer.readUInt32LE(0);
+    const indexStart = byteLength - PLAYER_PACKAGE_INDEX_LENGTH_SIZE - indexLength;
+    // Check the declared length before allocating: a crafted trailer could otherwise ask for up to
+    // 4 GiB of index bytes.
+    if (indexLength === 0 || indexLength > PLAYER_PACKAGE_INDEX_MAX_BYTES || indexStart < PLAYER_PACKAGE_BODY_OFFSET) {
+        throw new PlayerPackageError("corrupt_index", "The package index length is invalid");
+    }
+    const indexBytes = await readExact(handle, indexStart, indexLength);
+    const index = decodePlayerPackageIndex(indexBytes, indexStart - PLAYER_PACKAGE_BODY_OFFSET);
+    return { index, indexStart, byteLength };
 }
 
 async function readSourceManifest(sourceDir: string): Promise<PlayerGameManifest> {

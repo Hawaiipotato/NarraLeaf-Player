@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Copy, FolderOpen } from "lucide-react";
+import { Copy, FolderOpen, ShieldCheck, ShieldQuestion } from "lucide-react";
 import type { LibraryGame } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
@@ -18,9 +18,9 @@ export function GameInfo(props: {
     const api = getLauncher();
     const { game } = props;
 
-    const copyId = async (): Promise<void> => {
+    const copy = async (text: string): Promise<void> => {
         try {
-            await navigator.clipboard.writeText(game.gameId);
+            await navigator.clipboard.writeText(text);
             props.notify("success", t("common.copied"));
         } catch {
             props.notify("error", t("common.copyFailed"));
@@ -70,11 +70,12 @@ export function GameInfo(props: {
                     label={t("info.fields.gameId")}
                     value={game.gameId}
                     action={
-                        <IconButton size="sm" onClick={() => void copyId()} aria-label={t("common.copy")} data-tip={t("common.copy")}>
+                        <IconButton size="sm" onClick={() => void copy(game.gameId)} aria-label={t("common.copy")} data-tip={t("common.copy")}>
                             <Copy className="h-3.5 w-3.5" />
                         </IconButton>
                     }
                 />
+                <SignatureField game={game} onCopy={text => void copy(text)} />
                 <PathField label={t("info.fields.installDir")} value={game.installDir} />
                 <PathField
                     label={t("info.fields.saveFile")}
@@ -92,6 +93,52 @@ export function GameInfo(props: {
                 />
             </div>
         </Modal>
+    );
+}
+
+/**
+ * Who signed the installed package. The fingerprint is the thing to compare with what the
+ * publisher lists, so it is shown in full and copyable; an unsigned package says plainly that its
+ * origin cannot be checked rather than looking like an error.
+ */
+function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => void }) {
+    const signer = props.game.signer;
+    if (!signer) {
+        return (
+            <div className="col-span-2 min-w-0">
+                <div className={cn("mb-1", TEXT.label)}>{t("info.fields.signature")}</div>
+                <div className={cn("flex items-center gap-1.5", TEXT.item)}>
+                    <ShieldQuestion className="h-4 w-4 shrink-0 text-fg-subtle" />
+                    {t("info.unsigned")}
+                </div>
+                <div className={cn("mt-1", TEXT.meta)}>{t("info.unsignedHelp")}</div>
+            </div>
+        );
+    }
+    return (
+        <div className="col-span-2 min-w-0">
+            <div className={cn("mb-1 flex items-center gap-1.5", TEXT.label)}>
+                {t("info.fields.signature")}
+                <span className="inline-flex items-center gap-1 text-success">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {t("info.signed")}
+                </span>
+            </div>
+            <div className="flex items-start gap-2">
+                <code className="nl-selectable-text min-w-0 flex-1 rounded-md bg-fill-subtle px-2 py-1.5 font-mono text-xs tracking-wide text-fg-muted">
+                    {signer.fingerprint}
+                </code>
+                <IconButton
+                    size="sm"
+                    onClick={() => props.onCopy(signer.fingerprint)}
+                    aria-label={t("common.copy")}
+                    data-tip={t("common.copy")}
+                >
+                    <Copy className="h-3.5 w-3.5" />
+                </IconButton>
+            </div>
+            <div className={cn("mt-1", TEXT.meta)}>{t("info.fingerprintHelp")}</div>
+        </div>
     );
 }
 

@@ -126,6 +126,11 @@ export type LibraryGame = {
      */
     latestLine: string | null;
     latestSpeaker: string | null;
+    /**
+     * The publisher key that signed the installed package, as a fingerprint a person can compare
+     * with the one the publisher lists; null for an unsigned package.
+     */
+    signer: { fingerprint: string } | null;
     iconUrls: GameIconUrls;
 };
 

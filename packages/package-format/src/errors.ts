@@ -8,6 +8,7 @@ export type PlayerPackageErrorCode =
     | "unsafe_path"
     | "duplicate_path"
     | "checksum_mismatch"
+    | "bad_signature"
     | "missing_manifest"
     | "invalid_manifest"
     | "io_error";
