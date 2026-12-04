@@ -1,9 +1,5 @@
 package cn.mewbaka.narraleaf.player.core
 
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -101,7 +97,7 @@ object PackageFormat {
             throw PlayerPackageException(PackageErrorCode.CORRUPT_INDEX, "The package index has an invalid gameId")
         }
         val createdAt = record["createdAt"].asStringOrNull()
-        if (createdAt == null || PackagePaths.hasControlCharacters(createdAt) || !isParsableDate(createdAt)) {
+        if (createdAt == null || PackagePaths.hasControlCharacters(createdAt) || IsoTime.parseMillis(createdAt) == null) {
             throw PlayerPackageException(PackageErrorCode.CORRUPT_INDEX, "The package index has an invalid createdAt")
         }
         val directories = readDirectories(record["directories"], "directories" in record)
@@ -231,19 +227,5 @@ object PackageFormat {
             }
             PackageFileEntry(path!!, size, sha256)
         }
-    }
-
-    /**
-     * Stands in for `Number.isFinite(Date.parse(value))`. JS accepts more shapes than this; every
-     * writer emits `Date#toISOString()`, which all of these accept.
-     */
-    private fun isParsableDate(value: String): Boolean {
-        val parsers: List<(String) -> Any> = listOf(
-            { Instant.parse(it) },
-            { OffsetDateTime.parse(it) },
-            { LocalDateTime.parse(it) },
-            { LocalDate.parse(it) },
-        )
-        return parsers.any { parse -> runCatching { parse(value) }.isSuccess }
     }
 }

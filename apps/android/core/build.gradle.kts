@@ -27,4 +27,6 @@ tasks.test {
     // The byte-level fixtures live at the repository root and are shared with the TS and Swift
     // readers; tests read them in place rather than copying.
     systemProperty("nl.fixtures", rootProject.file("../../fixtures").absolutePath)
+    // Files the tests write for the desktop reader to check (see apps/desktop/scripts/save-fixture.ts).
+    systemProperty("nl.crossOut", layout.buildDirectory.dir("cross").get().asFile.absolutePath)
 }
