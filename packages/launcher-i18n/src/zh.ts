@@ -18,7 +18,7 @@ export const zh = {
         loading: "正在读取…",
         done: "完成",
         confirm: "确认",
-        never: "尚未游玩",
+        never: "未游玩",
         justNow: "刚刚",
         minutesAgo: "{count} 分钟前",
         hoursAgo: "{count} 小时前",
@@ -75,7 +75,7 @@ export const zh = {
             defaultHint: "默认",
             startDetail: "从标题画面开始",
             quickStartDetail: "跳过标题画面",
-            continueNone: "还没有存档",
+            continueNone: "没有存档",
             defaultLaunchMode: "默认启动方式",
             followGlobal: "使用全局默认（{mode}）",
             startMode: "开始",
@@ -98,7 +98,7 @@ export const zh = {
         },
         drag: {
             overlay: "松开以导入游戏包",
-            onlyPackages: ".nlgame 游戏包可以导入",
+            onlyPackages: "只能导入 .nlgame 游戏包",
         },
         install: {
             imported: "已导入「{title}」",
@@ -116,14 +116,14 @@ export const zh = {
             launchFailed: "游戏无法启动",
             installFailed: "游戏包无法导入",
             loadLibrary: "游戏库无法读取",
-            unavailable: "启动器接口不可用，请从 NarraLeaf Player 打开该页面",
+            unavailable: "启动器不可用，请从 NarraLeaf Player 打开该页面",
         },
         dialog: {
             importTitle: "导入游戏包",
             importFilter: "NarraLeaf 游戏包",
             remove: {
                 title: "移除游戏",
-                message: "移除「{title}」？",
+                message: "移除「{title}」",
                 detail: "游戏文件会被删除，存档可以保留或一起删除",
                 keepSaves: "保留存档并移除",
                 deleteSaves: "同时删除存档",
@@ -134,7 +134,7 @@ export const zh = {
             },
             update: {
                 title: "更新游戏",
-                detail: "已安装 {version}，替换为 {incoming} 吗？存档保留",
+                detail: "版本 {version} → {incoming}，存档保留",
             },
             reinstall: {
                 title: "重新安装游戏",
@@ -144,11 +144,11 @@ export const zh = {
             installAnyway: "仍然安装",
             keyChanged: {
                 title: "签名密钥不一致",
-                detail: "已安装的「{title}」由指纹 {known} 签名，这个包由 {incoming} 签名，可能不是同一个发行者。替换后存档保留",
+                detail: "已安装的「{title}」由指纹 {known} 签名，该包由 {incoming} 签名，可能不是同一个发行者。替换后存档保留",
             },
             signatureRemoved: {
-                title: "这个包没有签名",
-                detail: "已安装的「{title}」带有发行者签名（指纹 {known}），这个包没有签名，无法确认来自同一个发行者。替换后存档保留",
+                title: "未签名的游戏包",
+                detail: "已安装的「{title}」带有发行者签名（指纹 {known}），该包没有签名，无法确认来自同一个发行者。替换后存档保留",
             },
             publisherKey: {
                 title: "发行者签名不一致",
@@ -156,9 +156,9 @@ export const zh = {
                 unsigned: "发行者 {publisher} 的「{knownTitle}」由指纹 {known} 签名。「{title}」使用同一个发行者 ID，但没有签名",
             },
             saveConflict: {
-                title: "这个文件夹里已有存档",
+                title: "文件夹中的现有存档",
                 detail: {
-                    other: "{count} 个游戏在两处都有存档。请选择使用哪一份，另一份会保存在备份文件夹里",
+                    other: "{count} 个游戏在两处都有存档。请选择使用哪一份，另一份保存在备份文件夹中",
                 },
                 keepTarget: "使用新位置的存档",
                 replaceTarget: "用当前存档替换",
@@ -236,7 +236,7 @@ export const zh = {
         reveal: "定位",
         signed: "已签名",
         unsigned: "未签名",
-        unsignedHelp: "这个包没有发行者签名，无法确认它的来源",
+        unsignedHelp: "该包没有发行者签名，无法确认来源",
         fingerprintHelp: "可与发行者公布的指纹核对",
     },
 
@@ -255,7 +255,7 @@ export const zh = {
         dataLocationHelp: "游戏与启动器设置存放在这里",
         saveLocation: "存档位置",
         saveLocationHelp: "所有游戏的存档文件存放在这里",
-        saveLocationUnavailable: "找不到这个文件夹，请连接对应的磁盘或改用其他位置",
+        saveLocationUnavailable: "找不到该文件夹，请连接对应的磁盘或改用其他位置",
         saveLocationChange: "更改…",
         saveLocationReset: "恢复默认",
         saveLocationDialog: "选择存档文件夹",
@@ -283,7 +283,7 @@ export const zh = {
 
     game: {
         leave: {
-            title: "回到启动器？",
+            title: "回到启动器",
             detail: "上次存档之后的进度会丢失",
             confirm: "回到启动器",
         },

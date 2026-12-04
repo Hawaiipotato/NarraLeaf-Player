@@ -35,6 +35,12 @@ describe("interface copy", () => {
         expect(offenders).toEqual([]);
     });
 
+    // Studio's help system §3c: the interface states facts and does not address the player
+    // politely, so Japanese is plain form throughout.
+    it("writes Japanese in plain form, not です・ます", () => {
+        expect(collect(ja, /(です|ます|ません|ましょう|ください)(?![\p{L}])/u)).toEqual([]);
+    });
+
     it("ends no Japanese interface string with a full stop", () => {
         const offenders = [...flattenCatalog(ja).entries()]
             .filter(([, value]) => value.trimEnd().endsWith("。"))

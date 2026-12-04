@@ -2,12 +2,15 @@
  * English source catalog.
  *
  * Every key lives here first. `zh` and `ja` may omit a key (it falls back to English at runtime),
- * but `parity.test.ts` requires them to translate all of them, and the build rejects a key this
- * file does not define.
+ * but `catalog.test.ts` requires them to translate all of them (only the `.one` plural forms are
+ * exempt), and the build rejects a key this file does not define.
  *
- * Copy rules follow Studio's help system: labels are noun phrases with no ending punctuation,
- * expectations are one short sentence, no em dash, and no text explains how the product works
- * internally.
+ * Copy rules are Studio's (`docs/help-system.md` §3 to §3c there): labels and titles are noun
+ * phrases ending in nothing, an English expectation is one short sentence ending in a full stop,
+ * Chinese and Japanese end in nothing, Japanese is plain form, no em dash, no roadmap ("yet", "for
+ * now"), no colloquialism, no "you" narrating what the product does, and no text explains how the
+ * product works inside. Each language is written for its own reader, not translated clause by
+ * clause.
  */
 export const en = {
     common: {
@@ -23,7 +26,7 @@ export const en = {
         copy: "Copy",
         copied: "Copied",
         copyFailed: "Copy failed.",
-        retry: "Try again",
+        retry: "Retry",
         loading: "Loading…",
         done: "Done",
         confirm: "Confirm",
@@ -63,7 +66,7 @@ export const en = {
             title: "No games",
             description: "Imported .nlgame packages appear here.",
             action: "Import game package",
-            dragHint: "You can also drop packages into this window.",
+            dragHint: "Packages dropped on this window are imported too.",
         },
         tile: {
             running: "Running",
@@ -87,7 +90,7 @@ export const en = {
             defaultHint: "Default",
             startDetail: "From the title screen",
             quickStartDetail: "Skip the title screen",
-            continueNone: "No saves yet",
+            continueNone: "No saves",
             defaultLaunchMode: "Default launch mode",
             followGlobal: "Global default ({mode})",
             startMode: "Start",
@@ -136,7 +139,7 @@ export const en = {
             importFilter: "NarraLeaf game package",
             remove: {
                 title: "Remove game",
-                message: "Remove {title}?",
+                message: "Remove {title}",
                 detail: "The game files will be deleted. Saves can be kept or deleted.",
                 keepSaves: "Remove and keep saves",
                 deleteSaves: "Remove and delete saves",
@@ -147,7 +150,7 @@ export const en = {
             },
             update: {
                 title: "Update game",
-                detail: "{version} is installed. Replace it with {incoming}? Saves are kept.",
+                detail: "Version {version} → {incoming}. Saves are kept.",
             },
             reinstall: {
                 title: "Reinstall game",
@@ -157,19 +160,19 @@ export const en = {
             installAnyway: "Install anyway",
             keyChanged: {
                 title: "Signed by a different publisher key",
-                detail: "The installed {title} is signed by fingerprint {known}. This package is signed by {incoming}, so it may not come from the same publisher. Saves are kept if you replace it.",
+                detail: "The installed {title} is signed by fingerprint {known}. This package is signed by {incoming}, so it may not come from the same publisher. Replacing it keeps the saves.",
             },
             signatureRemoved: {
-                title: "This package is not signed",
-                detail: "The installed {title} carries a publisher signature (fingerprint {known}). This package has none, so it cannot be traced to the same publisher. Saves are kept if you replace it.",
+                title: "Unsigned package",
+                detail: "The installed {title} carries a publisher signature (fingerprint {known}). This package has none, so it cannot be traced to the same publisher. Replacing it keeps the saves.",
             },
             publisherKey: {
-                title: "Publisher signature does not match",
+                title: "Publisher signature mismatch",
                 signed: "{knownTitle} from publisher {publisher} is signed by fingerprint {known}. {title} uses the same publisher ID but is signed by {incoming}.",
                 unsigned: "{knownTitle} from publisher {publisher} is signed by fingerprint {known}. {title} uses the same publisher ID but is not signed.",
             },
             saveConflict: {
-                title: "Saves already exist in this folder",
+                title: "Existing saves in this folder",
                 detail: {
                     one: "{count} game has saves in both places. Choose which copy to use. The other copy is kept in the backups folder.",
                     other: "{count} games have saves in both places. Choose which copy to use. The other copies are kept in the backups folder.",
@@ -178,7 +181,7 @@ export const en = {
                 replaceTarget: "Replace with current saves",
             },
             saveUnavailable: {
-                title: "The current save folder is not available",
+                title: "Current save folder unavailable",
                 detail: "{path} cannot be found, so its saves cannot be moved. The new folder's saves will be used.",
                 switch: "Switch",
             },
@@ -302,7 +305,7 @@ export const en = {
 
     game: {
         leave: {
-            title: "Return to the launcher?",
+            title: "Return to launcher",
             detail: "Progress since the last save will be lost.",
             confirm: "Return",
         },
