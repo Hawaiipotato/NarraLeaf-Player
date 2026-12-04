@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      # `typecheck` builds every workspace first, so this also proves the full build.
+      - run: yarn typecheck
+      - run: yarn test
+
+  package:
+    name: Package desktop (${{ matrix.os }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac dir
+          - os: windows-latest
+            target: --win nsis dir
+    env:
+      # No signing identity in CI; the output is for verification, not distribution.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      - name: Rebuild native modules for Electron
+        run: yarn workspace @narraleaf/player-desktop rebuild:native
+      - run: yarn build:packages
+      - name: Build and package
+        working-directory: apps/desktop
+        run: |
+          yarn electron-vite build
+          yarn electron-builder ${{ matrix.target }} --publish never
+      - name: Smoke test the packaged app
+        run: yarn workspace @narraleaf/player-desktop smoke:packaged
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: narraleaf-player-windows
+          path: apps/desktop/release/*.exe
+          retention-days: 7
+          if-no-files-found: error

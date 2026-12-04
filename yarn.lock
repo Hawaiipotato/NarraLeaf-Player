@@ -673,6 +673,8 @@ __metadata:
   dependencies:
     "@narraleaf/player-protocol": "npm:0.1.0"
     vitest: "npm:^3.2.4"
+  bin:
+    nlgame: ./dist/cli.js
   languageName: unknown
   linkType: soft
 

@@ -11,7 +11,8 @@
     "dist": "electron-vite build && electron-builder",
     "typecheck": "tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
-    "rebuild:native": "electron-builder install-app-deps"
+    "rebuild:native": "electron-builder install-app-deps",
+    "smoke:packaged": "node scripts/smoke-packaged.mjs"
   },
   "dependencies": {
     "@narraleaf/player-format": "0.1.0",
