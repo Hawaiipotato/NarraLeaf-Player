@@ -21,6 +21,8 @@ data class PackageExtractResult(
     val extractedBytes: Long,
     /** Checked again on extraction so a file swapped after [GamePackage.read] cannot slip through. */
     val signer: PackageSigner?,
+    /** The game the extracted index names, so a caller can tell it apart from the one it read. */
+    val gameId: String,
 )
 
 /**
@@ -109,7 +111,7 @@ object GamePackage {
             }
             extractedBytes += entry.size
         }
-        PackageExtractResult(index.files.size, extractedBytes, signer)
+        PackageExtractResult(index.files.size, extractedBytes, signer, index.gameId)
     }
 
     private data class IndexRead(val index: PackageIndex, val indexStart: Long, val byteLength: Long)

@@ -68,6 +68,8 @@ export type PlayerPackageExtractResult = {
     extractedBytes: number;
     /** Checked again on extraction so a file swapped after `readPlayerPackage` cannot slip through. */
     signer: PlayerPackageSigner | null;
+    /** The game the extracted index names, so a caller can tell it apart from the one it read. */
+    gameId: string;
 };
 
 export async function writePlayerPackage(input: {
@@ -208,7 +210,7 @@ export async function extractPlayerPackage(
             }
             extractedBytes += entry.size;
         }
-        return { extractedCount: index.files.length, extractedBytes, signer };
+        return { extractedCount: index.files.length, extractedBytes, signer, gameId: index.gameId };
     } finally {
         await handle.close();
     }

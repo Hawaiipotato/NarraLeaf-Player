@@ -244,9 +244,12 @@ export class GameLibrary {
         try {
             fs.mkdirSync(versionsDir, { recursive: true });
             const extracted = await extractPlayerPackage(file, stagingDir, { verify: true });
-            // The prompts above judged the signer `readPlayerPackage` saw; a file replaced while a
-            // dialog was open must not install under that judgement.
-            if ((extracted.signer?.publicKey ?? null) !== (signer?.publicKey ?? null)) {
+            // The prompts above judged the package `readPlayerPackage` saw; a file replaced while a
+            // dialog was open must not install under that judgement. The whole identity is compared,
+            // not just the key: a publisher's own key signs every game it publishes, so a key match
+            // alone would let one of its packages replace another after the player said yes.
+            if (extracted.gameId !== read.manifest.gameId
+                || (extracted.signer?.publicKey ?? null) !== (signer?.publicKey ?? null)) {
                 throw new PackageError("bad_signature", "The package changed during installation");
             }
             fs.renameSync(stagingDir, finalDir);

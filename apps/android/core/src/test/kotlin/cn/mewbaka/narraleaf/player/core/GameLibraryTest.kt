@@ -151,6 +151,27 @@ class GameLibraryTest {
     }
 
     @Test
+    fun `refuses a package swapped for another of the publisher's games while the prompt was open`() {
+        val key = TestKeys.generate()
+        install(pkg(signWith = key))
+        val file = pkg(TestPackages.manifest(version = "2.0.0"), signWith = key)
+        // What the player finds on disk once the confirm dialog is answered: another game from the
+        // same publisher, so the same key signs it.
+        val other = pkg(TestPackages.manifest(gameId = "@mewbaka/other"), signWith = key)
+        val swapping = object : InstallPrompts {
+            override fun confirmReplace(existing: InstallGameFacts, incoming: InstallGameFacts, conflict: Boolean, signature: SignatureChange): Boolean {
+                other.copyTo(file, overwrite = true)
+                return true
+            }
+            override fun confirmPublisher(incoming: InstallGameFacts, publisher: String, knownTitle: String, knownFingerprint: String) = true
+        }
+        val report = install(file, swapping) as InstallReport.Failed
+        assertEquals("invalid_argument", report.error.code)
+        assertEquals(listOf("@mewbaka/game"), library.list().map { it.gameId })
+        assertEquals("1.0.0", library.get("@mewbaka/game")!!.manifest.version)
+    }
+
+    @Test
     fun `reads a current_json written by the desktop Player`() {
         val desktop = """
             {

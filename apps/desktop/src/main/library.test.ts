@@ -237,6 +237,27 @@ describe("publisher signatures", () => {
         expect(library.list()).toEqual([]);
     });
 
+    it("refuses a package swapped for another of the publisher's games while the prompt was open", async () => {
+        const key = generatePublisherKey();
+        await library.installFile(await signed("@mewbaka/game", "1.0.0", key), recordReplace(true).prompts);
+        const packagePath = await signed("@mewbaka/game", "2.0.0", key);
+        // What the player will find on disk once the confirm dialog is answered: another game from
+        // the same publisher, so the same key signs it.
+        const other = await signed("@mewbaka/other", "1.0.0", key);
+        const prompts = {
+            confirmPublisher: unexpectedPublisherPrompt,
+            confirmReplace: async () => {
+                fs.copyFileSync(other, packagePath);
+                return true;
+            },
+        };
+        const result = await library.installFile(packagePath, prompts);
+        expect(result).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
+        // The installed game is untouched, and no directory for the swapped-in game was recorded.
+        expect(library.list().map(game => game.gameId)).toEqual(["@mewbaka/game"]);
+        expect(library.get("@mewbaka/game")?.manifest.version).toBe("1.0.0");
+    });
+
     it("reads installs from before signing as unsigned", async () => {
         await library.installFile(await buildPackage("@mewbaka/game", "1.0.0", "My Game"), recordReplace(true).prompts);
         const currentPath = path.join(library.get("@mewbaka/game")!.gameDir, "current.json");

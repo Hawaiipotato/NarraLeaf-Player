@@ -150,9 +150,11 @@ class GameLibrary(
         try {
             versionsDir.mkdirs()
             val extracted = GamePackage.extract(file, stagingDir, verify = true)
-            // The prompts judged the signer `read` saw; a file replaced while a dialog was open must
-            // not install under that judgement.
-            if (extracted.signer?.publicKey != signer?.publicKey) {
+            // The prompts judged the package `read` saw; a file replaced while a dialog was open must
+            // not install under that judgement. The whole identity is compared, not just the key: a
+            // publisher's own key signs every game it publishes, so a key match alone would let one
+            // of its packages replace another after the player said yes.
+            if (extracted.gameId != read.manifest.gameId || extracted.signer?.publicKey != signer?.publicKey) {
                 throw PlayerPackageException(PackageErrorCode.BAD_SIGNATURE, "The package changed during installation")
             }
             if (!stagingDir.renameTo(finalDir)) {
