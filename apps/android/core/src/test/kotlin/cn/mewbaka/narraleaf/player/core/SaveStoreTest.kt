@@ -171,6 +171,23 @@ class SaveStoreTest {
     }
 
     @Test
+    fun `claims only the backups that record the game's own id`() {
+        val store = registry.get("@a/b")
+        store.writeSlot("slot-1", "{}", 1)
+        val neighbour = registry.get("@a/b-extra")
+        neighbour.writeSlot("slot-1", "{}", 1)
+
+        val backups = registry.backupsDirectory.apply { mkdirs() }
+        val mine = File(backups, "a__b-2026-12-05_00-00-00-000-abc123.nlsave").also { store.exportTo(it) }
+        val theirs = File(backups, "a__b-extra-2026-12-05_00-00-00-000-def456.nlsave").also { neighbour.exportTo(it) }
+        val stray = File(backups, "notes.txt").apply { writeText("not a save") }
+
+        assertEquals(listOf(mine), registry.backupsFor("@a/b"))
+        assertEquals(listOf(theirs), registry.backupsFor("@a/b-extra"))
+        assertFalse(registry.backupsFor("@a/b").contains(stray))
+    }
+
+    @Test
     fun `reads the save file the desktop Player wrote`() {
         val fixture = File(Fixtures.root, "saves/desktop.nlsave")
         val summary = SaveFiles.validate(fixture, gameId, driver, messages)

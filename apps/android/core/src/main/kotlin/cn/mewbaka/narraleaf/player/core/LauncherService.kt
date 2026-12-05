@@ -245,10 +245,7 @@ class LauncherService(
             saves.close(gameId)
             val saveFile = saves.fileFor(gameId)
             saveFile.delete()
-            val stem = saveFile.name.removeSuffix(SaveFormat.FILE_EXTENSION)
-            saves.backupsDirectory.listFiles()
-                ?.filter { it.name.startsWith("$stem-") }
-                ?.forEach { it.delete() }
+            saves.backupsFor(gameId).forEach { it.delete() }
             savesDeleted = true
         }
         return ok(

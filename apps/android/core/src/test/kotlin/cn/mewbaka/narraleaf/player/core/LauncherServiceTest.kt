@@ -199,7 +199,10 @@ class LauncherServiceTest {
         writeSave("@mewbaka/game", "slot-1", "a")
         writeSave("@mewbaka/other", "slot-1", "b")
         service.recordLaunch("@mewbaka/game")
-        File(saves.backupsDirectory, "mewbaka__other-20240101.nlsave").apply { parentFile.mkdirs(); writeText("x") }
+        File(saves.backupsDirectory, "mewbaka__other-20240101.nlsave").apply {
+            parentFile.mkdirs()
+            saves.get("@mewbaka/other").exportTo(this)
+        }
 
         val kept = service.removeGame("@mewbaka/game", deleteSaves = false)["value"]!!.jsonObject
         assertFalse(kept["savesDeleted"]!!.jsonPrimitive.boolean)

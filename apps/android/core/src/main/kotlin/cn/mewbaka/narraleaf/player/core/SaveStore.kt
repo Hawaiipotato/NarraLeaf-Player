@@ -375,6 +375,10 @@ class SaveStoreRegistry(
 
     val backupsDirectory: File get() = File(directory, "backups")
 
+    /** The backups that belong to [gameId], by the gameId each file records rather than by its name. */
+    fun backupsFor(gameId: String): List<File> =
+        backupsDirectory.listFiles()?.filter { SaveFiles.isBackupOf(it, gameId, driver) } ?: emptyList()
+
     fun fileFor(gameId: String): File = File(directory, SaveStore.fileNameFor(gameId))
 
     fun hasFile(gameId: String): Boolean = fileFor(gameId).exists()
@@ -410,6 +414,22 @@ class SaveStoreRegistry(
 
 /** Checks on a candidate `.nlsave` that do not change it. */
 object SaveFiles {
+    /**
+     * Whether a file in the backups directory is a backup of [gameId]'s saves.
+     *
+     * Backup names start with the save file's stem, and game ids are not delimited inside that stem,
+     * so `@a/b` and `@a/b-extra` share the prefix `a__b-`. Reading the `gameId` the backup itself
+     * records keeps a game from deleting another game's backups along with its own.
+     */
+    fun isBackupOf(candidate: File, gameId: String, driver: SQLiteDriver): Boolean {
+        if (!candidate.isFile) {
+            return false
+        }
+        return runCatching {
+            driver.open(candidate.path).use { database -> readMeta(database, "gameId") == gameId }
+        }.getOrDefault(false)
+    }
+
     fun validate(candidate: File, expectedGameId: String, driver: SQLiteDriver, messages: Translator): SaveSummary {
         if (!candidate.isFile) {
             throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveNotSave"))

@@ -35,7 +35,7 @@ import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
 import { GameLibrary, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { LibraryStateStore, SettingsStore } from "./state";
-import { SaveStoreRegistry, SaveStoreError } from "./save-store";
+import { SaveStoreRegistry, SaveStoreError, isBackupOfGame } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
 import { ProgressStore } from "./progress-store";
@@ -341,11 +341,11 @@ export class AppController {
             this.saves.close(gameId);
             const savePath = this.saves.filePathFor(gameId);
             fs.rmSync(savePath, { force: true });
-            const stem = path.basename(savePath, ".nlsave");
             try {
                 for (const entry of fs.readdirSync(this.saves.backupsDirectory)) {
-                    if (entry.startsWith(`${stem}-`)) {
-                        fs.rmSync(path.join(this.saves.backupsDirectory, entry), { force: true });
+                    const backup = path.join(this.saves.backupsDirectory, entry);
+                    if (isBackupOfGame(backup, gameId)) {
+                        fs.rmSync(backup, { force: true });
                     }
                 }
             } catch {

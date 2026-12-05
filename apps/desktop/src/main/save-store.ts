@@ -588,6 +588,29 @@ export function validateSaveFile(filePath: string, expectedGameId: string): Save
     }
 }
 
+/**
+ * Whether a file in the backups directory is a backup of `gameId`'s saves.
+ *
+ * Backup names start with the save file's stem, and game ids are not delimited inside that stem, so
+ * `@a/b` and `@a/b-extra` share the prefix `a__b-`. Reading the `gameId` the backup itself records
+ * keeps a game from deleting another game's backups along with its own.
+ */
+export function isBackupOfGame(filePath: string, gameId: string): boolean {
+    let database: Database.Database;
+    try {
+        database = new Database(filePath, { readonly: true, fileMustExist: true });
+    } catch {
+        return false;
+    }
+    try {
+        return readMeta(database, "gameId") === gameId;
+    } catch {
+        return false;
+    } finally {
+        database.close();
+    }
+}
+
 function timestampForFileName(): string {
     return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").replace("Z", "");
 }
