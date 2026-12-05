@@ -42,8 +42,8 @@ class GameLibraryTest {
 
     private var counter = 0
 
-    private fun pkg(manifest: String = TestPackages.manifest(), signWith: TestKey? = null, omit: Set<String> = emptySet(), extra: Map<String, ByteArray> = emptyMap()): File =
-        TestPackages.write(File(root, "in/${counter++}.nlgame"), manifest, extra, signWith, omit)
+    private fun pkg(manifest: String = TestPackages.manifest(), signWith: TestKey? = null, omit: Set<String> = emptySet(), extra: Map<String, ByteArray> = emptyMap(), indexGameId: String? = null): File =
+        TestPackages.write(File(root, "in/${counter++}.nlgame"), manifest, extra, signWith, omit, indexGameId)
 
     private fun install(file: File, prompts: InstallPrompts = Prompts()) = library.install(file, file.name, prompts)
 
@@ -133,6 +133,31 @@ class GameLibraryTest {
         assertNull(library.get("@mewbaka/game"))
         val versions = File(root, "games/mewbaka__game/versions")
         assertTrue(versions.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun `refuses a package whose manifest names another game than its index while the prompt was open`() {
+        val key = TestKeys.generate()
+        install(pkg(signWith = key))
+        val file = pkg(TestPackages.manifest(version = "2.0.0"), signWith = key)
+        // What the player finds on disk once the confirm dialog is answered: the same key signs it
+        // and its index still names the game that was read, but its manifest belongs to another one.
+        val other = pkg(
+            TestPackages.manifest(gameId = "@mewbaka/other"),
+            signWith = key,
+            indexGameId = "@mewbaka/game",
+        )
+        val swapping = object : InstallPrompts {
+            override fun confirmReplace(existing: InstallGameFacts, incoming: InstallGameFacts, conflict: Boolean, signature: SignatureChange): Boolean {
+                other.copyTo(file, overwrite = true)
+                return true
+            }
+            override fun confirmPublisher(incoming: InstallGameFacts, publisher: String, knownTitle: String, knownFingerprint: String) = true
+        }
+        val report = install(file, swapping) as InstallReport.Failed
+        assertEquals("invalid_argument", report.error.code)
+        assertEquals(listOf("@mewbaka/game"), library.list().map { it.gameId })
+        assertEquals("1.0.0", library.get("@mewbaka/game")!!.manifest.version)
     }
 
     @Test

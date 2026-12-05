@@ -108,6 +108,19 @@ class GamePackageTest {
     }
 
     @Test
+    fun `refuses a package whose manifest names another game than its index`() {
+        val file = TestPackages.write(
+            File(root, "swapped.nlgame"),
+            signWith = TestKeys.generate(),
+            indexGameId = "@mewbaka/elsewhere",
+        )
+        // Reading rejects it already; extraction must too, or a package swapped in while a dialog
+        // was open could install files under the name the player approved.
+        assertCode(PackageErrorCode.INVALID_MANIFEST) { GamePackage.read(file) }
+        assertCode(PackageErrorCode.INVALID_MANIFEST) { GamePackage.extract(file, File(root, "out")) }
+    }
+
+    @Test
     fun `rejects a truncated package`() {
         val bytes = Fixtures.minimal.readBytes()
         val target = File(root, "truncated.nlgame").apply { writeBytes(bytes.copyOfRange(0, bytes.size - 10)) }

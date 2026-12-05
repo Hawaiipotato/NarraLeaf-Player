@@ -38,6 +38,19 @@ object GamePackage {
     fun read(file: File): PackageReadResult = open(file).use { handle ->
         val (index, indexStart, byteLength) = readIndex(handle)
         val signer = PackageSigning.verify(index)
+        val manifest = readManifest(handle, index)
+        PackageReadResult(index, manifest, indexStart - PackageFormat.BODY_OFFSET, byteLength, signer)
+    }
+
+    /**
+     * The manifest [index] names, checked the way every reader needs it.
+     *
+     * Reading and extraction must agree on which game a package carries. The index is what an
+     * install records and what extraction trusts for every other entry, so a manifest naming another
+     * game is a package that must fail here rather than after the launcher has decided on an
+     * identity.
+     */
+    private fun readManifest(handle: RandomAccessFile, index: PackageIndex): GameManifest {
         val manifestEntry = PackageFormat.locate(index).firstOrNull { it.entry.path == GameManifest.FILENAME }
             ?: throw PlayerPackageException(PackageErrorCode.MISSING_MANIFEST, "The package has no manifest.json")
         val manifestBytes = readExact(handle, manifestEntry.offset, manifestEntry.entry.size.toIntChecked())
@@ -53,7 +66,7 @@ object GamePackage {
                 "manifest.json names \"${manifest.gameId}\" but the index names \"${index.gameId}\"",
             )
         }
-        PackageReadResult(index, manifest, indexStart - PackageFormat.BODY_OFFSET, byteLength, signer)
+        return manifest
     }
 
     /**
@@ -64,6 +77,10 @@ object GamePackage {
     fun extract(file: File, destination: File, verify: Boolean = true): PackageExtractResult = open(file).use { handle ->
         val (index) = readIndex(handle)
         val signer = if (verify) PackageSigning.verify(index) else null
+        // The install records the game the index names; the files on disk must belong to that same
+        // game. Enforced here as well as in [read] so a package swapped in while a dialog was open
+        // cannot be extracted under an identity its manifest does not carry.
+        readManifest(handle, index)
         if (!destination.isDirectory && !destination.mkdirs()) {
             throw PlayerPackageException(PackageErrorCode.IO_ERROR, "Cannot create ${destination.path}")
         }

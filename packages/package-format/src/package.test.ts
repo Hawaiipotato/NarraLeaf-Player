@@ -11,8 +11,15 @@ import {
     missingPlayerRuntimeFiles,
     PLAYER_PACKAGE_BODY_OFFSET,
     readPlayerPackageVersion,
+    type PlayerPackageIndex,
 } from "./index.js";
-import { extractPlayerPackage, readPlayerPackage, writePlayerPackage } from "./node.js";
+import {
+    extractPlayerPackage,
+    generatePublisherKey,
+    readPlayerPackage,
+    signPlayerPackageIndex,
+    writePlayerPackage,
+} from "./node.js";
 import { PlayerPackageError } from "./errors.js";
 
 const manifest = {
@@ -101,6 +108,31 @@ describe("player package", () => {
         await writeFile(packagePath, bytes);
         await expect(extractPlayerPackage(packagePath, path.join(root, "tampered")))
             .rejects.toMatchObject({ code: "checksum_mismatch" });
+    });
+
+    it("refuses a package whose manifest names another game than its index", async () => {
+        const key = generatePublisherKey();
+        const packagePath = path.join(root, "game.nlgame");
+        await writePlayerPackage({ sourceDir, packagePath, signingKey: key });
+
+        // A package the same key signed: its index still names the game that was read, while its
+        // manifest belongs to another one. Extraction must not hand back files under the first
+        // game's identity.
+        const bytes = await readFile(packagePath);
+        const indexLength = bytes.readUInt32LE(bytes.byteLength - 4);
+        const indexStart = bytes.byteLength - 4 - indexLength;
+        const index = JSON.parse(
+            bytes.subarray(indexStart, indexStart + indexLength).toString("utf-8"),
+        ) as PlayerPackageIndex;
+        const resigned = signPlayerPackageIndex({ ...index, gameId: "@mewbaka/elsewhere" }, key);
+        const indexBytes = encodePlayerPackageIndex(resigned);
+        const trailer = Buffer.alloc(4);
+        trailer.writeUInt32LE(indexBytes.byteLength, 0);
+        await writeFile(packagePath, Buffer.concat([bytes.subarray(0, indexStart), indexBytes, trailer]));
+
+        await expect(readPlayerPackage(packagePath)).rejects.toMatchObject({ code: "invalid_manifest" });
+        await expect(extractPlayerPackage(packagePath, path.join(root, "swapped")))
+            .rejects.toMatchObject({ code: "invalid_manifest" });
     });
 
     it("rejects a package from a newer format version", async () => {

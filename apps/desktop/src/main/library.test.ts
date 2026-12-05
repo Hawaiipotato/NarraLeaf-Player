@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { generatePublisherKey, writePlayerPackage, type PublisherKey } from "@narraleaf/player-format/node";
+import { generatePublisherKey, signPlayerPackageIndex, writePlayerPackage, type PublisherKey } from "@narraleaf/player-format/node";
+import { encodePlayerPackageIndex, type PlayerPackageIndex } from "@narraleaf/player-format";
 import type { PlayerPaths } from "./paths";
 import {
     GameLibrary,
@@ -281,6 +282,30 @@ describe("current.json reads", () => {
     });
 });
 
+describe("package identity", () => {
+    it("refuses a package whose manifest names another game than its index while the prompt was open", async () => {
+        const key = generatePublisherKey();
+        const first = { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true };
+        await library.installFile(await buildPackage("@mewbaka/game", "1.0.0", "My Game", "Mewbaka", undefined, key), first);
+        const packagePath = await buildPackage("@mewbaka/game", "2.0.0", "My Game", "Mewbaka", undefined, key);
+        // The same key signs it and its index still names the game that was read, but its manifest
+        // belongs to another one: the key and identity checks alone would let it through.
+        const other = await buildPackage("@mewbaka/other", "1.0.0", "My Game", "Mewbaka", undefined, key);
+        await repointIndex(other, "@mewbaka/game", key);
+        const prompts = {
+            confirmPublisher: unexpectedPublisherPrompt,
+            confirmReplace: async () => {
+                fs.copyFileSync(other, packagePath);
+                return true;
+            },
+        };
+        const result = await library.installFile(packagePath, prompts);
+        expect(result).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
+        expect(library.list().map(game => game.gameId)).toEqual(["@mewbaka/game"]);
+        expect(library.get("@mewbaka/game")?.manifest.version).toBe("1.0.0");
+    });
+});
+
 async function buildPackage(
     gameId: string,
     version: string,
@@ -324,4 +349,18 @@ async function buildPackage(
         ...(signingKey ? { signingKey } : {}),
     });
     return packagePath;
+}
+
+/** Point a signed package's index at another game, re-signing it, and leave its manifest alone. */
+async function repointIndex(packagePath: string, gameId: string, key: PublisherKey): Promise<void> {
+    const bytes = await readFile(packagePath);
+    const indexLength = bytes.readUInt32LE(bytes.byteLength - 4);
+    const indexStart = bytes.byteLength - 4 - indexLength;
+    const index = JSON.parse(
+        bytes.subarray(indexStart, indexStart + indexLength).toString("utf-8"),
+    ) as PlayerPackageIndex;
+    const indexBytes = Buffer.from(encodePlayerPackageIndex(signPlayerPackageIndex({ ...index, gameId }, key)));
+    const trailer = Buffer.alloc(4);
+    trailer.writeUInt32LE(indexBytes.byteLength, 0);
+    await writeFile(packagePath, Buffer.concat([bytes.subarray(0, indexStart), indexBytes, trailer]));
 }

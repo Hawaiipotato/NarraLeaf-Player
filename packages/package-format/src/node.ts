@@ -141,28 +141,40 @@ export async function readPlayerPackage(packagePath: string): Promise<PlayerPack
     try {
         const { index, indexStart, byteLength } = await readIndex(handle);
         const signer = verifyPlayerPackageSignature(index);
-        const manifestEntry = locatePlayerPackageFiles(index)
-            .find(entry => entry.path === PLAYER_MANIFEST_FILENAME);
-        if (!manifestEntry) {
-            throw new PlayerPackageError("missing_manifest", "The package has no manifest.json");
-        }
-        const manifestBytes = await readExact(handle, manifestEntry.offset, manifestEntry.size);
-        if (createHash("sha256").update(manifestBytes).digest("hex") !== manifestEntry.sha256) {
-            // The signature covers the hash, not the bytes; without this the launcher would show a
-            // title the publisher never signed until extraction caught it.
-            throw new PlayerPackageError("checksum_mismatch", "Checksum mismatch for \"manifest.json\"");
-        }
-        const manifest = parseManifestBytes(manifestBytes);
-        if (manifest.gameId !== index.gameId) {
-            throw new PlayerPackageError(
-                "invalid_manifest",
-                `manifest.json names "${manifest.gameId}" but the index names "${index.gameId}"`,
-            );
-        }
+        const manifest = await readIndexManifest(handle, index);
         return { index, manifest, bodyLength: indexStart - PLAYER_PACKAGE_BODY_OFFSET, byteLength, signer };
     } finally {
         await handle.close();
     }
+}
+
+/**
+ * The manifest [index] names, checked the way every reader needs it.
+ *
+ * Reading and extraction must agree on which game a package carries. The index is what an install
+ * records and what extraction trusts for every other entry, so a manifest naming another game is a
+ * package that must fail here rather than after the launcher has already decided on an identity.
+ */
+async function readIndexManifest(handle: FileHandle, index: PlayerPackageIndex): Promise<PlayerGameManifest> {
+    const manifestEntry = locatePlayerPackageFiles(index)
+        .find(entry => entry.path === PLAYER_MANIFEST_FILENAME);
+    if (!manifestEntry) {
+        throw new PlayerPackageError("missing_manifest", "The package has no manifest.json");
+    }
+    const manifestBytes = await readExact(handle, manifestEntry.offset, manifestEntry.size);
+    if (createHash("sha256").update(manifestBytes).digest("hex") !== manifestEntry.sha256) {
+        // The signature covers the hash, not the bytes; without this the launcher would show a
+        // title the publisher never signed until extraction caught it.
+        throw new PlayerPackageError("checksum_mismatch", "Checksum mismatch for \"manifest.json\"");
+    }
+    const manifest = parseManifestBytes(manifestBytes);
+    if (manifest.gameId !== index.gameId) {
+        throw new PlayerPackageError(
+            "invalid_manifest",
+            `manifest.json names "${manifest.gameId}" but the index names "${index.gameId}"`,
+        );
+    }
+    return manifest;
 }
 
 export async function extractPlayerPackage(
@@ -175,6 +187,10 @@ export async function extractPlayerPackage(
     try {
         const { index } = await readIndex(handle);
         const signer = verify ? verifyPlayerPackageSignature(index) : null;
+        // The install records the game the index names; the files on disk must belong to that same
+        // game. Enforced here as well as in `readPlayerPackage` so a package swapped in while a
+        // dialog was open cannot be extracted under an identity its manifest does not carry.
+        await readIndexManifest(handle, index);
         await fs.mkdir(destinationDir, { recursive: true });
         const root = path.resolve(destinationDir);
         for (const directory of index.directories) {

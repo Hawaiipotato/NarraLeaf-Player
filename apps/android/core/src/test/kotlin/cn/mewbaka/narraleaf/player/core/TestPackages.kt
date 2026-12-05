@@ -46,6 +46,8 @@ object TestPackages {
         extra: Map<String, ByteArray> = emptyMap(),
         signWith: TestKey? = null,
         omit: Set<String> = emptySet(),
+        /** Overrides the game the index names, leaving the manifest alone; for inconsistency tests. */
+        indexGameId: String? = null,
     ): File {
         val gameId = GameManifests.parse(Json.parseToJsonElement(manifestJson)).gameId
         val files = linkedMapOf("manifest.json" to manifestJson.toByteArray())
@@ -61,7 +63,7 @@ object TestPackages {
             body.write(bytes)
             PackageFileEntry(path, bytes.size.toLong(), sha256Hex(bytes))
         }
-        var index = PackageIndex(gameId, "2026-12-02T00:00:00.000Z", directories, entries, null)
+        var index = PackageIndex(indexGameId ?: gameId, "2026-12-02T00:00:00.000Z", directories, entries, null)
         if (signWith != null) {
             index = signWith.sign(index)
         }
