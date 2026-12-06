@@ -590,9 +590,11 @@ function verifyImportSchema(database: Database.Database, version: number): void 
                     throw new Error("Invalid save column");
                 }
             }
-            if (columns.some((column) => !table.columns.some(([name]) => name === column.name)
-                && (column.notnull || column.hidden || column.dflt_value !== null))) {
-                throw new Error("Save table has an extra required column");
+            // An extra column the store never writes is only a problem when a write would fail
+            // without a value for it: NOT NULL with no default, or a generated column. One with a
+            // default still takes every insert, so an older save that carries one stays importable.
+            if (columns.some((column) => !table.columns.some(([name]) => name === column.name) && column.hidden)) {
+                throw new Error("Save table has a generated column");
             }
             const names = table.columns.map(([name]) => name);
             const indexes = database.pragma(`index_list(${table.name})`) as { name: string; unique: number; partial: number }[];
@@ -613,9 +615,40 @@ function verifyImportSchema(database: Database.Database, version: number): void 
                 `INSERT INTO ${table.name} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")}) `
                 + `ON CONFLICT(${names[0]}) DO UPDATE SET ${updates}`,
             );
+            for (const column of columns) {
+                if (table.columns.some(([name]) => name === column.name)) {
+                    continue;
+                }
+                // A nullable extra column with no default is left null by the store's inserts.
+                // One that declares a default has it evaluated on every insert, so a default that
+                // cannot be evaluated fails on the next save and must be refused here.
+                if (column.dflt_value !== null && !isUsableDefault(database, column.dflt_value)) {
+                    throw new Error("Save table has an unusable column default");
+                }
+                if (column.notnull && column.dflt_value === null) {
+                    throw new Error("Save table has an extra required column");
+                }
+            }
         }
     } catch {
         throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+    }
+}
+
+/**
+ * Whether an extra column's default can be evaluated, which is what decides if the store can
+ * still insert without naming it. `SELECT` on the expression answers that without writing: a
+ * default that overflows or divides by zero fails here, the way it would on the next save.
+ */
+function isUsableDefault(database: Database.Database, value: string | null): boolean {
+    if (value === null) {
+        return false;
+    }
+    try {
+        database.prepare(`SELECT ${value.replace(/;\s*$/, "")}`).get();
+        return true;
+    } catch {
+        return false;
     }
 }
 

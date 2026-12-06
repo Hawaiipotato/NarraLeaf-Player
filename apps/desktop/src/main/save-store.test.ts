@@ -107,7 +107,6 @@ describe("save import validation", () => {
         ["an integer slot id", { slots: `CREATE TABLE slots (${slotColumns.join(", ").replace("id TEXT PRIMARY KEY", "id INTEGER PRIMARY KEY")})` }],
         ["a non-null capture", { slots: `CREATE TABLE slots (${slotColumns.join(", ").replace("capture BLOB", "capture BLOB NOT NULL")})` }],
         ["an extra required column", { slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT NOT NULL)` }],
-        ["an extra required column with a default", { slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT NOT NULL DEFAULT 'x')` }],
         ["an extra column with a failing default", { slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT DEFAULT (abs(-9223372036854775808)))` }],
         ["an extra generated column", { slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT GENERATED ALWAYS AS (id) VIRTUAL)` }],
         ["a slot check constraint", { slots: `CREATE TABLE slots (${slotColumns.join(", ")}, CHECK (id <> 'slot-1'))` }],
@@ -117,6 +116,25 @@ describe("save import validation", () => {
     ])("rejects a schema with %s", (_name, options) => {
         const candidate = createSave(options);
         expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "corrupt" }));
+    });
+
+    it("imports a save whose extra column carries a default, and writes to it", () => {
+        const candidate = createSave({
+            slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT NOT NULL DEFAULT 'x')`,
+        });
+        const store = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "0.0.0-test");
+        store.open();
+        expect(store.importFrom(candidate).count).toBe(0);
+        store.write({
+            id: "slot-1",
+            savedGame: { meta: { lastSentence: "Hello" } },
+            capture: null,
+            metadata: null,
+            compatibility: undefined,
+            playtimeSeconds: undefined,
+        });
+        expect(store.listHeaders().map(header => header.id)).toEqual(["slot-1"]);
+        store.close();
     });
 
     it.each([
