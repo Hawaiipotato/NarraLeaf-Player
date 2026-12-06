@@ -20,6 +20,23 @@ const write = (file: string, content: string): void => {
 };
 const read = (file: string): string => fs.readFileSync(file, "utf-8");
 const list = (directory: string): string[] => (fs.existsSync(directory) ? fs.readdirSync(directory).sort() : []);
+const snapshot = (directory: string): Record<string, string | null> => {
+    const result: Record<string, string | null> = {};
+    const visit = (current: string): void => {
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            const file = path.join(current, entry.name);
+            const relative = path.relative(directory, file).split(path.sep).join("/");
+            if (entry.isDirectory()) {
+                result[`${relative}/`] = null;
+                visit(file);
+            } else {
+                result[relative] = read(file);
+            }
+        }
+    };
+    visit(directory);
+    return result;
+};
 
 beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "nlplayer-relocate-"));
@@ -106,8 +123,162 @@ describe("relocateSaves", () => {
         });
         expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T")).toThrow("disk full");
         expect(list(from)).toEqual(["a__one.nlsave", "b__two.nlsave"]);
-        expect(list(to)).toEqual(["backups"]);
-        expect(list(path.join(to, "backups"))).toEqual([]);
+        expect(list(to)).toEqual([]);
+    });
+
+    it("rolls back committed saves and backups when a later rename fails", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        write(path.join(from, "backups", "a-old.nlsave"), "old backup a");
+        write(path.join(from, "backups", "b-old.nlsave"), "old backup b");
+        write(path.join(to, "a__one.nlsave"), "target a");
+        write(path.join(to, "backups", "a-old.nlsave"), "target backup a");
+        write(path.join(to, "notes.txt"), "unrelated");
+        const originalFrom = snapshot(from);
+        const originalTo = snapshot(to);
+        const realRename = fs.renameSync;
+        let calls = 0;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            calls += 1;
+            if (calls === 4) {
+                throw new Error("rename failed");
+            }
+            realRename(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T")).toThrow("rename failed");
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual(originalTo);
+    });
+
+    it("restores replaced target saves and removes a newly created backups directory when a rename fails", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        write(path.join(from, "backups", "a-old.nlsave"), "old backup");
+        write(path.join(to, "a__one.nlsave"), "target a");
+        write(path.join(to, "b__two.nlsave"), "target b");
+        const originalFrom = snapshot(from);
+        const originalTo = snapshot(to);
+        const realRename = fs.renameSync;
+        let calls = 0;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            calls += 1;
+            if (calls === 4) {
+                throw new Error("rename failed");
+            }
+            realRename(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "replaceTarget", "T")).toThrow("rename failed");
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual(originalTo);
+    });
+
+    it("cleans up a partial copy when staging fails", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        const originalFrom = snapshot(from);
+        const originalTo = snapshot(to);
+        const realCopy = fs.copyFileSync;
+        let calls = 0;
+        vi.spyOn(fs, "copyFileSync").mockImplementation((...args: Parameters<typeof fs.copyFileSync>) => {
+            calls += 1;
+            if (calls === 2) {
+                fs.writeFileSync(args[1], "partial");
+                throw new Error("disk full");
+            }
+            realCopy(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T")).toThrow("disk full");
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual(originalTo);
+    });
+
+    it("removes a committed copy when reversing its rename fails", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        write(path.join(to, "a__one.nlsave"), "target a");
+        const originalFrom = snapshot(from);
+        const originalTo = snapshot(to);
+        const realRename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[1]) === path.join(to, "b__two.nlsave")) {
+                throw new Error("commit failed");
+            }
+            if (String(args[0]) === path.join(to, "a__one.nlsave") && String(args[1]).endsWith(".relocating")) {
+                throw new Error("reverse failed");
+            }
+            realRename(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "replaceTarget", "T"))
+            .toThrow(/commit failed.*reverse failed/);
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual(originalTo);
+    });
+
+    it("continues rollback and reports failures when a committed file cannot be removed", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        write(path.join(from, "c__three.nlsave"), "old c");
+        write(path.join(to, "b__two.nlsave"), "target b");
+        write(path.join(to, "backups", "other.nlsave"), "other backup");
+        const relocated = path.join(to, "backups", "b__two-relocated-T.nlsave");
+        const originalFrom = snapshot(from);
+        const realRename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[1]) === path.join(to, "c__three.nlsave")) {
+                throw new Error("commit failed");
+            }
+            if (String(args[0]) === relocated) {
+                throw new Error("restore failed");
+            }
+            realRename(...args);
+        });
+        const realRemove = fs.rmSync;
+        vi.spyOn(fs, "rmSync").mockImplementation((...args: Parameters<typeof fs.rmSync>) => {
+            if (String(args[0]) === relocated) {
+                throw new Error("remove failed");
+            }
+            realRemove(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T"))
+            .toThrow(/commit failed.*restore failed.*remove failed/);
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual({
+            "b__two.nlsave": "target b",
+            "backups/": null,
+            "backups/b__two-relocated-T.nlsave": "old b",
+            "backups/other.nlsave": "other backup",
+        });
+    });
+
+    it("keeps a replaced target in backups and reports a failed restore", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        write(path.join(to, "a__one.nlsave"), "target a");
+        const originalFrom = snapshot(from);
+        const replaced = path.join(to, "backups", "a__one-replaced-T.nlsave");
+        const realRename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[1]) === path.join(to, "b__two.nlsave")) {
+                throw new Error("commit failed");
+            }
+            if (String(args[0]) === replaced) {
+                throw new Error("restore failed");
+            }
+            realRename(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "replaceTarget", "T"))
+            .toThrow(/commit failed.*restore failed/);
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual({
+            "backups/": null,
+            "backups/a__one-replaced-T.nlsave": "target a",
+        });
     });
 });
 
