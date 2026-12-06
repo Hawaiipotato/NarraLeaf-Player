@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from "./save-format";
-import { isBackupOfGame, SaveStore, validateSaveFile } from "./save-store";
+import { isBackupOfGame, SaveStore, SaveStoreError, validateSaveFile } from "./save-store";
 
 let root: string;
 let backupsDir: string;
@@ -277,5 +277,41 @@ describe("isBackupOfGame", () => {
         fs.writeFileSync(stray, "not a save");
         expect(isBackupOfGame(stray, "@a/b")).toBe(false);
         expect(isBackupOfGame(path.join(backupsDir, "missing.nlsave"), "@a/b")).toBe(false);
+    });
+});
+
+describe("exportTo", () => {
+    it("refuses to export over another game's save file", () => {
+        writeSave("@a/b");
+        writeSave("@a/b-extra");
+        const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
+        store.open();
+        const victim = path.join(root, SaveStore.fileNameFor("@a/b-extra"));
+        const before = fs.readFileSync(victim);
+        expect(() => store.exportTo(victim)).toThrow(SaveStoreError);
+        expect(fs.readFileSync(victim).equals(before)).toBe(true);
+        store.close();
+    });
+
+    it("exports over its own earlier export", () => {
+        writeSave("@a/b");
+        const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
+        store.open();
+        const destination = path.join(root, "export.nlsave");
+        store.exportTo(destination);
+        expect(() => store.exportTo(destination)).not.toThrow();
+        expect(isBackupOfGame(destination, "@a/b")).toBe(true);
+        store.close();
+    });
+
+    it("exports over a file that is not a save", () => {
+        writeSave("@a/b");
+        const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
+        store.open();
+        const destination = path.join(root, "notes.txt");
+        fs.writeFileSync(destination, "not a save");
+        expect(() => store.exportTo(destination)).not.toThrow();
+        expect(isBackupOfGame(destination, "@a/b")).toBe(true);
+        store.close();
     });
 });

@@ -259,7 +259,9 @@ function parseRange(value: string | undefined, size: number): { start: number; e
     }
     if (!rawStart) {
         const suffixLength = Number(rawEnd);
-        if (!Number.isFinite(suffixLength) || suffixLength <= 0) {
+        // A suffix range on an empty file has no byte to name: `size - 1` is -1, which is not a
+        // position `createReadStream` accepts. Answer 416 like the Android host does.
+        if (!Number.isFinite(suffixLength) || suffixLength <= 0 || size === 0) {
             return "invalid";
         }
         return { start: Math.max(0, size - suffixLength), end: size - 1 };

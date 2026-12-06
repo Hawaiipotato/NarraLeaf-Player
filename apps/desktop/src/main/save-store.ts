@@ -323,6 +323,13 @@ export class SaveStore {
         if (path.resolve(destination) === path.resolve(this.filePath)) {
             throw new SaveStoreError("conflict", t("errors.savePathSelf"));
         }
+        // The save dialog lets a player pick any path, including another game's live save file.
+        // Replacing that would destroy the other game's saves, so a destination that already
+        // holds a different game's save is refused before anything is removed.
+        const owner = readSaveGameId(destination);
+        if (owner !== null && owner !== this.gameId) {
+            throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
+        }
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.rmSync(destination, { force: true });
         const literal = destination.replace(/'/g, "''");
@@ -719,16 +726,21 @@ export function validateSaveFile(filePath: string, expectedGameId: string): Save
  * keeps a game from deleting another game's backups along with its own.
  */
 export function isBackupOfGame(filePath: string, gameId: string): boolean {
+    return readSaveGameId(filePath) === gameId;
+}
+
+/** The gameId a `.nlsave` records, or `null` when the file is not a readable save. */
+export function readSaveGameId(filePath: string): string | null {
     let database: Database.Database;
     try {
         database = new Database(filePath, { readonly: true, fileMustExist: true });
     } catch {
-        return false;
+        return null;
     }
     try {
-        return readMeta(database, "gameId") === gameId;
+        return readMeta(database, "gameId");
     } catch {
-        return false;
+        return null;
     } finally {
         database.close();
     }
