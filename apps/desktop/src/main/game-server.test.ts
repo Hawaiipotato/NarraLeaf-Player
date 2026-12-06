@@ -76,6 +76,12 @@ describe("game content server", () => {
         expect(response.body).toBe("");
     });
 
+    it("refuses a suffix range on an empty file instead of reading past its end", async () => {
+        const response = await request("/empty.txt", originHost(), { Range: "bytes=-1" });
+        expect(response.status).toBe(416);
+        expect(response.headers["content-range"]).toBe("bytes */0");
+    });
+
     it("answers HEAD without a body", async () => {
         const response = await request("/assets/hello.txt", originHost(), {}, "HEAD");
         expect(response.status).toBe(200);
