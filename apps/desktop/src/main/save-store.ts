@@ -530,6 +530,95 @@ function requirePersistenceKey(value: unknown): string {
     return value;
 }
 
+function verifyImportSchema(database: Database.Database, version: number): void {
+    const tables = [
+        { name: "meta", columns: [["key", "TEXT"], ["value", "TEXT"]] },
+        {
+            name: "slots",
+            columns: [
+                ["id", "TEXT"], ["header_json", "TEXT"], ["saved_game_json", "TEXT"],
+                ["capture", "BLOB"], ["capture_mime", "TEXT"], ["updated_at", "INTEGER"],
+            ],
+        },
+        { name: "persistence", columns: [["key", "TEXT"], ["value_json", "TEXT"]] },
+    ];
+    try {
+        const otherTables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+        for (const other of otherTables.filter((entry) => !tables.some((table) => table.name === entry.name))) {
+            const tableName = other.name.replace(/"/g, '""');
+            const foreignKeys = database.pragma(`foreign_key_list("${tableName}")`) as { table: string }[];
+            if (foreignKeys.some((key) => tables.some((table) => table.name === key.table.toLowerCase()))) {
+                throw new Error("Another table refers to a save table");
+            }
+        }
+        const index = database.prepare("SELECT type, tbl_name FROM sqlite_master WHERE name = 'slots_updated_at' COLLATE NOCASE").get() as
+            | { type: string; tbl_name: string }
+            | undefined;
+        if (index && (index.type !== "index" || index.tbl_name !== "slots")) {
+            throw new Error("Invalid save index");
+        }
+        for (const table of tables) {
+            const existing = database.prepare("SELECT type, sql FROM sqlite_master WHERE name = ? COLLATE NOCASE").get(table.name) as
+                | { type: string; sql: string | null }
+                | undefined;
+            if (!existing && table.name === "persistence" && version < SAVE_SCHEMA_VERSION) {
+                continue;
+            }
+            if (existing?.type !== "table" || !existing.sql || !/^CREATE\s+TABLE\b/i.test(existing.sql)) {
+                throw new Error("Missing save table");
+            }
+            // Quoted text and comments can contain CHECK without declaring a constraint.
+            const tokens = existing.sql.match(
+                /'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\r\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_][A-Za-z_0-9$]*/g,
+            ) ?? [];
+            if (tokens.some((token) => token.toUpperCase() === "CHECK")
+                || (database.pragma(`foreign_key_list(${table.name})`) as unknown[]).length > 0
+                || database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? COLLATE NOCASE").get(table.name)) {
+                throw new Error("Save table has extra constraints");
+            }
+            const columns = database.pragma(`table_xinfo(${table.name})`) as {
+                name: string;
+                type: string;
+                notnull: number;
+                hidden: number;
+                dflt_value: string | null;
+            }[];
+            for (const [name, type] of table.columns) {
+                const column = columns.find((item) => item.name === name);
+                if (!column || column.hidden || column.type.toUpperCase() !== type
+                    || (table.name === "slots" && (name === "capture" || name === "capture_mime") && column.notnull)) {
+                    throw new Error("Invalid save column");
+                }
+            }
+            if (columns.some((column) => !table.columns.some(([name]) => name === column.name)
+                && (column.notnull || column.hidden || column.dflt_value !== null))) {
+                throw new Error("Save table has an extra required column");
+            }
+            const names = table.columns.map(([name]) => name);
+            const indexes = database.pragma(`index_list(${table.name})`) as { name: string; unique: number; partial: number }[];
+            for (const item of indexes) {
+                const indexName = item.name.replace(/"/g, '""');
+                const keys = (database.pragma(`index_xinfo("${indexName}")`) as {
+                    name: string | null;
+                    coll: string;
+                    key: number;
+                }[]).filter((entry) => entry.key);
+                if (item.partial || keys.some((key) => key.name === null)
+                    || (item.unique && (keys.length !== 1 || keys[0]?.name !== names[0] || keys[0]?.coll !== "BINARY"))) {
+                    throw new Error("Save table has an unsupported index");
+                }
+            }
+            const updates = names.slice(1).map((name) => `${name} = excluded.${name}`).join(", ");
+            database.prepare(
+                `INSERT INTO ${table.name} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")}) `
+                + `ON CONFLICT(${names[0]}) DO UPDATE SET ${updates}`,
+            );
+        }
+    } catch {
+        throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+    }
+}
+
 /** Validate a candidate `.nlsave` without modifying it. */
 export function validateSaveFile(filePath: string, expectedGameId: string): SaveSummary {
     let database: Database.Database;
@@ -551,6 +640,7 @@ export function validateSaveFile(filePath: string, expectedGameId: string): Save
         if (integrity !== "ok") {
             throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
         }
+        verifyImportSchema(database, version);
         const storedGameId = readMeta(database, "gameId");
         if (storedGameId !== expectedGameId) {
             throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
