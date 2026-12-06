@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
     buildPlayerProgressDocument,
     isSafeProgressKey,
+    isWithinPlayerProgressSize,
     normalizePlayerProgressDocument,
     PLAYER_PROGRESS_FILE_EXTENSION,
     type PlayerProgressExportResult,
@@ -21,6 +22,7 @@ import {
 
 const NO_KEY = "This build carries no progress key.";
 const INVALID_REQUEST = "The progress request is invalid.";
+const TOO_LARGE = "The progress document is larger than this Player writes.";
 
 export class ProgressStore {
     private readonly keys = new Map<string, string | null>();
@@ -57,6 +59,11 @@ export class ProgressStore {
         }
         let raw: string;
         try {
+            // Checked before the file is read: an oversized document must not reach memory.
+            const stats = fs.statSync(this.fileFor(key));
+            if (!isWithinPlayerProgressSize(stats.size)) {
+                return { outcome: "failed", document: null, error: TOO_LARGE };
+            }
             raw = fs.readFileSync(this.fileFor(key), "utf-8");
         } catch (error) {
             if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
@@ -106,7 +113,13 @@ export class ProgressStore {
             const document = buildPlayerProgressDocument(key, request, new Date().toISOString());
             // Two spaces and a trailing newline: this is an interchange document a player or a
             // support desk may open, and it is small enough that legibility costs nothing.
-            fs.writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`, "utf-8");
+            const serialised = `${JSON.stringify(document, null, 2)}\n`;
+            // Measured before anything is written, so an oversized request leaves the existing
+            // document in place instead of replacing it with a truncated one.
+            if (!isWithinPlayerProgressSize(Buffer.byteLength(serialised, "utf-8"))) {
+                return { outcome: "failed", error: TOO_LARGE };
+            }
+            fs.writeFileSync(temporary, serialised, "utf-8");
             fs.renameSync(temporary, this.fileFor(key));
             return { outcome: "written", error: null };
         } catch (error) {

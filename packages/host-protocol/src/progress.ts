@@ -59,6 +59,25 @@ export type PlayerProgressImportResult =
  * progress directory, so separators, traversal and platform-hostile names are refused rather than
  * normalized - a key that had to be repaired is not the key Studio will look for.
  */
+/**
+ * The most one progress document may hold, in bytes of its serialised form.
+ *
+ * The document is an interchange file a player or a support desk may open, and a running game
+ * states its contents. Bounding it keeps one game from filling the disk or stalling the host on a
+ * document nobody was going to read, the way the save store bounds a saved game.
+ */
+export const PLAYER_PROGRESS_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Whether a serialised document is within {@link PLAYER_PROGRESS_MAX_BYTES}.
+ *
+ * Callers check this before writing, and on the size of a file before reading it, so an
+ * oversized document never reaches memory.
+ */
+export function isWithinPlayerProgressSize(bytes: number): boolean {
+    return Number.isFinite(bytes) && bytes >= 0 && bytes <= PLAYER_PROGRESS_MAX_BYTES;
+}
+
 export function isSafeProgressKey(value: unknown): value is string {
     if (typeof value !== "string") {
         return false;
