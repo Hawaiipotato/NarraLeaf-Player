@@ -117,3 +117,44 @@ describe("progress store", () => {
         expect(fs.existsSync(progressDir)).toBe(false);
     });
 });
+
+describe("progress document size", () => {
+    it("refuses a request larger than the limit and keeps the existing document", async () => {
+        expect(store.write(installDir, request)).toEqual({ outcome: "written", error: null });
+        const file = path.join(progressDir, "com.example.sablehours.json");
+        const before = await readFile(file, "utf-8");
+        const oversized = {
+            ...request,
+            savedVariables: { blob: "x".repeat(33 * 1024 * 1024) },
+        };
+        const result = store.write(installDir, oversized);
+        expect(result.outcome).toBe("failed");
+        expect(await readFile(file, "utf-8")).toBe(before);
+    });
+
+    it("refuses to read a document larger than the limit", async () => {
+        await mkdir(progressDir, { recursive: true });
+        const file = path.join(progressDir, "com.example.sablehours.json");
+        // Valid JSON, so the size check is what refuses it rather than the parser.
+        const document = JSON.stringify({
+            schemaVersion: 1,
+            progressKey: "com.example.sablehours",
+            writtenAt: "2026-12-05T00:00:00.000Z",
+            storyId: "story-1",
+            savedVariables: { blob: "x".repeat(33 * 1024 * 1024) },
+            persistentVariables: {},
+            anchor: null,
+            visitedSceneIds: [],
+        });
+        await writeFile(file, document);
+        expect(JSON.parse(await readFile(file, "utf-8")).schemaVersion).toBe(1);
+        const result = store.read(installDir);
+        expect(result.outcome).toBe("failed");
+        expect(result.document).toBeNull();
+    });
+
+    it("still reads a document at the limit", async () => {
+        expect(store.write(installDir, request)).toEqual({ outcome: "written", error: null });
+        expect(store.read(installDir).outcome).toBe("found");
+    });
+});
