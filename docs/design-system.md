@@ -19,6 +19,8 @@
 
 Studio 把亮色块限定在 `.nl-studio` 下，因为同一份 stylesheet 也打进游戏运行时，而游戏必须保持作者设定的外观。Player 的启动器文档不加载游戏代码，因此亮色块直接作用于 `:root`。
 
+Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/android/app/src/main/res/values/themes.xml` 的亮色 `android:colorAccent`（`#2D768A`，对应 `--nl-primary-ink`）、`values-night/themes.xml` 的暗色 `android:colorAccent`（`#40A8C4`，对应 `--nl-primary`）与 `values/colors.xml` 的 `launcher_icon_leaf`（`#40A8C4`）。修改 accent token 时必须同步这几处，不要只改一处。
+
 ## 2. 颜色 token
 
 语义 token 与 Studio 完全一致，值定义在 `packages/launcher-ui/src/styles.css`。
@@ -53,9 +55,11 @@ Studio 把亮色块限定在 `.nl-studio` 下，因为同一份 stylesheet 也�
 | 文件 | 内容 |
 |---|---|
 | `controls.tsx` | `Button` / `IconButton`、`Input`、`Select`（原生 select 套 Studio 触发器外观）、`Badge`、`InfoField`、`dialogFooterButtonClass`、尺寸刻度与 `TEXT` 文字层级 |
+| `Switch`（`controls.tsx`） | Studio 的开/关切换：开启时轨道用 70% 主色，禁用时仍能看出当前状态 |
 | `Modal.tsx` | Studio `Modal` 的布局、配色与动效 |
 | `ContextMenu.tsx` | Studio 菜单：`px-3 py-1.5 text-sm` 行，悬停与键盘焦点同一种 `bg-fill`；`submenu` 项在行旁展开二级面板，右侧放不下时翻到左侧 |
-| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title` |
+| `BottomSheet.tsx` | 手机布局的底部面板 `BottomSheet` 与菜单形态 `MenuSheet`：scrim、返回、Esc 和下拖关闭 |
+| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title`；`data-tip-side` 支持 top / bottom / left / right，空间不足时翻到对侧 |
 | `Toasts.tsx` | Studio 通知卡：`surface-overlay`、左侧 2px 类型色条 |
 
 新写组件先在 Studio 找对应件照搬类名，不要自造颜色、圆角或字号。
@@ -74,6 +78,22 @@ Studio 把亮色块限定在 `.nl-studio` 下，因为同一份 stylesheet 也�
 
 同一行控件传同一个 `size`，不要再手钉高度。
 
+### 移动端触控布局
+
+手机布局按触控目标排，下面是已登记的刻度例外；桌面布局仍用上面的 28/36/40 与 §5 的 14px item，不随这些值放宽：
+
+| 场景 | 值 |
+|---|---|
+| AppBar 高度 | 56px |
+| AppBar 标题 | 18px medium |
+| AppBarButton | 48px 正方形 |
+| BottomSheet 返回行、菜单行 | 48px 行高，16px 文字 |
+| TouchRow（手机设置项） | 56px 行高，16px 标签 |
+| 手机导入 FAB | 56px |
+
+这些值只属于手机布局。桌面页面、菜单与模态继续使用控件刻度（28/36/40）和 page 密度的 item，不用触控值反推桌面尺寸。
+
+
 ## 5. 文字层级与交互态
 
 采用 Studio 的 page 密度（`TEXT`）：title 16px semibold，section 14px semibold，item 14px，label 12px `fg-muted`，meta 12px `fg-subtle`；最小字号 `text-2xs`（11px）。title、section、item 一律 `text-fg`。
@@ -84,6 +104,14 @@ Studio 把亮色块限定在 `.nl-studio` 下，因为同一份 stylesheet 也�
 - disabled：`disabled:opacity-50 disabled:cursor-not-allowed`。
 - 动效：小交互 `duration-150`，浮层 200ms（`animate-fade-in` / `animate-scale-in`）。`prefers-reduced-motion` 下压到 0.01ms。
 - 媒体例外：封面、遮罩、模态背板、封面上的状态角标保留硬编码深色，不跟随主题。
+- 媒体排版例外：小磁贴的首字用 `text-[2.5rem]`，随磁贴尺寸取字号，不进文字层级；图标变体的首字下限 11px，随容器按 `max(11px, 0.6em)` 缩放。
+- 功能性等宽文本例外：发行者指纹用 `tracking-wide` 拉开字符间距，便于逐字核对，不属于正文排版。
+
+### 游戏内展台 overlay
+
+展台 overlay（退出密码、空闲倒计时、清理进度、静音提示）注入游戏页面的 closed shadow root，拿不到启动器的 CSS 变量，因此 `apps/desktop/src/preload/game.ts` 的 `OVERLAY_CSS` 直接写与 §2 表格相等的字面值：面板 `#22242a`（`surface-overlay`，平涂）、文字 `#eef1f5` / `#9aa3ae` / `#6b7480`、白色 10% / 20% 的边框与 5% / 10% 的填充、主色 `#40a8c4`、警示 `#ccaa5c`、危险 `#da6958`。圆角用浮层 8px、控件 6px，控件高度 36px，字号只用 16 / 14 / 12 / 11。
+
+overlay 常暗，叠在游戏画面上，不跟随启动器的亮暗主题：这是已登记的主题例外。倒计时数字保留 48px，作为展台 overlay 的主信息展示例外；除此之外 overlay 不另立字号。
 
 ## 6. 文案与 i18n
 
@@ -117,8 +145,8 @@ UI 与主进程共用同一份 catalog。UI 用 `navigator.languages` 解析语�
 - 窗口无边框。左侧 240px 侧栏铺 `fill-subtle`，右侧顶部 40px 标题条 `surface-sunken`。macOS 的红绿灯落在侧栏顶部 40px 拖动区里；Windows / Linux 用原生窗口按钮叠在标题条右端，颜色随主题由主进程更新。
 - 侧栏：产品标记与版本号，分隔线，「游戏库」，「最近游玩」最多 5 个（点一下按默认方式启动，右键同磁贴菜单），底部「设置」。
 - 游戏库：头部是无边框搜索框和主按钮「导入游戏」。下面是自上而下排列的分组，每组一个标题加一张磁贴网格。网格是 60px 的正方形格子、8px 间距、`grid-auto-flow: row dense`，不同尺寸混排时由小磁贴填补空位。搜索时不分组，只平铺匹配的磁贴，并关闭拖动排序。
-- 磁贴尺寸：小 1×1、中 2×2、宽 4×2、大 4×4（格），右键菜单「磁贴大小」切换。新装的游戏有宽幅图时默认宽，否则默认中。小磁贴只画图标，名字放在提示里。
-- 磁贴画面：图铺满磁贴，名字写在底部的深色渐变遮罩上。磁贴与封面一样属于媒体例外，颜色不跟随主题。中磁贴与大磁贴优先用大幅图，宽磁贴优先用宽幅图；都没有时用强调色渐变加图标或首字。悬停时边框提一档并叠一层白色 6% 的提亮，按下缩到 97%。中及以上尺寸右上角有 `⋮`，与右键打开同一菜单。运行中的磁贴边框用成功色，中及以上尺寸左上角有「正在运行」角标，小磁贴改为右上角圆点。
+- 磁贴尺寸：小 1×1、中 2×2、宽 4×2、大 4×4（格），右键菜单「磁贴大小」切换。新装的游戏有宽幅图时默认宽，否则默认中。小磁贴只画图标，名字放在提示里；触屏布局没有悬停提示，改为在底部渐变遮罩上显示一行截断的名字。
+- 磁贴画面：图铺满磁贴，名字写在底部的深色渐变遮罩上。磁贴与封面一样属于媒体例外，颜色不跟随主题。中磁贴与大磁贴优先用大幅图，宽磁贴优先用宽幅图；都没有时用强调色渐变加图标或首字。大磁贴没有大幅图时退回宽幅图并 `object-cover`，两侧会被裁切；这属于媒体例外，游戏作者应把主体放在画面中间。悬停时边框提一档并叠一层白色 6% 的提亮，按下缩到 97%。中及以上尺寸右上角有 `⋮`，与右键打开同一菜单。运行中的磁贴边框用成功色，中及以上尺寸左上角有「正在运行」角标，小磁贴改为右上角圆点。
 - 动态磁贴：中及以上尺寸、玩过或有存档台词的磁贴会定时翻面（图面 7 秒，信息面 4.5 秒，600ms 上滑）。信息面写上次游玩时间、最新存档的说话人与台词、标题。每块磁贴按 gameId 错开首次翻面，避免整屏同时翻转。悬停时停在当前面；`prefers-reduced-motion` 或设置里关闭「动态磁贴」时只显示图面。
 - 分组：标题点一下原地改名，回车或失焦提交，Esc 取消。没有名字的分组显示「未命名分组」；只有一个分组时这行字只在悬停时出现。标题右侧 `⋯` 菜单有重命名、上移、下移。分组变空后自动消失，不需要手动删除。
 - 拖动：磁贴拖到另一块磁贴的左半或右半，插入它前面或后面，用 2px 主色竖条提示落点；拖到分组网格的空白处表示放到该组末尾；拖动时列表底部出现虚线框「拖到这里新建分组」。右键菜单「移到分组」提供同样的操作，包括新建分组，新建后直接进入改名。

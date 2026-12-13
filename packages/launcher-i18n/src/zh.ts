@@ -9,8 +9,6 @@ export const zh = {
         delete: "删除",
         refresh: "刷新",
         import: "导入",
-        export: "导出",
-        open: "打开",
         copy: "复制",
         copied: "已复制",
         copyFailed: "复制失败",
@@ -26,15 +24,6 @@ export const zh = {
     },
 
     launcher: {
-        subtitle: {
-            empty: "没有游戏",
-            games: {
-                other: "{count} 个游戏",
-            },
-            running: {
-                other: "{count} 个正在运行",
-            },
-        },
         importGame: "导入游戏",
         importing: "正在导入…",
         nav: {
@@ -52,7 +41,7 @@ export const zh = {
         empty: {
             title: "没有游戏",
             description: "导入的 .nlgame 游戏包会显示在这里",
-            action: "选择游戏包",
+            action: "导入游戏包",
             dragHint: "也可以把游戏包拖到窗口里",
         },
         tile: {
@@ -230,7 +219,7 @@ export const zh = {
             cancel: "取消",
             wrong: "密码不正确",
             locked: "尝试次数过多，请稍后再试",
-            hint: "按 {chord} 打开此提示",
+            hint: "输入展台密码退出",
         },
         cleaning: {
             title: "正在重新开始",
@@ -239,7 +228,7 @@ export const zh = {
         },
         muted: "操作后开启声音",
         errors: {
-            pinRequired: "请先在设置里设置展台密码",
+            pinRequired: "开始展台模式前，请先在展台模式页设置退出密码",
             pinInvalid: "密码长度需为 {min} 到 {max} 个字符",
             settingsInvalid: "展台设置无效",
             sessionRunning: "展台模式正在运行，退出后才能修改这些设置",
@@ -250,9 +239,6 @@ export const zh = {
     info: {
         title: "游戏信息",
         fields: {
-            title: "标题",
-            author: "作者",
-            version: "版本",
             status: "状态",
             gameId: "游戏标识",
             installedAt: "安装时间",
@@ -277,7 +263,6 @@ export const zh = {
 
     settings: {
         title: "设置",
-        subtitle: "启动器行为与数据位置",
         defaultLaunchMode: "默认启动方式",
         defaultLaunchModeHelp: "点击游戏磁贴时使用。快速开始会跳过标题页",
         appearance: "外观",
@@ -324,14 +309,15 @@ export const zh = {
             passwordSetAction: "设置密码…",
             passwordChangeAction: "修改…",
             passwordRemove: "删除",
+            passwordRemoveDialogTitle: "删除展台密码",
+            passwordRemoveDialogHelp: "删除后需要重新设置密码才能开始展台模式",
             passwordDialogTitle: "展台密码",
-            passwordDialogHelp: "4 到 32 个字符，不要让玩家知道",
+            passwordDialogHelp: "4 到 32 个字符，请勿告知玩家",
             passwordField: "密码",
             passwordConfirm: "再次输入密码",
             passwordMismatch: "两次输入的密码不一致",
             passwordSaved: "展台密码已设置",
             passwordRemoved: "展台密码已删除",
-            groupStart: "启动",
             groupAccess: "访问",
             groupSystem: "系统",
             idleReset: "无操作重置",
@@ -375,6 +361,8 @@ export const zh = {
             summaryClearSaves: "清除存档",
             summaryClearProgress: "清除进度",
             summaryMuted: "启动静音",
+            summaryAlwaysMuted: "始终静音",
+            summarySeparator: "，",
         },
     },
 
@@ -403,7 +391,6 @@ export const zh = {
         gameRunningDelete: "游戏正在运行，存档无法删除",
         gameRunningImport: "游戏正在运行，存档无法导入",
         saveReadFailed: "存档无法读取",
-        saveWriteFailed: "存档无法写入",
         exportFailed: "存档无法导出",
         importFailed: "存档无法导入",
         cancelled: "已取消安装",
@@ -425,7 +412,6 @@ export const zh = {
         saveNewer: "存档来自更新版本的 Player",
         saveNotSave: "该文件不是 NarraLeaf 存档",
         saveCorrupt: "存档文件已损坏",
-        saveImportConflict: "游戏正在运行，存档无法导入",
         saveBackupFailed: "当前存档无法备份",
     },
 } satisfies LocaleMessages;

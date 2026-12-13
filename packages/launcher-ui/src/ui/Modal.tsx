@@ -43,6 +43,9 @@ export function Modal(props: {
     return <DesktopModal {...props} />;
 }
 
+const FOCUSABLE_SELECTOR =
+    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function DesktopModal(props: {
     title: string;
     onClose: () => void;
@@ -53,13 +56,45 @@ function DesktopModal(props: {
 }) {
     const panelRef = useRef<HTMLDivElement | null>(null);
     const pressStartedOnBackdrop = useRef(false);
+    const previousRef = useRef<HTMLElement | null>(null);
     const { onClose } = props;
+
+    // Capture the opener during the first render: a child with `autoFocus` has already taken the
+    // focus by the time effects run, and that child disappears with the dialog.
+    if (previousRef.current === null) {
+        previousRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent): void => {
             if (event.key === "Escape") {
                 event.stopPropagation();
                 onClose();
+                return;
+            }
+            if (event.key !== "Tab") {
+                return;
+            }
+            // Keep Tab inside the dialog: the page behind it is inert, so a focus that walks out
+            // of the panel would be lost. Wrap at both ends, including from the panel itself.
+            const panel = panelRef.current;
+            if (!panel) {
+                return;
+            }
+            const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+                .filter(element => element.getClientRects().length > 0);
+            if (focusable.length === 0) {
+                event.preventDefault();
+                panel.focus();
+                return;
+            }
+            const first = focusable[0]!;
+            const last = focusable[focusable.length - 1]!;
+            const active = document.activeElement;
+            const inside = active !== null && panel.contains(active);
+            if (event.shiftKey ? !inside || active === first || active === panel : !inside || active === last) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
             }
         };
         window.addEventListener("keydown", onKeyDown);
@@ -67,9 +102,12 @@ function DesktopModal(props: {
     }, [onClose]);
 
     useEffect(() => {
-        const previous = document.activeElement as HTMLElement | null;
         panelRef.current?.focus();
-        return () => previous?.focus?.();
+        return () => {
+            if (previousRef.current?.isConnected) {
+                previousRef.current.focus();
+            }
+        };
     }, []);
 
     return createPortal(
@@ -103,13 +141,14 @@ function DesktopModal(props: {
                     <button
                         type="button"
                         onClick={onClose}
-                        className="ml-auto cursor-default rounded-md p-1 transition-colors hover:bg-fill"
+                        className="nl-focus-ring ml-auto cursor-default rounded-md p-1 transition-colors hover:bg-fill"
                         aria-label={t("common.close")}
+                        data-tip={t("common.close")}
                     >
                         <X className="h-5 w-5 text-fg-muted" strokeWidth={2} />
                     </button>
                 </div>
-                <div className={cn("min-h-0 flex-1 overflow-y-auto px-6 py-4 text-fg", props.bodyClassName)}>
+                <div className={cn("nl-scroll-lane min-h-0 flex-1 overflow-y-auto px-6 py-4 text-fg", props.bodyClassName)}>
                     {props.children}
                 </div>
                 {props.footer ? (

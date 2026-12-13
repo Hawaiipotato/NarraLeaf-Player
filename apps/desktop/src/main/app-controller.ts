@@ -82,6 +82,27 @@ const GAME_WINDOW_DEFAULTS = {
     minHeight: 450,
 };
 
+/**
+ * The launcher window's chrome colours. The main process cannot read CSS custom properties, so
+ * these are copied literals; they must stay equal to the tokens in
+ * `packages/launcher-ui/src/styles.css` (listed in `docs/design-system.md` §2).
+ */
+const WINDOW_CHROME = {
+    dark: {
+        surface: "#0f1115",       // `--nl-surface`
+        surfaceSunken: "#0b0d12", // `--nl-surface-sunken`
+        fgMuted: "#9aa3ae",       // `--nl-fg-muted`
+    },
+    light: {
+        surface: "#eef0f4",       // `--nl-surface`
+        surfaceSunken: "#e3e6ec", // `--nl-surface-sunken`
+        fgMuted: "#5a6472",       // `--nl-fg-muted`
+    },
+} as const;
+
+/** `--nl-titlebar-height` in the launcher's styles.css. */
+const TITLEBAR_HEIGHT = 40;
+
 export class AppController {
     readonly paths: PlayerPaths;
     readonly library: GameLibrary;
@@ -201,14 +222,14 @@ export class AppController {
     }
 
     private launcherBackgroundColor(): string {
-        return nativeTheme.shouldUseDarkColors ? "#0f1115" : "#eef0f4";
+        const chrome = nativeTheme.shouldUseDarkColors ? WINDOW_CHROME.dark : WINDOW_CHROME.light;
+        return chrome.surface;
     }
 
     /** The title strip is `surface-sunken` with `fg-muted` glyphs; see the launcher's styles.css. */
     private launcherTitleBarOverlay(): Electron.TitleBarOverlayOptions {
-        return nativeTheme.shouldUseDarkColors
-            ? { color: "#0b0d12", symbolColor: "#9aa3ae", height: 40 }
-            : { color: "#e3e6ec", symbolColor: "#5a6472", height: 40 };
+        const chrome = nativeTheme.shouldUseDarkColors ? WINDOW_CHROME.dark : WINDOW_CHROME.light;
+        return { color: chrome.surfaceSunken, symbolColor: chrome.fgMuted, height: TITLEBAR_HEIGHT };
     }
 
     focusLauncher(): void {
@@ -348,7 +369,8 @@ export class AppController {
                 t("launcher.dialog.remove.deleteSaves"),
                 t("common.cancel"),
             ],
-            defaultId: 0,
+            // Enter is not the way to remove a game: the safe answer is the default.
+            defaultId: 2,
             cancelId: 2,
             noLink: true,
         });

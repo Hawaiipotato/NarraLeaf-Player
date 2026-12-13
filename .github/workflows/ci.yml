@@ -2,10 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
   workflow_dispatch:
 
+# One run per ref; a new push cancels the previous one.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,8 +15,11 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: Typecheck and test
+  # The gate is split so a red check and a red test are distinguishable at a
+  # glance and can be re-run on their own. `verify` below is the single status
+  # branch protection and release work should wait on.
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -26,21 +30,56 @@ jobs:
       - run: corepack enable
       - run: yarn install --immutable
       # `typecheck` builds every workspace first, so this also proves the full build.
-      - run: yarn typecheck
-      - run: yarn test
+      - name: Typecheck
+        run: yarn typecheck
+      - name: Style ratchet
+        run: yarn style:ratchet
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      # The workspace packages resolve to dist/, so build them before the tests
+      # that import them. `checks` builds everything, but this job must stand alone.
+      - name: Build workspace packages
+        run: yarn build:packages
+      - name: Unit tests
+        run: yarn test
+
+  verify:
+    name: Verify
+    if: ${{ always() }}
+    needs: [checks, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checks and tests passed
+        shell: bash
+        run: |
+          echo "checks: ${{ needs.checks.result }}, test: ${{ needs.test.result }}"
+          test "${{ needs.checks.result }}" = success
+          test "${{ needs.test.result }}" = success
 
   package:
-    name: Package desktop (${{ matrix.os }})
-    needs: check
+    name: Package desktop (${{ matrix.name }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - name: macos-arm64
+            os: macos-latest
             target: --mac dir
-          - os: windows-latest
+          - name: windows-x64
+            os: windows-latest
             target: --win nsis dir
     env:
       # No signing identity in CI; the output is for verification, not distribution.
@@ -66,7 +105,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: narraleaf-player-windows
+          name: narraleaf-player-windows-x64
           path: apps/desktop/release/*.exe
           retention-days: 7
           if-no-files-found: error

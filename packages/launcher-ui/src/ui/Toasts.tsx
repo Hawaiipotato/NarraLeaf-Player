@@ -22,7 +22,8 @@ const ICON = {
 
 /**
  * Corner notifications, the card Studio's notification stack draws: an opaque overlay surface with a
- * two-pixel left stripe and an icon in the type colour. Under the title strip, top right.
+ * two-pixel left stripe and an icon in the type colour. Bottom right, clear of the library header
+ * and its import action.
  *
  * In the phone layout they are snackbars along the bottom edge, lifted over the import button
  * when it is on screen, newest at the bottom, within reach of the thumb that dismisses them.
@@ -34,7 +35,7 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
             className={cn(
                 "pointer-events-none fixed z-[80] flex flex-col gap-2",
                 placement === "corner"
-                    ? "right-4 top-[calc(var(--nl-titlebar-height)+1rem)] w-96 max-w-[calc(100vw-2rem)]"
+                    ? "bottom-4 right-4 w-96 max-w-[calc(100vw-2rem)]"
                     : cn("inset-x-4 mx-auto max-w-xl", placement === "aboveFab" ? "bottom-[calc(6rem+var(--nl-inset-bottom))]" : "bottom-[calc(1rem+var(--nl-inset-bottom))]"),
             )}
             aria-live="polite"
@@ -58,9 +59,10 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
                         </p>
                         <button
                             type="button"
-                            className="-mr-1 -mt-1 grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg"
+                            className="nl-focus-ring -mr-1 -mt-1 grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg"
                             onClick={() => props.onDismiss(item.id)}
                             aria-label={t("common.close")}
+                            data-tip={t("common.close")}
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>

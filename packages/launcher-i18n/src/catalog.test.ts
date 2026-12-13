@@ -59,7 +59,7 @@ describe("translator", () => {
     it("interpolates and pluralizes", () => {
         const zhTranslator = createTranslator("zh");
         expect(zhTranslator.t("saves.slot.autoSave", { index: 2 })).toBe("自动存档 2");
-        expect(zhTranslator.tn("launcher.subtitle.games", 3)).toBe("3 个游戏");
+        expect(zhTranslator.tn("launcher.tile.saveCount", 3)).toBe("3 个存档");
         const enTranslator = createTranslator("en");
         expect(enTranslator.tn("saves.count", 1)).toBe("1 save");
         expect(enTranslator.tn("saves.count", 4)).toBe("4 saves");

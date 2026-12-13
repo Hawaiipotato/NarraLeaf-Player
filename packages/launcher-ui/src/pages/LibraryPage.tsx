@@ -16,7 +16,7 @@ import { Tile, TILE_CELL, TILE_GAP, type DropSide } from "../components/Tile";
 import { ContextMenu, type MenuEntry } from "../ui/ContextMenu";
 import { MenuSheet } from "../ui/BottomSheet";
 import { useBackLayer } from "../ui/backStack";
-import { Button, Input } from "../ui/controls";
+import { Button, Input, TEXT } from "../ui/controls";
 import { cn } from "../ui/cn";
 import { PRODUCT_MARK_SRC } from "../layout/AppShell";
 import { AppBar, AppBarButton, BackButton } from "../layout/MobileShell";
@@ -247,7 +247,7 @@ export function LibraryPage(props: {
                             placeholder={t("launcher.search.placeholder")}
                             aria-label={t("launcher.search.placeholder")}
                             enterKeyHint="search"
-                            className="h-12 min-w-0 flex-1 cursor-text bg-transparent px-1 text-base text-fg placeholder-fg-subtle outline-none"
+                            className="h-12 min-w-0 flex-1 cursor-text border border-transparent bg-transparent px-1 text-base text-fg placeholder-fg-subtle outline-none focus:border-primary"
                         />
                         {query ? (
                             <AppBarButton onClick={() => setQuery("")} aria-label={t("launcher.search.clear")}>
@@ -291,7 +291,7 @@ export function LibraryPage(props: {
                             onRightIconClick={query ? () => setQuery("") : undefined}
                             // Borderless until focused, as in Studio: a box spanning the header would
                             // compete with the grid for attention.
-                            className="border-transparent bg-transparent focus:border-edge-strong"
+                            className="border-transparent bg-transparent"
                         />
                     </div>
                     <Button size="sm" variant="primary" onClick={props.onImport} disabled={props.installing}>
@@ -301,7 +301,7 @@ export function LibraryPage(props: {
                 </div>
             )}
 
-            <div className={cn("min-h-0 flex-1 overflow-y-auto", touch ? "px-4 pb-[calc(6rem+var(--nl-inset-bottom))] pt-1" : "-mx-1 px-1 pb-1 pt-1")}>
+            <div className={cn("nl-scroll-lane min-h-0 flex-1 overflow-y-auto", touch ? "px-4 pb-[calc(6rem+var(--nl-inset-bottom))] pt-1" : "-mx-1 px-1 pb-1 pt-1")}>
                 <div ref={setGridElement}>
                     {searching ? (
                         matches.length === 0 ? (
@@ -414,8 +414,8 @@ export function LibraryPage(props: {
                     onClick={props.onImport}
                     disabled={props.installing}
                     className={cn(
-                        "fixed bottom-[calc(1rem+var(--nl-inset-bottom))] right-4 z-30 flex h-14 cursor-default items-center gap-2 rounded-2xl bg-primary px-5",
-                        "text-sm font-medium text-on-primary shadow-lg shadow-black/30 transition active:brightness-110 disabled:opacity-60",
+                        "nl-focus-ring fixed bottom-[calc(1rem+var(--nl-inset-bottom))] right-4 z-30 flex h-14 cursor-default items-center gap-2 rounded-full bg-primary px-5",
+                        "text-sm font-medium text-on-primary shadow-lg shadow-black/30 transition active:brightness-110 disabled:opacity-50",
                     )}
                 >
                     {props.installing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Plus className="h-5 w-5" />}
@@ -501,6 +501,11 @@ function GroupHeading(props: {
                     onChange={event => setDraft(event.target.value)}
                     onBlur={() => props.onCommit(draft)}
                     onKeyDown={event => {
+                        // While an IME is composing, the keys are its own: Enter confirms the
+                        // candidate list, not the group name.
+                        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+                            return;
+                        }
                         if (event.key === "Enter") {
                             event.preventDefault();
                             props.onCommit(draft);
@@ -521,8 +526,7 @@ function GroupHeading(props: {
                 type="button"
                 onClick={props.onEdit}
                 className={cn(
-                    "min-w-0 cursor-default truncate rounded-md px-1 py-0.5 text-left text-sm transition-colors hover:bg-fill",
-                    named ? "text-fg-muted hover:text-fg" : "text-fg-subtle",
+                    "nl-focus-ring min-w-0 cursor-default truncate rounded-md px-1 py-0.5 text-left text-sm text-fg transition-colors hover:bg-fill",
                     !named && props.soleGroup && "opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
                 )}
                 data-tip={t("launcher.group.rename")}
@@ -533,7 +537,7 @@ function GroupHeading(props: {
                 type="button"
                 onClick={props.onMenu}
                 className={cn(
-                    "cursor-default rounded-md text-fg-subtle transition-opacity hover:bg-fill hover:text-fg",
+                    "nl-focus-ring cursor-default rounded-md text-fg-subtle transition-opacity hover:bg-fill hover:text-fg",
                     props.touch ? "p-2.5" : "p-1 opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
                 )}
                 aria-label={t("launcher.group.actions")}
@@ -550,7 +554,7 @@ function EmptyLibrary(props: { installing: boolean; dragAndDrop: boolean; onImpo
     return (
         <div className="flex h-full min-h-0 flex-col items-center justify-center gap-8 px-6 pb-10 text-center">
             <div>
-                <h1 className="m-0 text-xl font-medium text-fg">{t("launcher.empty.title")}</h1>
+                <h1 className={cn("m-0", TEXT.title)}>{t("launcher.empty.title")}</h1>
                 <p className="m-0 mt-2 text-sm text-fg-muted">{t("launcher.empty.description")}</p>
             </div>
             <button

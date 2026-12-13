@@ -26,7 +26,7 @@ export function GameSheet(props: {
                 <GameArt game={game} variant="icon" className="h-12 w-12 shrink-0 rounded-lg text-xl" />
                 <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-base font-medium text-fg">{game.title}</span>
+                        <span className="truncate text-base font-semibold text-fg">{game.title}</span>
                         {props.running ? <Badge tone="success">{t("launcher.tile.running")}</Badge> : null}
                     </div>
                     <div className="truncate text-sm text-fg-muted">{game.author} · {game.version}</div>
@@ -43,7 +43,7 @@ export function GameSheet(props: {
                             props.onClose();
                         }}
                         className={cn(
-                            "flex min-w-0 cursor-default flex-col items-center gap-1 rounded-xl px-1 py-3 transition",
+                            "nl-focus-ring flex min-w-0 cursor-default flex-col items-center gap-1 rounded-md px-1 py-3 transition",
                             "disabled:opacity-40 [&_svg]:h-5 [&_svg]:w-5",
                             entry.emphasis ? "bg-primary text-on-primary active:brightness-110" : "bg-fill text-fg active:bg-fill-strong",
                         )}

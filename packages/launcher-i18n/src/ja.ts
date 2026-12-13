@@ -9,8 +9,6 @@ export const ja = {
         delete: "削除",
         refresh: "更新",
         import: "インポート",
-        export: "エクスポート",
-        open: "開く",
         copy: "コピー",
         copied: "コピーした",
         copyFailed: "コピーできなかった",
@@ -26,15 +24,6 @@ export const ja = {
     },
 
     launcher: {
-        subtitle: {
-            empty: "ゲームなし",
-            games: {
-                other: "{count} 本のゲーム",
-            },
-            running: {
-                other: "{count} 本を実行中",
-            },
-        },
         importGame: "ゲームをインポート",
         importing: "インポート中…",
         nav: {
@@ -52,7 +41,7 @@ export const ja = {
         empty: {
             title: "ゲームがない",
             description: "インポートした .nlgame パッケージがここに表示される",
-            action: "ゲームパッケージを選ぶ",
+            action: "ゲームパッケージをインポート",
             dragHint: "ウィンドウにドロップしたパッケージも追加される",
         },
         tile: {
@@ -230,7 +219,7 @@ export const ja = {
             cancel: "キャンセル",
             wrong: "パスワードが正しくない",
             locked: "試行回数が多すぎる。しばらく待つ",
-            hint: "{chord} でこの画面を開ける",
+            hint: "パスワードを入力すると終了できる",
         },
         cleaning: {
             title: "最初からやり直す",
@@ -239,7 +228,7 @@ export const ja = {
         },
         muted: "操作するまで音声はオフ",
         errors: {
-            pinRequired: "展示モードを始める前に設定でパスワードを設定する",
+            pinRequired: "展示モードを始める前に、展示モードのページで終了パスワードを設定する",
             pinInvalid: "パスワードは {min} から {max} 文字にする",
             settingsInvalid: "展示モードの設定が不正",
             sessionRunning: "展示モードの実行中は設定を変更できない",
@@ -250,9 +239,6 @@ export const ja = {
     info: {
         title: "ゲーム情報",
         fields: {
-            title: "タイトル",
-            author: "作者",
-            version: "バージョン",
             status: "状態",
             gameId: "ゲーム識別子",
             installedAt: "インストール日時",
@@ -277,7 +263,6 @@ export const ja = {
 
     settings: {
         title: "設定",
-        subtitle: "ランチャーの動作とデータの場所",
         defaultLaunchMode: "既定の起動方法",
         defaultLaunchModeHelp: "ゲームのタイルをクリックしたときに使う。クイックスタートはタイトル画面を飛ばす",
         appearance: "外観",
@@ -324,6 +309,8 @@ export const ja = {
             passwordSetAction: "パスワードを設定…",
             passwordChangeAction: "変更…",
             passwordRemove: "削除",
+            passwordRemoveDialogTitle: "終了パスワードを削除",
+            passwordRemoveDialogHelp: "削除すると、設定し直すまで展示モードを開始できない",
             passwordDialogTitle: "展示モードのパスワード",
             passwordDialogHelp: "4 から 32 文字。プレイヤーに知られないようにする",
             passwordField: "パスワード",
@@ -331,7 +318,6 @@ export const ja = {
             passwordMismatch: "パスワードが一致しない",
             passwordSaved: "パスワードを設定した",
             passwordRemoved: "パスワードを削除した",
-            groupStart: "開始",
             groupAccess: "アクセス",
             groupSystem: "システム",
             idleReset: "無操作リセット",
@@ -375,6 +361,8 @@ export const ja = {
             summaryClearSaves: "セーブを消去",
             summaryClearProgress: "進行状況を消去",
             summaryMuted: "起動時は消音",
+            summaryAlwaysMuted: "常に消音",
+            summarySeparator: "、",
         },
     },
 
@@ -387,7 +375,7 @@ export const ja = {
     },
 
     errors: {
-        choosePackage: ".nlgame ゲームパッケージを選ぶ",
+        choosePackage: ".nlgame 形式のゲームパッケージを選ぶ",
         readPackage: "ゲームパッケージを読み込めなかった",
         badSignature: "パッケージの署名が内容と一致しない。発行者の署名後に改変された可能性がある",
         notPackage: "NarraLeaf のゲームパッケージではない",
@@ -403,7 +391,6 @@ export const ja = {
         gameRunningDelete: "ゲームを実行中。セーブを削除できない",
         gameRunningImport: "ゲームを実行中。セーブをインポートできない",
         saveReadFailed: "セーブを読み込めなかった",
-        saveWriteFailed: "セーブを書き込めなかった",
         exportFailed: "セーブをエクスポートできなかった",
         importFailed: "セーブをインポートできなかった",
         cancelled: "インストールを取り消した",
@@ -425,7 +412,6 @@ export const ja = {
         saveNewer: "セーブは新しい Player が書き込んだもの",
         saveNotSave: "NarraLeaf のセーブファイルではない",
         saveCorrupt: "セーブファイルが壊れている",
-        saveImportConflict: "ゲームを実行中。セーブをインポートできない",
         saveBackupFailed: "現在のセーブをバックアップできなかった",
     },
 } satisfies LocaleMessages;

@@ -17,6 +17,7 @@
     "dev:desktop": "yarn build:packages && yarn workspace @narraleaf/player-desktop dev",
     "dist:desktop": "yarn build:packages && yarn workspace @narraleaf/player-desktop dist",
     "test": "yarn workspaces foreach -A -pt run test",
+    "style:ratchet": "node scripts/style-ratchet.mjs",
     "typecheck": "yarn build && yarn workspaces foreach -A -pt run typecheck"
   },
   "devDependencies": {

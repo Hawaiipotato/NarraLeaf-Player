@@ -130,12 +130,12 @@ export function SaveManager(props: {
             footer={
                 <>
                     {props.canReveal ? (
-                        <button type="button" className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`} onClick={() => void revealSave()}>
+                        <button type="button" className={cn(dialogFooterButtonClass({ variant: "secondary" }), "mr-auto nl-focus-ring")} onClick={() => void revealSave()}>
                             <FolderOpen className="h-4 w-4" />
                             {t("saves.reveal")}
                         </button>
                     ) : null}
-                    <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={props.onClose}>
+                    <button type="button" className={cn(dialogFooterButtonClass({ variant: "primary" }), "nl-focus-ring")} onClick={props.onClose}>
                         {t("common.done")}
                     </button>
                 </>
@@ -146,8 +146,12 @@ export function SaveManager(props: {
                     <GameArt game={props.game} variant="icon" className="h-8 w-8 shrink-0 rounded-md text-sm" />
                     <div className="min-w-0 flex-1">
                         <div className="truncate text-sm text-fg">{props.game.title}</div>
-                        <div className="text-xs text-fg-subtle">
-                            {slots === null ? t("saves.loading") : tn("saves.count", slots.length)}
+                        <div className={cn("text-xs", error ? "text-danger" : "text-fg-subtle")}>
+                            {error
+                                ? t("errors.saveReadFailed")
+                                : slots === null
+                                    ? t("saves.loading")
+                                    : tn("saves.count", slots.length)}
                         </div>
                     </div>
                 </div>
@@ -269,13 +273,23 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
                 ) : null}
             </div>
             {armed ? (
-                <Button size={props.touch ? "md" : "sm"} variant="danger" className="shrink-0" disabled={props.locked} onClick={props.onDelete}>
+                <Button
+                    size={props.touch ? "md" : "sm"}
+                    variant="danger"
+                    className={cn("shrink-0", props.touch && "min-h-11")}
+                    disabled={props.locked}
+                    onClick={props.onDelete}
+                >
                     {t("saves.confirmDelete")}
                 </Button>
             ) : (
                 <IconButton
                     size={props.touch ? "lg" : "sm"}
-                    className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger"
+                    className={cn(
+                        "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger",
+                        // The touch layout asks for a 44px target; the desktop keeps its 28px square.
+                        props.touch && "h-11 w-11",
+                    )}
                     disabled={props.locked}
                     onClick={() => setArmed(true)}
                     aria-label={t("common.delete")}

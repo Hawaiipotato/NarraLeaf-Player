@@ -7,14 +7,11 @@ import { cn } from "../ui/cn";
  * level and one row per setting, its name and a one-line expectation on the left and a fixed-width
  * control column on the right. `SettingsPage` and `BoothPage` both draw this way.
  */
-export function Section(props: { title: string; icon?: ReactNode; first?: boolean; className?: string; children: ReactNode }) {
+export function Section(props: { title: string; first?: boolean; className?: string; children: ReactNode }) {
     return (
         <section className={props.className}>
             <h2 className={cn("m-0 px-2 pb-1", props.first ? "pt-2" : "pt-5", TEXT.section)}>
-                <span className="inline-flex items-center gap-1.5">
-                    {props.icon ? <span className="text-fg-subtle" aria-hidden>{props.icon}</span> : null}
-                    {props.title}
-                </span>
+                {props.title}
             </h2>
             {props.children}
         </section>
@@ -27,6 +24,8 @@ export function SettingRow(props: {
     /** A badge or state marker shown beside the label. */
     labelAddon?: ReactNode;
     description?: string;
+    /** Neutral context under the description; not a warning. */
+    hint?: string | undefined;
     /** Warnings under the description, one per line. */
     note?: string | readonly string[] | undefined;
     below?: ReactNode;
@@ -41,6 +40,7 @@ export function SettingRow(props: {
                         {props.labelAddon}
                     </span>
                     {props.description ? <span className="text-xs text-fg-subtle">{props.description}</span> : null}
+                    {props.hint ? <span className="text-xs text-fg-muted">{props.hint}</span> : null}
                     {(typeof props.note === "string" ? [props.note] : props.note ?? []).map(line => (
                         <span key={line} className="text-xs text-warning">{line}</span>
                     ))}

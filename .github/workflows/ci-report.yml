@@ -1,0 +1,61 @@
+name: CI report
+
+# Reports a failed CI run on the pull request it belongs to: the failed job names
+# with links to their logs, and the run itself. The comment is updated in place
+# on later failures, so one pull request keeps one report.
+#
+# workflow_run workflows run from the default branch only, so this takes effect
+# once this file reaches main. It never checks out or runs the tested code: it
+# reads job results through the API, so a pull request from a fork cannot reach
+# the write token.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ci-report-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Comment the failed jobs on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "No pull request found for $HEAD_SHA; nothing to comment on."
+            exit 0
+          fi
+          failed=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.html_url))"')
+          if [ -z "$failed" ]; then
+            failed="- The workflow failed before any job reported a name."
+          fi
+          body=$(printf '<!-- narraleaf-player-ci-report -->\n\nCI failed on `%s`.\n\n%s\n\n[Open the run](%s)\n' \
+            "$HEAD_SHA" "$failed" "$RUN_URL")
+          existing=$(gh api "repos/$REPO/issues/$pr/comments" --paginate \
+            --jq '.[] | select(.body | contains("<!-- narraleaf-player-ci-report -->")) | .id' | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -f body="$body" >/dev/null
+            echo "Updated comment $existing on PR #$pr."
+          else
+            gh api -X POST "repos/$REPO/issues/$pr/comments" -f body="$body" >/dev/null
+            echo "Commented on PR #$pr."
+          fi

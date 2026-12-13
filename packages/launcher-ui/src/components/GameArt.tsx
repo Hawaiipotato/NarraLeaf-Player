@@ -38,7 +38,7 @@ export function GameArt(props: {
                 {icon ? (
                     <img src={icon} alt="" draggable={false} className="h-full w-full object-cover" />
                 ) : (
-                    <span className="text-[0.6em] font-medium leading-none text-white/90">{initialOf(game.title)}</span>
+                    <span className="text-[max(11px,0.6em)] font-medium leading-none text-white/90">{initialOf(game.title)}</span>
                 )}
             </span>
         );

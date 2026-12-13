@@ -2,12 +2,9 @@ import { useState } from "react";
 import {
     KeyRound,
     Lock,
-    MonitorCog,
     Play,
     Presentation,
-    TimerReset,
     TriangleAlert,
-    Volume2,
 } from "lucide-react";
 import {
     BOOTH_LIMITS,
@@ -44,6 +41,7 @@ export function BoothPage(props: {
     const settings = booth.settings;
     const games = snapshot.games;
     const [pinDialog, setPinDialog] = useState(false);
+    const [removeDialog, setRemoveDialog] = useState(false);
     const [gameId, setGameId] = useState(() => games[0]?.gameId ?? "");
     const selectedGameId = games.some(game => game.gameId === gameId) ? gameId : games[0]?.gameId ?? "";
     const active = booth.active;
@@ -65,24 +63,25 @@ export function BoothPage(props: {
     };
     const warningLabel = (seconds: number): string => t("settings.booth.warningSeconds", { count: seconds });
 
-    const chips: string[] = [];
+    const summaryParts: string[] = [];
     if (settings.idleTimeoutSeconds <= 0) {
-        chips.push(t("settings.booth.summaryNoReset"));
+        summaryParts.push(t("settings.booth.summaryNoReset"));
     } else {
-        chips.push(t("settings.booth.summaryIdle", { timeout: idleLabel(settings.idleTimeoutSeconds) }));
-        chips.push(t("settings.booth.summaryWarning", { warning: warningLabel(settings.warningSeconds) }));
+        summaryParts.push(t("settings.booth.summaryIdle", { timeout: idleLabel(settings.idleTimeoutSeconds) }));
+        summaryParts.push(t("settings.booth.summaryWarning", { warning: warningLabel(settings.warningSeconds) }));
     }
     if (settings.clearSaves) {
-        chips.push(t("settings.booth.summaryClearSaves"));
+        summaryParts.push(t("settings.booth.summaryClearSaves"));
     }
     if (settings.clearProgress) {
-        chips.push(t("settings.booth.summaryClearProgress"));
+        summaryParts.push(t("settings.booth.summaryClearProgress"));
     }
     if (settings.audio.alwaysMuted) {
-        chips.push(t("settings.booth.alwaysMuted"));
+        summaryParts.push(t("settings.booth.summaryAlwaysMuted"));
     } else if (settings.audio.muteUntilInput) {
-        chips.push(t("settings.booth.summaryMuted"));
+        summaryParts.push(t("settings.booth.summaryMuted"));
     }
+    const summary = summaryParts.join(t("settings.booth.summarySeparator"));
 
     const startBooth = async (): Promise<void> => {
         if (!selectedGameId) {
@@ -113,7 +112,7 @@ export function BoothPage(props: {
     );
 
     return (
-        <div className="h-full overflow-y-auto">
+        <div className="nl-scroll-lane h-full overflow-y-auto">
             <div className="mx-auto max-w-3xl px-6 pb-10 pt-4">
                 <div className="mb-4 border-b border-edge px-2 pb-2">
                     <h1 className={cn("m-0", TEXT.title)}>{t("settings.booth.title")}</h1>
@@ -122,14 +121,10 @@ export function BoothPage(props: {
 
                 <div
                     className={cn(
-                        "relative overflow-hidden rounded-lg border px-5 py-4",
+                        "relative overflow-hidden rounded-md border px-5 py-4",
                         active ? "border-success/25 bg-success/[0.04]" : "border-edge bg-surface-raised",
                     )}
                 >
-                    <div
-                        aria-hidden
-                        className="pointer-events-none absolute -right-24 -top-28 h-64 w-64 rounded-full bg-primary/10 blur-3xl"
-                    />
                     <div className="relative flex flex-wrap items-start gap-4">
                         <div
                             className={cn(
@@ -143,19 +138,11 @@ export function BoothPage(props: {
                         </div>
 
                         <div className="min-w-0 flex-1 basis-60">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-base font-semibold text-fg">
-                                    {active
-                                        ? t("settings.booth.stateRunning")
-                                        : t("settings.booth.stateReady")}
-                                </span>
-                                <Badge tone={booth.pinConfigured ? "success" : "warning"}>
-                                    <KeyRound className="h-3 w-3" aria-hidden />
-                                    {booth.pinConfigured
-                                        ? t("settings.booth.passwordSet")
-                                        : t("settings.booth.passwordUnset")}
-                                </Badge>
-                            </div>
+                            <span className={TEXT.section}>
+                                {active
+                                    ? t("settings.booth.stateRunning")
+                                    : t("settings.booth.stateReady")}
+                            </span>
                             <p className="m-0 mt-1 text-xs leading-relaxed text-fg-muted">
                                 {active
                                     ? activeGame
@@ -163,16 +150,7 @@ export function BoothPage(props: {
                                         : t("settings.booth.stateRunning")
                                     : t("settings.booth.startHelp", { chord })}
                             </p>
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                                {chips.map(chip => (
-                                    <span
-                                        key={chip}
-                                        className="rounded-md border border-edge bg-fill-subtle px-1.5 py-0.5 text-2xs text-fg-muted"
-                                    >
-                                        {chip}
-                                    </span>
-                                ))}
-                            </div>
+                            <p className={cn("m-0 mt-2 leading-relaxed", TEXT.meta)}>{summary}</p>
                         </div>
 
                         <div className="flex w-56 max-w-full shrink-0 flex-col gap-2">
@@ -201,7 +179,7 @@ export function BoothPage(props: {
                                         ))}
                                     </Select>
                                     <Button
-                                        size="lg"
+                                        size="md"
                                         variant="primary"
                                         fullWidth
                                         disabled={!booth.pinConfigured || otherRunning}
@@ -214,16 +192,6 @@ export function BoothPage(props: {
                             )}
                         </div>
                     </div>
-
-                    {!active && !booth.pinConfigured ? (
-                        <div className="relative mt-3 flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
-                            <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden />
-                            <span className="min-w-0 flex-1">{t("settings.booth.pinRequiredHint")}</span>
-                            <Button size="sm" variant="secondary" onClick={() => setPinDialog(true)}>
-                                {t("settings.booth.passwordSetAction")}
-                            </Button>
-                        </div>
-                    ) : null}
 
                     {otherRunning ? (
                         <div className="relative mt-3 flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
@@ -241,7 +209,7 @@ export function BoothPage(props: {
                     </div>
                 ) : null}
 
-                <Section className="pt-2" title={t("settings.booth.groupAccess")} icon={<KeyRound className="h-4 w-4" />}>
+                <Section className="pt-2" title={t("settings.booth.groupAccess")}>
                     <SettingRow
                         label={t("settings.booth.password")}
                         labelAddon={
@@ -270,11 +238,7 @@ export function BoothPage(props: {
                                     variant="ghost"
                                     className="shrink-0 text-danger hover:bg-danger/10 hover:text-danger"
                                     disabled={locked}
-                                    onClick={async () => {
-                                        if (await props.onPin(null)) {
-                                            props.notify("success", t("settings.booth.passwordRemoved"));
-                                        }
-                                    }}
+                                    onClick={() => setRemoveDialog(true)}
                                 >
                                     {t("settings.booth.passwordRemove")}
                                 </Button>
@@ -294,7 +258,7 @@ export function BoothPage(props: {
                     </SettingRow>
                 </Section>
 
-                <Section title={t("settings.booth.idleReset")} icon={<TimerReset className="h-4 w-4" />}>
+                <Section title={t("settings.booth.idleReset")}>
                     <SettingRow
                         label={t("settings.booth.idleTimeout")}
                         description={t("settings.booth.idleResetHelp")}
@@ -353,7 +317,7 @@ export function BoothPage(props: {
                     </SettingRow>
                 </Section>
 
-                <Section title={t("settings.booth.sound")} icon={<Volume2 className="h-4 w-4" />}>
+                <Section title={t("settings.booth.sound")}>
                     <SettingRow
                         label={t("settings.booth.muteUntilInput")}
                         description={t("settings.booth.muteUntilInputHelp")}
@@ -388,7 +352,7 @@ export function BoothPage(props: {
                     </SettingRow>
                 </Section>
 
-                <Section title={t("settings.booth.groupSystem")} icon={<MonitorCog className="h-4 w-4" />}>
+                <Section title={t("settings.booth.groupSystem")}>
                     <SettingRow
                         label={t("settings.booth.keepScreenAwake")}
                         description={t("settings.booth.keepScreenAwakeHelp")}
@@ -419,12 +383,56 @@ export function BoothPage(props: {
                     onSave={pin => props.onPin(pin)}
                 />
             ) : null}
+
+            {removeDialog ? (
+                <BoothRemoveDialog
+                    notify={props.notify}
+                    onClose={() => setRemoveDialog(false)}
+                    onRemove={() => props.onPin(null)}
+                />
+            ) : null}
         </div>
     );
 }
 
-function BoothPinDialog(props: {
+/** Removing the exit password is destructive to the booth's guard, so it asks first. */
+function BoothRemoveDialog(props: {
     onClose: () => void;
+    onRemove: () => Promise<boolean>;
+    notify: (kind: "info" | "success" | "error", message: string) => void;
+}) {
+    const [busy, setBusy] = useState(false);
+
+    const remove = async (): Promise<void> => {
+        setBusy(true);
+        const removed = await props.onRemove();
+        setBusy(false);
+        if (removed) {
+            props.notify("success", t("settings.booth.passwordRemoved"));
+            props.onClose();
+        }
+    };
+
+    return (
+        <Modal
+            title={t("settings.booth.passwordRemoveDialogTitle")}
+            onClose={props.onClose}
+            size="sm"
+            footer={
+                <>
+                    <Button disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button>
+                    <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+                        {t("settings.booth.passwordRemove")}
+                    </Button>
+                </>
+            }
+        >
+            <p className="m-0 text-sm text-fg-muted">{t("settings.booth.passwordRemoveDialogHelp")}</p>
+        </Modal>
+    );
+}
+
+function BoothPinDialog(props: {    onClose: () => void;
     onSave: (pin: string) => Promise<boolean>;
     notify: (kind: "info" | "success" | "error", message: string) => void;
 }) {

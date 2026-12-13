@@ -21,10 +21,8 @@ export const en = {
         delete: "Delete",
         refresh: "Refresh",
         import: "Import",
-        export: "Export",
-        open: "Open",
         copy: "Copy",
-        copied: "Copied",
+        copied: "Copied.",
         copyFailed: "Copy failed.",
         retry: "Retry",
         loading: "Loading…",
@@ -38,17 +36,6 @@ export const en = {
     },
 
     launcher: {
-        subtitle: {
-            empty: "No games",
-            games: {
-                one: "{count} game",
-                other: "{count} games",
-            },
-            running: {
-                one: "{count} running",
-                other: "{count} running",
-            },
-        },
         importGame: "Import game",
         importing: "Importing…",
         nav: {
@@ -117,16 +104,16 @@ export const en = {
             onlyPackages: "Only .nlgame game packages can be imported.",
         },
         install: {
-            imported: "Imported {title}",
-            updated: "Updated {title}",
-            reinstalled: "Reinstalled {title}",
+            imported: "Imported {title}.",
+            updated: "Updated {title}.",
+            reinstalled: "Reinstalled {title}.",
             importedMany: {
-                one: "Imported {count} game",
-                other: "Imported {count} games",
+                one: "Imported {count} game.",
+                other: "Imported {count} games.",
             },
         },
         remove: {
-            removed: "Removed {title}",
+            removed: "Removed {title}.",
         },
         errors: {
             startupTitle: "NarraLeaf Player could not start",
@@ -216,8 +203,8 @@ export const en = {
         },
         exported: "Save file exported.",
         imported: {
-            one: "Imported {count} save",
-            other: "Imported {count} saves",
+            one: "Imported {count} save.",
+            other: "Imported {count} saves.",
         },
         deleted: "Save deleted.",
         playtime: {
@@ -253,7 +240,7 @@ export const en = {
             cancel: "Cancel",
             wrong: "Incorrect password.",
             locked: "Too many attempts. Wait a moment.",
-            hint: "Press {chord} to open this prompt.",
+            hint: "Enter the booth password to leave.",
         },
         cleaning: {
             title: "Starting over",
@@ -262,7 +249,7 @@ export const en = {
         },
         muted: "Sound turns on at the next input.",
         errors: {
-            pinRequired: "Set an exit password in Settings before starting booth mode.",
+            pinRequired: "Set an exit password on the Booth mode page before starting booth mode.",
             pinInvalid: "The password must be {min} to {max} characters.",
             settingsInvalid: "That booth setting is not valid.",
             sessionRunning: "Booth mode is running. Leave it before changing these settings.",
@@ -273,9 +260,6 @@ export const en = {
     info: {
         title: "Game info",
         fields: {
-            title: "Title",
-            author: "Author",
-            version: "Version",
             status: "Status",
             gameId: "Game identifier",
             installedAt: "Installed",
@@ -301,9 +285,8 @@ export const en = {
 
     settings: {
         title: "Settings",
-        subtitle: "Launcher behavior and data location",
         defaultLaunchMode: "Default launch",
-        defaultLaunchModeHelp: "Used when a game tile is clicked. Quick start skips the title screen.",
+        defaultLaunchModeHelp: "Used when a game tile is opened. Quick start skips the title screen.",
         appearance: "Appearance",
         theme: {
             system: "Use system setting",
@@ -318,14 +301,14 @@ export const en = {
         saveLocationChange: "Change…",
         saveLocationReset: "Use default",
         saveLocationDialog: "Choose save folder",
-        saveLocationChanged: "Save location changed",
+        saveLocationChanged: "Save location changed.",
         saveLocationMoved: {
-            one: "Moved {count} save file",
-            other: "Moved {count} save files",
+            one: "Moved {count} save file.",
+            other: "Moved {count} save files.",
         },
         saveLocationConflicts: {
-            one: "{count} duplicate save was put in the backups folder",
-            other: "{count} duplicate saves were put in the backups folder",
+            one: "{count} duplicate save was put in the backups folder.",
+            other: "{count} duplicate saves were put in the backups folder.",
         },
         portableNote: "Portable mode keeps data beside the application.",
         general: "General",
@@ -350,6 +333,8 @@ export const en = {
             passwordSetAction: "Set password…",
             passwordChangeAction: "Change…",
             passwordRemove: "Remove",
+            passwordRemoveDialogTitle: "Remove exit password",
+            passwordRemoveDialogHelp: "Booth mode cannot start until a new exit password is set.",
             passwordDialogTitle: "Booth password",
             passwordDialogHelp: "4 to 32 characters. Keep it away from players.",
             passwordField: "Password",
@@ -357,7 +342,6 @@ export const en = {
             passwordMismatch: "The passwords do not match.",
             passwordSaved: "Booth password saved.",
             passwordRemoved: "Booth password removed.",
-            groupStart: "Start",
             groupAccess: "Access",
             groupSystem: "System",
             idleReset: "Idle reset",
@@ -397,10 +381,12 @@ export const en = {
             exitHint: "Press {chord} for the exit prompt, then enter the password.",
             summaryNoReset: "No idle reset",
             summaryIdle: "Resets after {timeout} idle",
-            summaryWarning: "Warns {warning} ahead",
-            summaryClearSaves: "Clears saves",
-            summaryClearProgress: "Clears progress",
-            summaryMuted: "Starts muted",
+            summaryWarning: "warns {warning} ahead",
+            summaryClearSaves: "clears saves",
+            summaryClearProgress: "clears progress",
+            summaryMuted: "starts muted",
+            summaryAlwaysMuted: "always muted",
+            summarySeparator: ", ",
         },
     },
 
@@ -429,7 +415,6 @@ export const en = {
         gameRunningDelete: "The game is running. Saves cannot be deleted.",
         gameRunningImport: "The game is running. Saves cannot be imported.",
         saveReadFailed: "The save file could not be read.",
-        saveWriteFailed: "The save file could not be written.",
         exportFailed: "The save file could not be exported.",
         importFailed: "The save file could not be imported.",
         cancelled: "Installation cancelled.",
@@ -451,7 +436,6 @@ export const en = {
         saveNewer: "That save was written by a newer Player version.",
         saveNotSave: "That file is not a NarraLeaf save file.",
         saveCorrupt: "The save file is damaged.",
-        saveImportConflict: "Saves cannot be imported while the game is running.",
         saveBackupFailed: "The current save file could not be backed up.",
     },
 } as const;

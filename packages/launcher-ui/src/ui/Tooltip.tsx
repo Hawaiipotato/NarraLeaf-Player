@@ -2,20 +2,43 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "./cn";
 
-const DELAY_MS = 500;
+/**
+ * How long a hint waits before appearing. Studio keeps this in a global `ui.tooltipDelay` setting;
+ * the Player has no tooltip settings, so it stays at Studio's default.
+ */
+export const TOOLTIP_DELAY_MS = 500;
 const GAP = 6;
 const EDGE = 8;
 
-type Tip = { text: string; rect: DOMRect; side: "top" | "bottom" };
+export type TooltipSide = "top" | "bottom" | "left" | "right";
+
+type Tip = { text: string; rect: DOMRect; side: TooltipSide };
+
+const SIDES: readonly TooltipSide[] = ["top", "bottom", "left", "right"];
+
+function declaredSide(target: HTMLElement): TooltipSide {
+    const value = target.dataset.tipSide as TooltipSide | undefined;
+    return value && SIDES.includes(value) ? value : "top";
+}
+
+/** Keep a coordinate on screen, leaving `EDGE` at both ends where the bubble fits. */
+function clamp(value: number, extent: number, available: number): number {
+    const max = Math.max(EDGE, available - extent - EDGE);
+    return Math.max(EDGE, Math.min(value, max));
+}
 
 /**
  * Hover hints for every element carrying `data-tip`, the convention Studio uses instead of the
  * native `title` bubble (which ignores the theme, waits a second, and covers what is being aimed at).
  *
  * One listener on the document resolves the target by hit testing, so a disabled control still gets
- * its hint. The bubble prefers the side named by `data-tip-side`, else above, and flips when there
- * is no room. Hints in one row share their delay: after the first, moving along the row shows the
- * next at once until the pointer leaves for a moment.
+ * its hint. The bubble opens on the side named by `data-tip-side` (top, bottom, left or right), else
+ * above, and flips to the opposite side when the named one has no room.
+ *
+ * The `warm` flag below is the Player's stand-in for Studio's `TooltipGroup`: hints in one row share
+ * their delay, so after the first, moving along the row shows the next at once until the pointer
+ * leaves for a moment. It lives in the host rather than in a wrapper attribute because the launcher
+ * has only a few rows of hinted controls.
  */
 export function TooltipHost() {
     const [tip, setTip] = useState<Tip | null>(null);
@@ -39,8 +62,7 @@ export function TooltipHost() {
             if (!text || !target.isConnected) {
                 return;
             }
-            const side = target.dataset.tipSide === "bottom" ? "bottom" : "top";
-            setTip({ text, rect: target.getBoundingClientRect(), side });
+            setTip({ text, rect: target.getBoundingClientRect(), side: declaredSide(target) });
             warm = true;
         };
 
@@ -65,7 +87,7 @@ export function TooltipHost() {
                 show(target);
             } else {
                 setTip(null);
-                timer = window.setTimeout(() => show(target), DELAY_MS);
+                timer = window.setTimeout(() => show(target), TOOLTIP_DELAY_MS);
             }
         };
 
@@ -99,8 +121,20 @@ export function TooltipHost() {
             return;
         }
         const size = bubble.getBoundingClientRect();
+        if (tip.side === "left" || tip.side === "right") {
+            const before = tip.rect.left - GAP - size.width;
+            const after = tip.rect.right + GAP;
+            const fitsBefore = before >= EDGE;
+            const fitsAfter = after + size.width <= window.innerWidth - EDGE;
+            const left = tip.side === "right"
+                ? (fitsAfter || !fitsBefore ? after : before)
+                : (fitsBefore || !fitsAfter ? before : after);
+            const top = clamp(tip.rect.top + tip.rect.height / 2 - size.height / 2, size.height, window.innerHeight);
+            setPosition({ left: clamp(left, size.width, window.innerWidth), top });
+            return;
+        }
         const centered = tip.rect.left + tip.rect.width / 2 - size.width / 2;
-        const left = Math.max(EDGE, Math.min(centered, window.innerWidth - size.width - EDGE));
+        const left = clamp(centered, size.width, window.innerWidth);
         const above = tip.rect.top - GAP - size.height;
         const below = tip.rect.bottom + GAP;
         const fitsAbove = above >= EDGE;
@@ -108,7 +142,7 @@ export function TooltipHost() {
         const top = tip.side === "bottom"
             ? (fitsBelow || !fitsAbove ? below : above)
             : (fitsAbove || !fitsBelow ? above : below);
-        setPosition({ left, top });
+        setPosition({ left, top: clamp(top, size.height, window.innerHeight) });
     }, [tip]);
 
     if (!tip) {

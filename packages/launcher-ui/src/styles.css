@@ -45,7 +45,15 @@
     --nl-fill-strong: rgb(255 255 255 / 0.2);
 
     --nl-scrollbar-thumb: rgb(255 255 255 / 0.15);
-    --nl-scrollbar-thumb-hover: rgb(255 255 255 / 0.25);
+    --nl-scrollbar-thumb-dim: rgb(255 255 255 / 0.08);
+    --nl-scrollbar-thumb-faint: rgb(255 255 255 / 0.03);
+    --nl-scrollbar-thumb-hover: rgb(255 255 255 / 0.2);
+
+    /* Native checkbox and radio chrome (Studio's `--nl-control-*`). */
+    --nl-control-border: rgb(255 255 255 / 0.3);
+    --nl-control-border-hover: rgb(255 255 255 / 0.5);
+    --nl-control-fill: rgb(255 255 255 / 0.05);
+    --nl-control-fill-hover: rgb(255 255 255 / 0.1);
 
     /* Height of the window's title strip; the native window controls are laid over it. */
     --nl-titlebar-height: 40px;
@@ -86,8 +94,15 @@
         --nl-fill-subtle: rgb(15 23 42 / 0.04);
         --nl-fill-strong: rgb(15 23 42 / 0.14);
 
-        --nl-scrollbar-thumb: rgb(15 23 42 / 0.22);
-        --nl-scrollbar-thumb-hover: rgb(15 23 42 / 0.32);
+        --nl-scrollbar-thumb: rgb(15 23 42 / 0.25);
+        --nl-scrollbar-thumb-dim: rgb(15 23 42 / 0.13);
+        --nl-scrollbar-thumb-faint: rgb(15 23 42 / 0.05);
+        --nl-scrollbar-thumb-hover: rgb(15 23 42 / 0.35);
+
+        --nl-control-border: rgb(15 23 42 / 0.35);
+        --nl-control-border-hover: rgb(15 23 42 / 0.55);
+        --nl-control-fill: rgb(15 23 42 / 0.04);
+        --nl-control-fill-hover: rgb(15 23 42 / 0.08);
     }
 }
 
@@ -114,10 +129,18 @@ body {
 }
 
 /*
- * Studio clears the outline of every focused native control and draws focus as a border colour
- * instead; a visible ring on a native control is opt-in through `.nl-focus-ring`. See Studio's
- * docs/design-system.md §5.
+ * Studio clears the default outline everywhere: a focused element shows focus through its own
+ * border colour (`focus:border-primary`) or an opt-in `.nl-focus-ring`, never the browser's ring.
+ * The universal rule covers non-native focusables (rows with `tabindex`, menu containers); the
+ * native-control rule repeats it with `!important` so no utility can quietly bring the UA outline
+ * back. See Studio's docs/design-system.md §5.
  */
+*:focus,
+*:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
 input:focus,
 textarea:focus,
 button:focus,
@@ -126,9 +149,120 @@ select:focus {
     box-shadow: none !important;
 }
 
+/*
+ * The opt-in visible ring. It must stay after (and keep `!important` over) the reset above: a plain
+ * `outline` declaration here would be discarded by the `!important` native-control rule.
+ */
 .nl-focus-ring:focus-visible {
-    outline: 1px solid rgb(var(--nl-primary)) !important;
-    outline-offset: 2px !important;
+    outline: 2px solid rgb(var(--nl-primary)) !important;
+    outline-offset: 1px !important;
+}
+
+/*
+ * Native checkbox and radio controls, as Studio draws them. The launcher draws no checkbox today;
+ * these rules are here so the first one that appears is the themed control, not the platform
+ * widget. Colours come from the `--nl-control-*` tokens.
+ *
+ * The focus glow is `!important` because the native-control reset above is: the reset discards a
+ * non-important `box-shadow` silently, which would leave these controls with no focus indicator.
+ */
+input[type="radio"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--nl-control-border);
+    border-radius: 50%;
+    background: var(--nl-control-fill);
+    cursor: default;
+    position: relative;
+    transition: all 150ms ease;
+}
+
+input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--nl-control-border);
+    border-radius: 3px;
+    background: var(--nl-control-fill);
+    cursor: default;
+    position: relative;
+    transition: all 150ms ease;
+}
+
+input[type="checkbox"]:checked {
+    background: rgb(var(--nl-primary));
+    border-color: rgb(var(--nl-primary));
+}
+
+input[type="checkbox"]:checked::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 0;
+    width: 6px;
+    height: 10px;
+    border: solid rgb(var(--nl-on-primary));
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+input[type="checkbox"]:hover:not(:disabled) {
+    border-color: var(--nl-control-border-hover);
+    background: var(--nl-control-fill-hover);
+}
+
+/* Lift the accent rather than naming a second colour, so the hover follows a custom accent. */
+input[type="checkbox"]:checked:hover {
+    filter: brightness(1.12);
+}
+
+input[type="checkbox"]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+input[type="checkbox"]:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px rgb(var(--nl-primary) / 0.3) !important;
+}
+
+input[type="radio"]:checked {
+    border-color: rgb(var(--nl-primary));
+    background: var(--nl-control-fill);
+}
+
+input[type="radio"]:checked::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgb(var(--nl-primary));
+}
+
+input[type="radio"]:hover:not(:disabled) {
+    border-color: var(--nl-control-border-hover);
+    background: var(--nl-control-fill-hover);
+}
+
+input[type="radio"]:checked:hover::after {
+    background: rgb(var(--nl-primary));
+    filter: brightness(1.12);
+}
+
+input[type="radio"]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+input[type="radio"]:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px rgb(var(--nl-primary) / 0.3) !important;
 }
 
 ::selection {
@@ -147,27 +281,83 @@ select:focus {
     -webkit-app-region: no-drag;
 }
 
+/*
+ * Scrollbars, as Studio draws them.
+ *
+ * Chrome, not content. A scroller draws no thumb at rest and shows one only while it moves;
+ * `data-nl-scrollbar` is stamped on the element that just scrolled by `ui/scrollbarAutoHide.ts`
+ * and stepped through `""` → `dim` → `faint` as the thumb fades. The fade is discrete rather than
+ * a transition because Chromium does not animate scrollbar pseudo-elements.
+ *
+ * The 8px lane is the other half: a styled scrollbar takes layout space in Chromium, so a width
+ * that arrived with the thumb would reflow the content on every turn of the wheel. Surfaces that
+ * scroll carry `.nl-scroll-lane` (`scrollbar-gutter: stable`) to keep the lane reserved.
+ */
 ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
 }
 
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
+::-webkit-scrollbar-track {
     background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-    border-radius: 9999px;
+    background: transparent;
+    border-radius: 4px;
+}
+
+[data-nl-scrollbar]::-webkit-scrollbar-thumb {
     background: var(--nl-scrollbar-thumb);
 }
 
+[data-nl-scrollbar="dim"]::-webkit-scrollbar-thumb {
+    background: var(--nl-scrollbar-thumb-dim);
+}
+
+[data-nl-scrollbar="faint"]::-webkit-scrollbar-thumb {
+    background: var(--nl-scrollbar-thumb-faint);
+}
+
+/*
+ * The one time a thumb is wanted while nothing moves: the pointer is on it, about to drag it.
+ * Last in the group deliberately — same specificity as the rules above, so it also wins over a
+ * thumb caught mid-fade.
+ */
 ::-webkit-scrollbar-thumb:hover {
     background: var(--nl-scrollbar-thumb-hover);
 }
 
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+/*
+ * Opt-in: keep the element scrollable but hide the scrollbar chrome entirely, gutter included —
+ * menus and candidate lists, whose whole body is the scroller. `scrollbar-width` also switches
+ * Chromium off the `::-webkit-scrollbar` rules above for this element.
+ */
+.nl-no-scrollbar {
+    scrollbar-width: none;
+}
+
+.nl-no-scrollbar::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+}
+
+/*
+ * Reserve the 8px lane whether or not the surface overflows, so content beside it never shifts
+ * when a scrollbar arrives or leaves.
+ */
+.nl-scroll-lane {
+    scrollbar-gutter: stable;
+}
+
 @media (prefers-reduced-motion: reduce) {
-    *,
+    /* Spinners are the exception, as in Studio: a loading indicator that stops moving reads as a hang. */
+    *:not(.animate-spin),
     *::before,
     *::after {
         animation-duration: 0.01ms !important;

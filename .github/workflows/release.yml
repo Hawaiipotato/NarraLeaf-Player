@@ -1,0 +1,145 @@
+name: Release
+
+# Cuts a downloadable GitHub Release from a version tag. Push a tag like v0.1.1
+# and the desktop installers are built for Windows x64 and macOS Apple Silicon,
+# then attached to a Release named for the tag. A version with a suffix
+# (v0.2.0-beta.1) is published as a pre-release.
+#
+# workflow_dispatch is a dry run: there is no tag, so only the installers are
+# produced as run artifacts and no Release is published.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+# One tag, one release run. Do not cancel a publish midway.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      # One broken target must not hide the results of the other.
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            args: --win nsis --x64
+          - name: macos-arm64
+            os: macos-latest
+            args: --mac dmg zip --arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # No signing identity in the repository: the Windows installer is unsigned
+      # and the macOS app is unsigned, so Gatekeeper still asks on first open.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - run: corepack enable
+
+      - run: yarn install --immutable
+
+      # A Release whose tag and package.json disagree would name one version and
+      # install another. The tag is the source of the release name, so hold them
+      # together here rather than discovering it after publishing.
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "${GITHUB_REF_NAME}" = "v${version}" || {
+            echo "::error::tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            exit 1
+          }
+
+      # better-sqlite3 is a native module: install gives the Node ABI, the
+      # packaged app needs Electron's.
+      - name: Rebuild native modules for Electron
+        run: yarn workspace @narraleaf/player-desktop rebuild:native
+
+      - run: yarn build:packages
+
+      - name: Build and package
+        working-directory: apps/desktop
+        run: |
+          yarn electron-vite build
+          yarn electron-builder ${{ matrix.args }} --publish never
+
+      # Proves the packaged binary loads the bundled native module, which is
+      # exactly the class of failure a tag build must not discover after upload.
+      - name: Smoke test the packaged app
+        run: yarn workspace @narraleaf/player-desktop smoke:packaged
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: narraleaf-player-${{ matrix.name }}
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+          if-no-files-found: error
+
+  # Collect every platform's installers and publish them as one Release for the
+  # tag. Skipped on workflow_dispatch (there is no tag to release).
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+
+      # gh is preinstalled on the runner, so no third-party action is pulled in
+      # to touch the release. Re-running against an existing tag refreshes its
+      # assets in place rather than failing.
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \) | sort)
+          test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
+          printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
+          # A release asset is identified by its basename, so two platforms
+          # contributing the same filename cannot both be attached. Caught here it
+          # names the file; left to the API it arrives as a 422 partway through
+          # uploading, after the release object already exists.
+          dupes=$(for f in "${files[@]}"; do basename "$f"; done | sort | uniq -d)
+          test -z "$dupes" || { echo "::error::two platforms produced the same asset name: $(printf '%s' "$dupes" | tr '\n' ' ')"; exit 1; }
+          # A suffix marks a beta: publishing it as a pre-release keeps it out of
+          # the stable download path.
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --repo "$REPO" \
+              --title "$TAG" \
+              --generate-notes \
+              "${prerelease[@]}" \
+              --verify-tag
+          fi

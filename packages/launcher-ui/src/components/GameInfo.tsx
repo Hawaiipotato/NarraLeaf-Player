@@ -39,14 +39,14 @@ export function GameInfo(props: {
                     {props.canReveal ? (
                         <button
                             type="button"
-                            className={`${dialogFooterButtonClass({ variant: "secondary" })} mr-auto`}
+                            className={cn(dialogFooterButtonClass({ variant: "secondary" }), "mr-auto nl-focus-ring")}
                             onClick={() => void api.revealGameFolder(game.gameId)}
                         >
                             <FolderOpen className="h-4 w-4" />
                             {t("info.openFolder")}
                         </button>
                     ) : null}
-                    <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={props.onClose}>
+                    <button type="button" className={cn(dialogFooterButtonClass({ variant: "primary" }), "nl-focus-ring")} onClick={props.onClose}>
                         {t("common.done")}
                     </button>
                 </>
@@ -152,9 +152,16 @@ function PathField(props: { label: string; value: string; action?: ReactNode }) 
         <div className="col-span-2 min-w-0">
             <div className={cn("mb-1", TEXT.label)}>{props.label}</div>
             <div className="flex items-start gap-2">
-                <code className="nl-selectable-text min-w-0 flex-1 break-all rounded-md bg-fill-subtle px-2 py-1.5 font-mono text-xs text-fg-muted">
-                    {props.value}
-                </code>
+                {/* Padding lives on the wrapper: a clamped box paints the next line into its own
+                    bottom padding, so the clamp has to sit in a tight box. */}
+                <div className="min-w-0 flex-1 rounded-md bg-fill-subtle px-2 py-1.5">
+                    <code
+                        className="nl-selectable-text line-clamp-2 break-words font-mono text-xs text-fg-muted"
+                        data-tip={props.value}
+                    >
+                        {props.value}
+                    </code>
+                </div>
                 {props.action}
             </div>
         </div>

@@ -207,6 +207,10 @@ function MenuPanel(props: {
                     const focused = focusIndex === index || expanded;
                     const danger = entry.kind === "item" && entry.danger;
                     const checked = entry.kind === "item" ? entry.checked : undefined;
+                    // A disabled row writes why under its label. On an enabled row `detail`
+                    // describes the action (the phone sheet shows it there instead), which is
+                    // not what the desktop menu's single trailing line is for.
+                    const detail = entry.kind === "item" && entry.disabled ? entry.detail : undefined;
                     return (
                         <div
                             key={`${entry.label}-${index}`}
@@ -258,8 +262,11 @@ function MenuPanel(props: {
                                     {checked ? <Check className="h-3.5 w-3.5 text-primary" /> : entry.icon ?? null}
                                 </span>
                             ) : null}
-                            <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                            {entry.hint ? <span className="max-w-[50%] shrink-0 truncate pl-4 text-xs text-fg-subtle">{entry.hint}</span> : null}
+                            <span className="min-w-0 flex-1">
+                                <span className="block truncate">{entry.label}</span>
+                                {detail ? <span className="mt-0.5 block truncate text-2xs text-fg-subtle">{detail}</span> : null}
+                            </span>
+                            {entry.hint ? <span className="shrink-0 pl-4 text-xs text-fg-subtle">{entry.hint}</span> : null}
                             {isSubmenu ? <ChevronRight className="-mr-1 h-3.5 w-3.5 shrink-0 text-fg-subtle" aria-hidden /> : null}
                         </div>
                     );

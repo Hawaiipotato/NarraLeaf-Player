@@ -45,7 +45,7 @@ export function Button({ variant = "secondary", size = "md", fullWidth, classNam
         <button
             type={type ?? "button"}
             className={cn(
-                "inline-flex cursor-default items-center justify-center gap-2 rounded-md font-medium",
+                "nl-focus-ring inline-flex cursor-default items-center justify-center gap-2 rounded-md font-medium",
                 "transition-all duration-150 ease-out focus:outline-none",
                 "disabled:cursor-not-allowed disabled:opacity-50",
                 BUTTON_VARIANT_CLASS[variant],
@@ -70,7 +70,7 @@ export function IconButton({
         <button
             type={type ?? "button"}
             className={cn(
-                "grid shrink-0 cursor-default place-items-center rounded-md",
+                "nl-focus-ring grid shrink-0 cursor-default place-items-center rounded-md",
                 "transition-all duration-150 ease-out focus:outline-none",
                 "disabled:cursor-not-allowed disabled:opacity-50",
                 BUTTON_VARIANT_CLASS[variant],
@@ -134,7 +134,7 @@ export function Input({ size = "md", leftIcon, rightIcon, rightIconLabel, onRigh
                 onRightIconClick ? (
                     <button
                         type="button"
-                        className="absolute right-1.5 top-1/2 grid h-6 w-6 -translate-y-1/2 cursor-default place-items-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg"
+                        className="nl-focus-ring absolute right-1.5 top-1/2 grid h-6 w-6 -translate-y-1/2 cursor-default place-items-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg"
                         onClick={onRightIconClick}
                         aria-label={rightIconLabel}
                         data-tip={rightIconLabel}
@@ -221,8 +221,25 @@ export function InfoField({ label, children, className }: { label: string; child
     );
 }
 
-/** An on/off switch for the phone layout's settings rows. */
-export function Switch(props: { checked: boolean; onChange: (checked: boolean) => void; "aria-label"?: string; disabled?: boolean }) {
+const SWITCH_SIZE_CLASS: Record<ControlSize, { track: string; thumb: string; offset: string }> = {
+    sm: { track: "h-5 w-9", thumb: "h-3 w-3", offset: "translate-x-4" },
+    md: { track: "h-6 w-11", thumb: "h-4 w-4", offset: "translate-x-5" },
+    lg: { track: "h-7 w-12", thumb: "h-5 w-5", offset: "translate-x-5" },
+};
+
+/**
+ * An on/off switch, the same object as Studio's `Switch`: the track is filled at 70% of the accent
+ * when on, and a disabled switch still shows which way it is set (a faded accent track with a solid
+ * knob, or an empty track with a faint knob) instead of fading both states to the same shape.
+ */
+export function Switch(props: {
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+    "aria-label"?: string;
+    disabled?: boolean;
+    size?: ControlSize;
+}) {
+    const size = SWITCH_SIZE_CLASS[props.size ?? "md"];
     return (
         <button
             type="button"
@@ -232,15 +249,24 @@ export function Switch(props: { checked: boolean; onChange: (checked: boolean) =
             disabled={props.disabled}
             onClick={() => props.onChange(!props.checked)}
             className={cn(
-                "relative inline-flex h-7 w-12 shrink-0 cursor-default items-center rounded-full border-2 transition-colors duration-150",
-                "disabled:cursor-not-allowed disabled:opacity-50",
-                props.checked ? "border-transparent bg-primary" : "border-edge-strong bg-fill",
+                "nl-focus-ring relative inline-flex shrink-0 cursor-default appearance-none items-center rounded-full border p-0 transition-colors duration-200",
+                "disabled:cursor-not-allowed",
+                props.disabled
+                    ? props.checked
+                        ? "border-transparent bg-primary/45"
+                        : "border-edge bg-transparent"
+                    : props.checked
+                        ? "border-transparent bg-primary/70"
+                        : "border-edge-strong bg-fill hover:bg-fill-strong",
+                size.track,
             )}
         >
             <span
                 className={cn(
-                    "absolute rounded-full shadow-sm transition-all duration-150",
-                    props.checked ? "left-[22px] h-5 w-5 bg-on-primary" : "left-1 h-4 w-4 bg-fg-muted",
+                    "pointer-events-none absolute left-1 top-1/2 block -translate-y-1/2 rounded-full shadow-sm transition-transform duration-200",
+                    props.disabled ? (props.checked ? "bg-fg/70" : "bg-fg/25") : "bg-fg",
+                    size.thumb,
+                    props.checked ? size.offset : "translate-x-0",
                 )}
                 aria-hidden
             />

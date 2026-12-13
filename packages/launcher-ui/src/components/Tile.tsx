@@ -3,6 +3,7 @@ import { MoreVertical } from "lucide-react";
 import { TILE_SPAN, type LibraryGame, type TileSize } from "@narraleaf/player-launcher-protocol";
 import { t } from "../i18n";
 import { accentOf, formatRelative, saveCountLabel } from "../format";
+import { useTouchLayout } from "../layout/touch";
 import { cn } from "../ui/cn";
 import { GameArt } from "./GameArt";
 
@@ -23,7 +24,8 @@ export type DropSide = "before" | "after";
  * The tile is media, not chrome: the art fills it and the name sits on a dark scrim at the bottom,
  * the same exception the old cards made for their cover art, so the colours do not follow the theme.
  * Four sizes span 1×1, 2×2, 4×2 and 4×4 cells. A small tile is the icon alone and leaves the name to
- * the tooltip.
+ * the tooltip; on touch layouts, where there is no hover, it draws one truncated line on a bottom
+ * scrim instead.
  *
  * Medium and larger tiles with something to tell turn over now and then (a live tile) to show when
  * the game was last played and the line on screen in the newest save. Hover holds the current
@@ -50,6 +52,7 @@ export function Tile(props: {
     onDragEnd?: () => void;
 }) {
     const { game, size, running } = props;
+    const touch = useTouchLayout();
     const span = TILE_SPAN[size];
     const small = size === "small";
     const hasLiveContent = game.latestLine !== null || game.lastPlayedAt !== null;
@@ -90,7 +93,7 @@ export function Tile(props: {
                     style={{ transform: live.showing ? "translateY(-100%)" : undefined }}
                 >
                     <span className="absolute inset-0">
-                        <ArtFace game={game} size={size} />
+                        <ArtFace game={game} size={size} touch={touch} />
                     </span>
                     {live.enabled ? (
                         <span className="absolute inset-x-0 top-full h-full" aria-hidden={!live.showing}>
@@ -111,7 +114,7 @@ export function Tile(props: {
                         props.onMenu(event, true);
                     }}
                     className={cn(
-                        "absolute right-1.5 top-1.5 cursor-default rounded-md bg-black/40 p-1 text-white/85 backdrop-blur-sm transition-opacity hover:bg-black/60 hover:text-white",
+                        "nl-focus-ring absolute right-1.5 top-1.5 grid h-6 w-6 cursor-default place-items-center rounded-md bg-black/40 text-white/85 backdrop-blur-sm transition-opacity hover:bg-black/60 hover:text-white",
                         "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100",
                         "focus-visible:pointer-events-auto focus-visible:opacity-100 touch:pointer-events-auto touch:opacity-100",
                     )}
@@ -135,10 +138,15 @@ export function Tile(props: {
     );
 }
 
-function ArtFace(props: { game: LibraryGame; size: TileSize }) {
+function ArtFace(props: { game: LibraryGame; size: TileSize; touch: boolean }) {
     const { game, size } = props;
     if (size === "small") {
-        return <GameArt game={game} variant="icon" className="h-full w-full text-[2.5rem]" />;
+        return (
+            <>
+                <GameArt game={game} variant="icon" className="h-full w-full text-[2.5rem]" />
+                {props.touch ? <TileName title={game.title} size={size} /> : null}
+            </>
+        );
     }
     return (
         <>
@@ -204,11 +212,15 @@ function LiveFace(props: { game: LibraryGame; size: TileSize; running: boolean }
 }
 
 function TileName(props: { title: string; size: TileSize }) {
+    const small = props.size === "small";
     return (
         <span
             className={cn(
-                "absolute inset-x-0 bottom-0 block truncate bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2.5 pb-2 pt-6 text-white",
-                props.size === "large" ? "text-sm" : "text-xs",
+                "absolute inset-x-0 bottom-0 block truncate bg-gradient-to-t to-transparent text-white",
+                small
+                    ? "from-black/85 via-black/50 px-1.5 pb-1 pt-4 text-2xs"
+                    : "from-black/75 via-black/35 px-2.5 pb-2 pt-6",
+                props.size === "large" ? "text-sm" : small ? null : "text-xs",
             )}
         >
             {props.title}
