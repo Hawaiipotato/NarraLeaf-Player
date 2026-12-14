@@ -30,6 +30,7 @@ import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PrivateSavePublicationTest {
     @Test
@@ -191,11 +192,36 @@ class PrivateSavePublicationTest {
             assertEquals(Result(State.REJECTED, Failure.UNSUPPORTED, code), failed(code))
         }
         assertEquals(Result(State.REJECTED, Failure.PERMISSION, EACCES), failed(EACCES))
+        for (code in listOf(EACCES, EPERM, EROFS)) assertEquals(Publication.PERMISSION, failed(code).publication())
+        assertEquals(Publication.UNSUPPORTED, failed(ENOSYS).publication())
+        assertEquals(Publication.SWITCHED, finish(0) { throw ErrnoException("fsync", EACCES) }.publication())
         assertEquals(Result(State.REJECTED, Failure.IO, EIO), failed(-EIO))
         assertEquals(Result(State.UNKNOWN, Failure.IO, EIO), failed(EIO))
         assertEquals(Result(State.UNKNOWN, Failure.IO, EINTR), failed(EINTR))
         val switched = finish(0) { throw ErrnoException("fsync", EIO) }
         assertEquals(Result(State.SWITCHED, Failure.IO, EIO), switched)
+    }
+
+    @Test
+    fun exportWorkerDrainsPriorRequestsAndLetsLaterGameRequestsRun() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PlayerApp
+        val prior = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        app.io.execute { prior.countDown() }
+        app.executeExport {
+            if (prior.count == 0L) started.countDown()
+            resume.await(15, TimeUnit.SECONDS)
+            finished.countDown()
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            app.io.submit { }.get(5, TimeUnit.SECONDS)
+        } finally {
+            resume.countDown()
+            assertTrue(finished.await(5, TimeUnit.SECONDS))
+        }
     }
 
     @Test

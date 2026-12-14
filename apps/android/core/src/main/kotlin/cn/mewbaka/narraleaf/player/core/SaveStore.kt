@@ -15,11 +15,12 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
-enum class SaveStoreErrorCode { CORRUPT, UNSUPPORTED, IO, CONFLICT, BUSY }
+enum class SaveStoreErrorCode { PERMISSION, CORRUPT, UNSUPPORTED, IO, CONFLICT, BUSY }
 
 class SaveStoreException(val code: SaveStoreErrorCode, message: String, cause: Throwable? = null) :
     Exception(message, cause)
@@ -80,10 +81,15 @@ class SaveStore(
         collides: ((SQLiteConnection) -> Boolean)? = null,
         slot: SaveFormat.StoredRecord? = null,
         persistence: Pair<String, String>? = null,
+        operationId: String? = null,
         write: (SQLiteConnection) -> T,
     ): T {
         return coordinator.mutation(file) { journal, observedMissing ->
             reconcile(journal, writing = true)
+            if (operationId != null) {
+                if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
+                if (journal.firstWrite(gameId, operationId) != null) conflict()
+            }
             val isNew = !hasSource()
             if (isNew && absent != null) return@mutation absent()
             if (!isNew) SaveFiles.validate(file, gameId, driver, messages)
@@ -91,7 +97,7 @@ class SaveStore(
                 (slot?.capture?.bytes?.size ?: 0)
             publication.checkSpace(file.parentFile!!, payloadBytes)
             val op = if (isNew) try {
-                publication.begin(journal, Purpose.FIRST, file)
+                publication.begin(journal, Purpose.FIRST, file, requestId = operationId)
             } catch (_: NameOccupied) {
                 conflict()
             } else null
@@ -149,6 +155,29 @@ class SaveStore(
         }
     }
 
+    fun operationResult(operationId: String): JsonObject? {
+        if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
+        return coordinator.exclusive { journal ->
+            val op = journal.firstWrite(gameId, operationId) ?: return@exclusive null
+            publication.receipt(op, operationId)
+        }
+    }
+
+    fun recoveryDetails(): JsonArray = coordinator.exclusive { journal ->
+        val records = journal.records(gameId)
+        val imports = records.filter { it.purpose == Purpose.IMPORT && it.pending }.map { it.id }.toSet()
+        val visible = records.filter { it.pending || it.cleanupPending ||
+            it.purpose == Purpose.BACKUP && it.phase == Phase.COMPLETE && it.related in imports
+        }
+        val details = visible.filter { it.purpose != Purpose.EXPORT }.map { publication.details(it) }
+        val exports = visible.filter { it.purpose == Purpose.EXPORT }
+        if (exports.isEmpty()) return@exclusive JsonArray(details)
+        val idle = coordinator.withExports(wait = false) { checkLease ->
+            exports.map { checkLease(); publication.details(it) }
+        }
+        JsonArray(details + idle.orEmpty())
+    }
+
     fun summary(): SaveSummary = readExisting(SaveSummary.EMPTY) { db -> summarize(inspectSave(db, gameId)) }
 
     fun listHeaders(): List<StoredSaveHeader> = readExisting(emptyList()) { db -> inspectSave(db, gameId).headers }
@@ -187,6 +216,7 @@ class SaveStore(
         compatibility: JsonElement?,
         playtimeSeconds: JsonElement?,
         nowMillis: Long = System.currentTimeMillis(),
+        operationId: String? = null,
     ) {
         val slotId = SaveFormat.normalizeSaveId(id)
         val parsedCapture = SaveFormat.parseCaptureDataUrl(capture)
@@ -203,7 +233,7 @@ class SaveStore(
             nowMillis = nowMillis,
             previousCreatedAt = null,
         )
-        mutate(collides = contains("slots", "id", slotId), slot = record) { database ->
+        mutate(collides = contains("slots", "id", slotId), slot = record, operationId = operationId) { database ->
             val previousCreatedAt = database.prepare("SELECT header_json FROM slots WHERE id = ?").use { statement ->
                 statement.bindText(1, slotId)
                 if (statement.step()) SaveFormat.parseStoredHeader(statement.getText(0)).createdAt else null
@@ -256,11 +286,11 @@ class SaveStore(
         return readExisting<JsonElement>(JsonNull) { db -> readPersistence(db, safeKey)[safeKey] ?: JsonNull }
     }
 
-    fun setPersistence(key: String, value: JsonElement?) {
+    fun setPersistence(key: String, value: JsonElement?, operationId: String? = null) {
         val safeKey = requirePersistenceKey(key)
         val normalized = SaveFormat.normalizeJsonValue(value, "persistence value", SaveFormat.MAX_PERSISTENCE_VALUE_BYTES)
         val encoded = SaveFormat.encode(normalized)
-        mutate(collides = contains("persistence", "key", safeKey), persistence = safeKey to encoded) { database ->
+        mutate(collides = contains("persistence", "key", safeKey), persistence = safeKey to encoded, operationId = operationId) { database ->
             database.prepare(
                 "INSERT INTO persistence (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
             ).use { statement ->
@@ -282,47 +312,78 @@ class SaveStore(
     }
 
     fun exportTo(destination: File, deliver: ((InputStream) -> Unit)? = null) {
-        val (completed, input) = coordinator.exclusive { journal ->
-            val parent = destination.absoluteFile.parentFile ?: conflict("saveChooseNew")
-            val real = parent.canonicalFile
-            if (real == file.absoluteFile.parentFile!!.canonicalFile || real.startsWith(backupsDir.canonicalFile)) {
-                conflict("saveChooseNew")
-            }
-            reconcile(journal)
-            if (!hasSource()) throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveMissing"))
-            val source = publication.seal(file)
-            // Only private deliveries may choose a different cache name on a definite collision.
-            repeat(if (deliver == null) 1 else 3) { attempt ->
-                val target = if (attempt == 0) destination else File(parent, "${UUID.randomUUID()}.nlsave")
+        exportSnapshot(destination, deliver) { true }
+    }
+
+    internal fun exportSnapshot(destination: File, deliver: ((InputStream) -> Unit)?, eligible: () -> Boolean) {
+        var delivering = false
+        try {
+            coordinator.withExports(wait = true) { checkLease ->
+                val completed = prepareExport(destination, deliver != null, eligible, checkLease)
+                if (deliver != null) {
+                    val input = publication.handoff(completed, checkLease)
+                    var received = false
+                    try {
+                        input.use {
+                            platform.notifyUser(messages.t("errors.saveSnapshot", mapOf("time" to completed.snapshotAt)))
+                            delivering = true
+                            deliver(it)
+                        }
+                        received = true
+                    } finally {
+                        // Provider delivery has its own outcome. A failed release keeps the cleanup flag.
+                        try {
+                            publication.release(completed, received, checkLease)
+                        } catch (_: Exception) {
+                            platform.notifyUser(messages.t("errors.saveRetained", mapOf("path" to completed.destination)))
+                        }
+                    }
+                }
+            } ?: throw SaveStoreException(SaveStoreErrorCode.BUSY, messages.t("errors.saveBusy"))
+        } catch (error: Exception) {
+            if (delivering) throw error
+            throw storeError(error, messages)
+        }
+    }
+
+    private fun prepareExport(destination: File, delivery: Boolean, eligible: () -> Boolean, checkLease: () -> Unit): Operation {
+        val parent = destination.absoluteFile.parentFile ?: conflict("saveChooseNew")
+        repeat(if (delivery) 3 else 1) { attempt ->
+            val target = if (attempt == 0) destination else File(parent, "${UUID.randomUUID()}.nlsave")
+            val work = coordinator.exclusive { journal ->
+                checkLease()
+                val real = parent.canonicalFile
+                if (real == file.absoluteFile.parentFile!!.canonicalFile || real.startsWith(backupsDir.canonicalFile)) {
+                    conflict("saveChooseNew")
+                }
+                reconcile(journal)
+                if (!eligible()) conflict()
+                if (!hasSource()) throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveMissing"))
                 publication.reconcile(journal, Purpose.EXPORT, writing = true, destination = target)
+                val source = publication.seal(file)
                 try {
-                    val work = publication.begin(journal, Purpose.EXPORT, target, source = source)
-                    val verified = publication.verify(journal, work, snapshot(work, source))
-                    val done = publication.publish(journal, verified, temporaryExport = deliver != null)
-                    return@exclusive done to if (deliver != null) publication.handoff(journal, done) else null
+                    publication.begin(journal, Purpose.EXPORT, target, source = source).also { snapshot(it, source) }
                 } catch (_: NameOccupied) {
-                    journal.checkLock()
+                    null
                 }
-            }
-            conflict("saveChooseNew")
-        }
-        if (input != null && deliver != null) {
-            var received = false
-            try {
-                input.use {
-                    platform.notifyUser(messages.t("errors.saveSnapshot", mapOf("time" to completed.snapshotAt)))
-                    deliver(it)
-                }
-                received = true
-            } finally {
-                // A failed release leaves the durable cleanup flag set. Delivery has its own outcome.
+            } ?: return@repeat
+            val source = checkNotNull(work.source)
+            checkLease()
+            val verified = publication.verifyWork(work, source.manifest)
+            val switched = coordinator.exclusive { journal ->
+                checkLease()
                 try {
-                    coordinator.exclusive { publication.release(it, completed, received) }
-                } catch (_: SaveStoreException) {
-                    platform.notifyUser(messages.t("errors.saveRetained", mapOf("path" to completed.destination)))
+                    publication.switchExport(journal, work, verified, delivery) {
+                        if (!eligible() || !hasSource() || !platform.identify(file).sameObject(source.identity)) conflict()
+                        checkLease()
+                    }
+                } catch (_: NameOccupied) {
+                    null
                 }
-            }
+            } ?: return@repeat
+            return publication.finishExport(switched, checkLease)
         }
+        conflict("saveChooseNew")
     }
 
     private fun snapshot(op: Operation, source: Seal): String {
@@ -496,12 +557,23 @@ class SaveStore(
         }
         inspect { reconcile(journal, writing = true) }
         inspect { checkBackups(journal) }
-        val exports = journal.records(gameId).filter { it.purpose == Purpose.EXPORT && it.pending }
-        for (op in exports) inspect { publication.reconcile(journal, Purpose.EXPORT, true, op.target) }
-        for (op in journal.records(gameId)) {
+        val exports = journal.records(gameId).filter { it.purpose == Purpose.EXPORT && (it.pending || it.cleanupPending) }
+        val exportIdle = exports.isEmpty() || coordinator.withExports(wait = false) { checkLease ->
+            for (op in exports) inspect {
+                checkLease()
+                publication.reconcile(journal, Purpose.EXPORT, true, op.target)
+            }
+        } != null
+        val records = journal.records(gameId).filter { exportIdle || it.purpose != Purpose.EXPORT }
+        val interruptedImports = records.filter { it.purpose == Purpose.IMPORT && it.pending }.map { it.id }.toSet()
+        for (op in records) {
+            if (op.purpose == Purpose.BACKUP && op.phase == Phase.COMPLETE && op.related in interruptedImports) {
+                val key = if (publication.matchesReceipt(op)) "errors.saveRecovered" else "errors.saveBackupChanged"
+                notices.add(messages.t(key, mapOf("path" to "${op.destination} (${op.work.name})", "id" to op.id)))
+            }
             if (op.phase == Phase.RETAINED || op.phase == Phase.COMPLETE && op.cleanupPending) {
-                val path = if (op.phase == Phase.RETAINED) op.work else op.target
-                notices.add(messages.t("errors.saveRetained", mapOf("path" to path.path)))
+                val path = if (op.phase == Phase.RETAINED) "${op.destination} (${op.work.name})" else op.destination
+                notices.add(messages.t("errors.saveRetained", mapOf("path" to path, "id" to op.id)))
             }
         }
     }

@@ -93,6 +93,7 @@ class HostApi(
     } catch (error: SaveStoreException) {
         fail(
             when (error.code) {
+                SaveStoreErrorCode.PERMISSION -> "denied"
                 SaveStoreErrorCode.UNSUPPORTED -> "unsupported"
                 SaveStoreErrorCode.CONFLICT -> "conflict"
                 else -> "io_error"
@@ -110,6 +111,10 @@ class HostApi(
             "launch.options" -> ok(session.launchOptions.toJson())
             "saves.list" -> ok(JsonArray(store().listHeaders().map(SaveFormat::headerToPublic)))
             "saves.read" -> ok(store().read(requireString(requireObject(params)["id"], "id")) ?: JsonNull)
+            "saves.getOperation" -> {
+                val id = requireString(requireObject(params)["operationId"], "operationId")
+                ok(store().operationResult(id) ?: JsonNull)
+            }
             "saves.write" -> {
                 val record = requireObject(params)
                 val savedGame = record["savedGame"]
@@ -117,6 +122,7 @@ class HostApi(
                     return fail("invalid_argument", "savedGame is required")
                 }
                 store().write(
+                    operationId = operationId(record),
                     id = record["id"],
                     savedGame = savedGame,
                     capture = record["capture"],
@@ -140,7 +146,7 @@ class HostApi(
                 if ("value" !in record) {
                     return fail("invalid_argument", "value is required")
                 }
-                store().setPersistence(key, record["value"])
+                store().setPersistence(key, record["value"], operationId(record))
                 ok(JsonNull)
             }
             "persistence.removeValue" -> {
@@ -204,6 +210,12 @@ class HostApi(
     }
 
     private class HostMethodException(val code: String, message: String) : Exception(message)
+
+    private fun operationId(params: JsonObject): String? = params["operationId"]?.let {
+        requireString(it, "operationId").also { id ->
+            if (!validOperationId(id)) throw HostMethodException("invalid_argument", "Invalid operationId")
+        }
+    }
 
     private fun requireObject(value: JsonElement?): JsonObject =
         value as? JsonObject ?: throw HostMethodException("invalid_argument", "Parameters must be an object")

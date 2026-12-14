@@ -36,11 +36,32 @@ class LauncherService(
     private val runningGameIds: () -> Set<String>,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    // Startup and launcher reads run on the same serial executor. Keep the batch for page reloads.
+    private var startupNotices = JsonArray(emptyList())
+
+    fun recoverSavesAtStartup() {
+        val notices = try {
+            saves.recover()
+        } catch (e: Exception) {
+            val translator = if (messages is CatalogTranslator) saveMessages(messages) else messages
+            listOf(translator.t("errors.saveJournal"))
+        }
+        startupNotices = JsonArray(notices.map { message ->
+            buildJsonObject {
+                put("kind", JsonPrimitive("info"))
+                put("message", JsonPrimitive(message))
+            }
+        })
+    }
+
+    fun saveRecoveryNotices(): JsonObject = ok(startupNotices)
+
     /** `LauncherSnapshot`. */
     fun snapshot(features: JsonObject): JsonObject {
         val current = settings.get()
         val games = library.list()
         return buildJsonObject {
+            put("saveRecoveryNotices", startupNotices)
             put("appVersion", JsonPrimitive(playerVersion))
             put("platform", JsonPrimitive("android"))
             put("dataDir", JsonPrimitive(paths.dataDir.absolutePath))
@@ -165,6 +186,11 @@ class LauncherService(
         state.recordLaunch(gameId, IsoTime.fromMillis(clock()))
     }
 
+    fun listSaveRecovery(gameId: String?): JsonObject {
+        if (gameId == null || library.get(gameId) == null) return fail("not_found", messages.t("errors.notInstalled"))
+        return guarded { ok(saves.get(gameId).recoveryDetails()) }
+    }
+
     fun listSaves(gameId: String?): JsonObject {
         if (gameId == null || library.get(gameId) == null) {
             return fail("not_found", messages.t("errors.notInstalled"))
@@ -206,11 +232,10 @@ class LauncherService(
 
     /** Hand the verified private snapshot to the document writer through its pinned input. */
     fun exportSave(gameId: String, destination: File, deliver: ((java.io.InputStream) -> Unit)? = null): JsonObject {
-        if (library.get(gameId) == null) {
-            return fail("not_found", messages.t("errors.notInstalled"))
-        }
+        val installId = library.get(gameId)?.current?.installId
+            ?: return fail("not_found", messages.t("errors.notInstalled"))
         return guarded {
-            saves.get(gameId).exportTo(destination, deliver)
+            saves.get(gameId).exportSnapshot(destination, deliver) { library.get(gameId)?.current?.installId == installId }
             ok(JsonNull)
         }
     }
@@ -335,6 +360,7 @@ class LauncherService(
     private fun saveFailure(error: SaveStoreException): JsonObject = fail(
         when (error.code) {
             SaveStoreErrorCode.CONFLICT -> "conflict"
+            SaveStoreErrorCode.PERMISSION -> "denied"
             SaveStoreErrorCode.UNSUPPORTED -> "unsupported"
             else -> "io_error"
         },

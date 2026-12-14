@@ -37,6 +37,14 @@ import kotlinx.serialization.json.JsonObject
  */
 class PlayerApp : Application() {
     val io: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "player-io") }
+    private val exports = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "player-export") }
+
+    // Drain previously queued game requests before dispatching the export. Only the snapshot
+    // and short publication transitions need the store owner lock on the export worker.
+    fun executeExport(task: Runnable) {
+        io.execute { exports.execute(task) }
+    }
+
     val main = Handler(Looper.getMainLooper())
 
     lateinit var messages: CatalogTranslator
@@ -86,9 +94,7 @@ class PlayerApp : Application() {
         hostApi = HostApi(saves, File(data, "logs"), BuildConfig.VERSION_NAME)
         // No game can be running yet, so versions an update replaced can go now.
         io.execute {
-            runCatching { saves.recover() }
-                .onSuccess { notices -> notices.firstOrNull()?.let(::showSaveNotice) }
-                .onFailure { showSaveNotice(saveMessages(messages).t("errors.saveJournal")) }
+            service.recoverSavesAtStartup()
             runCatching { library.cleanupOldVersions() }
         }
     }

@@ -155,6 +155,72 @@ class SavePublicationTest {
         assertEquals(2, calls)
     }
 
+    @Test fun `writes and startup can run during every detached export read and delivery keeps the snapshot`() {
+        val live = fixture()
+        val reached = List(4) { CountDownLatch(1) }
+        val resume = List(4) { CountDownLatch(1) }
+        var reads = 0
+        val paused = object : JvmSavePlatform(root) {
+            override fun readOnly(file: File, expected: FileIdentity): java.io.FileInputStream {
+                if (file.name.startsWith(".save-export-") || file == cache) {
+                    val stage = reads++
+                    reached[stage].countDown()
+                    check(resume[stage].await(15, TimeUnit.SECONDS))
+                }
+                return super.readOnly(file, expected)
+            }
+        }
+        val delivered = File(root, "delivered")
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val export = pool.submit {
+                registry(paused).get(game).exportTo(cache) { input -> delivered.outputStream().use { input.copyTo(it) } }
+            }
+            for (stage in reached.indices) {
+                assertTrue(reached[stage].await(5, TimeUnit.SECONDS))
+                pool.submit {
+                    val other = registry()
+                    assertTrue(other.recover().isEmpty())
+                    assertTrue(other.get(game).recoveryDetails().isEmpty())
+                    other.get(game).setPersistence("key", JsonPrimitive(stage + 3))
+                }.get(4, TimeUnit.SECONDS)
+                resume[stage].countDown()
+            }
+            export.get(5, TimeUnit.SECONDS)
+            assertEquals(4, reads)
+            assertFalse(cache.exists())
+            assertEquals(JsonPrimitive(6), live.getPersistence("key"))
+            live.importFrom(delivered)
+            assertEquals(JsonPrimitive(2), live.getPersistence("key"))
+        } finally {
+            resume.forEach { it.countDown() }
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun `source replacement or install change during export validation prevents delivery`() {
+        val live = fixture()
+        for (replace in listOf(true, false)) {
+            var eligible = true
+            val platform = object : JvmSavePlatform(root) {
+                override fun readOnly(file: File, expected: FileIdentity): java.io.FileInputStream {
+                    if (file.name.startsWith(".save-export-")) {
+                        if (replace) live.importFrom(selected) else eligible = false
+                    }
+                    return super.readOnly(file, expected)
+                }
+            }
+            val target = File(cache.parentFile, "$replace.nlsave")
+            val failure = assertThrows<SaveStoreException> {
+                registry(platform).get(game).exportSnapshot(target, { error("unexpected delivery") }) { eligible }
+            }
+            assertEquals(SaveStoreErrorCode.CONFLICT, failure.code)
+            assertFalse(target.exists())
+            assertTrue(operations().single { it.target == target }.work.exists())
+            assertEquals(JsonPrimitive(1), live.getPersistence("key"))
+        }
+    }
+
     @Test fun `provider receives the pinned database and cleanup leaves replacement alone`() {
         val store = fixture()
         val old = File(root, "old")
@@ -244,6 +310,50 @@ class SavePublicationTest {
             assertArrayEquals(bytes, prepared.work.readBytes())
         }
         assertEquals(1, calls)
+    }
+
+    private fun interruptBeforeCreation(): Operation {
+        val interrupted = object : JvmSavePlatform(root) {
+            override fun createExclusive(file: File) {
+                if (file.name.startsWith(".save-first-")) throw Error("interrupted")
+                super.createExclusive(file)
+            }
+        }
+        assertThrows<Error> { registry(interrupted).get(game).setPersistence("lost", JsonPrimitive(1)) }
+        return operations().single().also { assertEquals(Phase.INTENT, it.phase) }
+    }
+
+    @Test fun `empty first intent retires once and a new write survives restarts`() {
+        val intent = interruptBeforeCreation()
+        repeat(2) {
+            assertTrue(registry().recover().isEmpty())
+            assertEquals(intent.copy(phase = Phase.ABORTED, recoveredFrom = Phase.INTENT), operations().single())
+            assertTrue(registry().get(game).listHeaders().isEmpty())
+            assertFalse(intent.target.exists() || intent.work.exists())
+        }
+        registry().get(game).setPersistence("new", JsonPrimitive(2))
+        assertEquals(setOf("new"), registry().get(game).getAllPersistence().keys)
+        assertEquals(1, calls)
+    }
+
+    @Test fun `import lazily retires an empty first intent with no backup or replay`() {
+        interruptBeforeCreation()
+        val source = SaveStoreRegistry(File(root, "other"), "test", driver, messages, JvmSavePlatform(root, "otherState"))
+        source.get(game).setPersistence("imported", JsonPrimitive(3))
+        registry().get(game).importFrom(source.fileFor(game))
+        assertEquals(setOf("imported"), registry().get(game).getAllPersistence().keys)
+        assertEquals(listOf(Phase.ABORTED, Phase.COMPLETE), operations().map { it.phase })
+    }
+
+    @Test fun `a companion or changed revision keeps the intent pending`() {
+        val op = interruptBeforeCreation()
+        val sidecar = File(op.work.path + "-journal").apply { createNewFile() }
+        assertTrue(registry().recover().isNotEmpty())
+        assertEquals(op, operations().single())
+        assertTrue(sidecar.renameTo(File(root, "saved-journal")))
+        SaveCoordinator(platform, driver, messages).exclusive { it.advance(game) }
+        assertThrows<SaveStoreException> { registry().get(game).open() }
+        assertEquals(op, operations().single())
     }
 
     @Test fun `an interruption between exclusive creation and recording identity leaves the empty file`() {

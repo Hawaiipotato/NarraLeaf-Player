@@ -115,16 +115,19 @@ internal class AndroidSavePlatform(private val context: Context) : SavePlatform 
             val result = PrivateSavePublication.publish(
                 context, area, directory, temporary.name, work, target.name, previous,
             )
-            when (result.state) {
-                State.UNKNOWN -> Publication.UNKNOWN
-                State.SWITCHED -> Publication.SWITCHED
-                State.DIRECTORY_SYNCED -> Publication.DIRECTORY_SYNCED
-                State.REJECTED -> when (result.failure) {
-                    Failure.OCCUPIED -> Publication.OCCUPIED
-                    Failure.UNSUPPORTED, Failure.PERMISSION -> Publication.UNSUPPORTED
-                    else -> Publication.REJECTED
-                }
-            }
+            result.publication()
         }
+    }
+}
+
+internal fun PrivateSavePublication.Result.publication(): Publication = when (state) {
+    State.UNKNOWN -> Publication.UNKNOWN
+    State.SWITCHED -> Publication.SWITCHED
+    State.DIRECTORY_SYNCED -> Publication.DIRECTORY_SYNCED
+    State.REJECTED -> when (failure) {
+        Failure.OCCUPIED -> Publication.OCCUPIED
+        Failure.PERMISSION -> Publication.PERMISSION
+        Failure.UNSUPPORTED -> Publication.UNSUPPORTED
+        else -> Publication.REJECTED
     }
 }

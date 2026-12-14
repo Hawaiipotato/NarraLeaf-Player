@@ -244,6 +244,8 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 }
             }
             "setLayout" -> background(reply, notify = true) { service.setLayout(arg(0)) }
+            "getSaveRecoveryNotices" -> background(reply) { service.saveRecoveryNotices() }
+            "listSaveRecovery" -> background(reply) { service.listSaveRecovery(gameIdArg()) }
             "listSaves" -> background(reply) { service.listSaves(gameIdArg()) }
             "readSavePreview" -> background(reply) { service.readSavePreview(gameIdArg(), arg(1).stringOrNull()) }
             "deleteSave" -> background(reply, notify = true) { service.deleteSave(gameIdArg(), arg(1).stringOrNull()) }
@@ -432,7 +434,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(LauncherService.ok(JsonNull))
                 return@startPick
             }
-            app.io.execute {
+            app.executeExport {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
                 try {
                     val result = app.service.exportSave(gameId, scratch) { input ->
@@ -445,7 +447,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                     }
                     if (!result.isOk()) {
                         reply(result)
-                        return@execute
+                        return@executeExport
                     }
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
                     reply(LauncherService.ok(buildJsonObject { put("path", JsonPrimitive(name)) }))
