@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -106,6 +107,142 @@ it("delivers the same recovery group through start, continue, list, location cha
     expect(await api.getSnapshot()).toMatchObject({ features: { saveImport: "check" }, games: [
         { saveFilePath: main, saveStatus: { recovery, fileState: "slots" } },
     ] });
+});
+
+function linkRecovery(file: string) {
+    const alias = path.join(path.dirname(file), `.${randomUUID()}.recovery`);
+    fs.linkSync(file, alias);
+    return alias;
+}
+
+function inventory() {
+    return fs.readdirSync(registry.directory, { recursive: true, encoding: "utf8" }).sort().map(name => {
+        const file = path.join(registry.directory, name);
+        const stat = fs.lstatSync(file, { bigint: true });
+        const { dev, ino, nlink, ctimeNs, mtimeNs } = stat;
+        const digest = stat.isFile() ? createHash("sha256").update(fs.readFileSync(file)).digest("hex") : null;
+        return { name, dev, ino, nlink, ctimeNs, mtimeNs, digest };
+    });
+}
+
+it("reports both migration links on reselect, launch, list and refresh without changing the files", async () => {
+    initMainI18n(["zh"]);
+    fs.mkdirSync(registry.backupsDirectory);
+    const backup = path.join(registry.backupsDirectory, "studio__story-20261201.nlsave");
+    const independent = path.join(registry.backupsDirectory, "studio__story-20261202.nlsave");
+    for (const file of [backup, independent]) fs.copyFileSync(main, file);
+    const mainAlias = linkRecovery(main);
+    const backupAlias = linkRecovery(backup);
+    const before = inventory();
+    registry.closeAll();
+    registry = new SaveStoreRegistry(path.dirname(main), "test", path.join(root, "private"));
+    Object.assign(controller, { saves: registry });
+    const error = await launchFailure("save_recovery_required");
+    const linked = (file: string, role: string) => ({ path: file, role, status: "unchecked", state: "unknown",
+        bytes: fs.statSync(file).size });
+    const recovery = { gameId, phase: "retained", reason: expect.stringMatching(/\.recovery.*硬链接.*暂停/), files: [
+        linked(main, "main"), linked(mainAlias, "original"), linked(backup, "backup"), linked(backupAlias, "original"),
+        { path: independent, role: "backup", status: "inspected", state: "slots", evidence: { owner: gameId, readable: 3 } },
+    ] };
+    expect(error).toMatchObject({ code: "conflict", recovery });
+    expect(error.recovery!.files.every(file => !file.reason)).toBe(true);
+    expect(error.details).toEqual([main, mainAlias, backup, backupAlias, independent]);
+    expect(await api.listSaves(gameId)).toEqual({ ok: false, error });
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [registry.directory] });
+    const choice = await api.chooseSaveLocation();
+    expect(choice).toMatchObject({ ok: false, error: { reason: "save_recovery_required", recovery: {
+        gameId, phase: "retained", reason: recovery.reason, files: expect.arrayContaining([main, mainAlias, backup, backupAlias]
+            .map(file => expect.objectContaining({ path: file, status: "unchecked" }))),
+    } } });
+    if (!choice.ok) for (const file of [main, mainAlias, backup, backupAlias]) expect(choice.error.message).toContain(file);
+    expect(await api.getSnapshot()).toMatchObject({ games: [{ saveStatus: { fileState: "unknown", recovery,
+        restrictions: { import: expect.any(String), export: expect.any(String), delete: expect.any(String), continue: expect.any(String) },
+    } }] });
+    const store = registry.get(gameId);
+    for (const action of [() => store.read("slot-1"), () => store.getPersistence("seen"), () => store.setPersistence("seen", false),
+        () => store.write({ id: "new", savedGame: {}, capture: null, metadata: null, compatibility: undefined, playtimeSeconds: undefined })]) {
+        expect(action).toThrowError(expect.objectContaining({ reason: "save_recovery_required" }));
+    }
+    expect(await api.listSaves(gameId)).toEqual({ ok: false, error });
+    expect(inventory()).toEqual(before);
+});
+
+it("refreshes migration links by identity and ignores unrelated names and copies", async () => {
+    const other = registry.get("@studio/story-2");
+    other.setPersistence("progress", 2);
+    other.close();
+    const otherAlias = linkRecovery(other.filePath);
+    const copy = path.join(registry.directory, `.${randomUUID()}.recovery`);
+    fs.copyFileSync(main, copy);
+    fs.mkdirSync(registry.backupsDirectory);
+    const prefix = path.join(registry.backupsDirectory, "studio__story-2-20261201.nlsave");
+    fs.copyFileSync(other.filePath, prefix);
+    const prefixAlias = linkRecovery(prefix);
+    const mainAlias = linkRecovery(main);
+    const backup = path.join(registry.backupsDirectory, "studio__story-20261201-2.nlsave");
+    fs.copyFileSync(main, backup);
+    const listing = async () => {
+        const result = await api.listSaves(gameId);
+        if (result.ok) throw new Error("Expected review");
+        for (const file of [copy, other.filePath, otherAlias, prefix, prefixAlias]) expect(JSON.stringify(result)).not.toContain(file);
+        return result.error.recovery!.files.map(file => file.path);
+    };
+    expect(await listing()).toEqual([main, mainAlias, backup]);
+    const backupAlias = linkRecovery(backup);
+    expect(await listing()).toEqual([main, mainAlias, backup, backupAlias]);
+    const secondAlias = linkRecovery(main);
+    expect(await listing()).toEqual([main, ...[mainAlias, secondAlias].sort(), backup, backupAlias]);
+    const reset = await api.resetSaveLocation();
+    if (reset.ok) throw new Error("Expected review");
+    expect(reset.error.recovery).toBeUndefined();
+    expect(reset.error.details).toEqual(expect.arrayContaining([mainAlias, backupAlias, otherAlias, prefixAlias]));
+    expect(reset.error.details).not.toContain(copy);
+});
+
+it("reports a retained backup during directory review without claiming a different target", async () => {
+    const target = path.join(root, "unselected");
+    fs.mkdirSync(target);
+    const copy = path.join(target, path.basename(main));
+    fs.copyFileSync(main, copy);
+    const outside = linkRecovery(copy);
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [target] });
+    const choice = await api.chooseSaveLocation();
+    if (choice.ok) throw new Error("Expected review");
+    expect(choice.error.details).toEqual([copy]);
+    expect(JSON.stringify(choice)).not.toContain(outside);
+
+    fs.mkdirSync(registry.backupsDirectory);
+    const backup = path.join(registry.backupsDirectory, "studio__story-relocated-20261201-121314.nlsave");
+    fs.copyFileSync(main, backup);
+    const alias = linkRecovery(backup);
+    const before = inventory();
+    const reset = await api.resetSaveLocation();
+    expect(reset).toMatchObject({ ok: false, error: { reason: "save_recovery_required", details: [backup, alias],
+        recovery: { gameId, reason: expect.stringContaining("hard link"), files: [
+            { path: backup, role: "backup" }, { path: alias, role: "original" },
+        ] } } });
+    expect(inventory()).toEqual(before);
+});
+
+it("keeps a multi-link save blocked without attributing an unrecognized name", async () => {
+    fs.linkSync(main, path.join(registry.directory, `.${randomUUID()}.recovery.old`));
+    fs.linkSync(main, path.join(registry.directory, ".00000000-0000-1000-8000-000000000000.recovery"));
+    fs.copyFileSync(main, path.join(registry.directory, `.${randomUUID()}.recovery`));
+    const before = inventory();
+    const error = await launchFailure("save_recovery_required");
+    expect(error.details).toEqual([main]);
+    expect(error.recovery?.reason).toBe("save_recovery_required");
+    expect(inventory()).toEqual(before);
+});
+
+it("keeps a recovery name unassigned when two games share the same file", async () => {
+    const alias = linkRecovery(main);
+    fs.linkSync(main, registry.filePathFor("@studio/story-2"));
+    const before = inventory();
+    const error = await launchFailure("save_recovery_required");
+    expect(error.details).toEqual([main]);
+    expect(JSON.stringify(error)).not.toContain(alias);
+    expect(inventory()).toEqual(before);
 });
 
 it.each([

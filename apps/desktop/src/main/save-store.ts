@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import type { SaveEvidence, SaveFileState } from "@narraleaf/player-launcher-protocol";
-import type { PlayerSaveHeader, PlayerSaveRecord } from "@narraleaf/player-protocol";
+import { isValidGameId, type PlayerSaveHeader, type PlayerSaveRecord } from "@narraleaf/player-protocol";
 import {
     buildStoredRecord,
     MAX_PERSISTENCE_VALUE_BYTES,
@@ -28,6 +28,7 @@ import { SaveImportUnavailableError, SaveStoreError, saveError, restrictedStatus
 export { SaveImportUnavailableError, SaveStoreError, type SaveStoreErrorCode } from "./save-errors";
 import { columns } from "./save-schema";
 import { inspectSave, currentIdentity, readSlot, readPersistence } from "./save-manifest";
+import { migrationLinkNotice } from "./i18n";
 import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
 
 /**
@@ -654,6 +655,86 @@ function recoveryFiles(root: string): string[] {
     return paths;
 }
 
+// A migration can retain a second name beside the public file. This key is for display only.
+const migrationName = /^\.[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.recovery$/;
+
+function migrationLink(file: string) {
+    try {
+        const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (stat?.isFile() && stat.ino && stat.nlink > 1n) {
+            return { key: `${stat.dev}:${stat.ino}:${stat.nlink}:${stat.ctimeNs}`, bytes: Number(stat.size), links: stat.nlink };
+        }
+    } catch { /* Keep the original diagnostic if a name cannot be checked. */ }
+}
+
+function migrationPeers(directory: string) {
+    const peers = new Map<string, RecoveryFile[]>();
+    for (const name of fs.readdirSync(directory).sort()) {
+        if (!migrationName.test(name)) continue;
+        const file = path.join(directory, name);
+        const link = migrationLink(file);
+        if (!link) continue;
+        const group = peers.get(link.key) ?? [];
+        group.push({ path: file, role: "original", status: "unchecked", bytes: link.bytes });
+        peers.set(link.key, group);
+    }
+    return peers;
+}
+
+function migrationGame(file: RecoveryFile, root: string) {
+    if (file.status !== "unchecked") return;
+    const directory = path.dirname(file.path);
+    const name = path.basename(file.path);
+    const stem = file.role === "main" && directory === root ? path.basename(name, SAVE_FILE_EXTENSION)
+        : file.role === "backup" && directory === backupsDirFor(root) ? backupStem(name) : undefined;
+    if (!stem) return;
+    const id = `@${stem.replace("__", "/")}`;
+    if (isValidGameId(id) && (file.role === "backup" || SaveStore.fileNameFor(id) === name)) return id;
+}
+
+/** Rebuild pairs for each review. Never open either link in SQLite or infer ownership from bytes. */
+function migrationPairs(root: string, files: RecoveryFile[], gameId?: string) {
+    const pairs = new Map<RecoveryFile, { id: string; aliases: RecoveryFile[] }>();
+    const directories = new Map<string, ReturnType<typeof migrationPeers>>();
+    for (const file of files) {
+        const id = migrationGame(file, root);
+        if (!id || (gameId && gameId !== id)) continue;
+        try {
+            const directory = path.dirname(file.path);
+            const parent = objectKey(directory, true);
+            const link = migrationLink(file.path);
+            if (!link) continue;
+            let peers = directories.get(directory);
+            if (!peers) {
+                peers = migrationPeers(directory);
+                directories.set(directory, peers);
+            }
+            const aliases = peers.get(link.key);
+            // Another public name could belong to a different game. Require the whole link set.
+            if (!aliases || link.links !== BigInt(aliases.length + 1)) continue;
+            if (aliases.some(alias => migrationLink(alias.path)?.key !== link.key)
+                || migrationLink(file.path)?.key !== link.key || objectKey(directory, true) !== parent) continue;
+            file.bytes = link.bytes;
+            if (file.reason === "save_cleanup_changed") delete file.reason;
+            pairs.set(file, { id, aliases });
+        } catch { /* Leave the existing conflict in place when the directory cannot be checked. */ }
+    }
+    return pairs;
+}
+
+function recoveryReport(root: string, error: SaveStoreError, files: RecoveryFile[], gameId?: string) {
+    const pairs = error.reason === "save_recovery_required" ? migrationPairs(root, files, gameId) : undefined;
+    if (!gameId && !pairs?.size) return saveError(error);
+    // Keep a mixed directory report ungrouped instead of assigning its entries to one game.
+    if (!gameId && pairs && pairs.size === files.length) {
+        const ids = new Set([...pairs.values()].map(pair => pair.id));
+        if (ids.size === 1) gameId = [...ids][0];
+    }
+    const entries = files.flatMap(file => [file, ...(pairs?.get(file)?.aliases ?? [])]);
+    return saveError(new SaveStoreError(error.reason, entries.map(item => item.path), error.evidence,
+        { ...(gameId && { gameId }), files: entries }), pairs?.size ? migrationLinkNotice() : undefined);
+}
+
 function within(file: string, directory: string): boolean {
     const relative = path.relative(directory, file);
     return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
@@ -822,8 +903,9 @@ export class SaveStoreRegistry {
     launcherError(cause: unknown, expectedGame?: string) {
         const error = storeError(cause);
         const gameId = error.recovery?.gameId ?? expectedGame;
-        if (!gameId || !error.details.length || error.reason === "save_location_unavailable") return saveError(error);
+        if (!error.details.length || error.reason === "save_location_unavailable") return saveError(error);
         const files: RecoveryFile[] = error.recovery?.files.map(file => ({ ...file })) ?? [];
+        if (!gameId) return recoveryReport(this.savesDir, error, files);
         const add = (file: string, role: RecoveryFile["role"]) => {
             if (!files.some(item => item.path === file)) files.push({ path: file, role, status: "unchecked" });
         };
@@ -883,7 +965,7 @@ export class SaveStoreRegistry {
                 } finally { db.close(); }
             } catch (cause) { item.reason = storeError(cause).reason; }
         }
-        return saveError(new SaveStoreError(error.reason, files.map(item => item.path), error.evidence, { gameId, files }));
+        return recoveryReport(this.savesDir, error, files, gameId);
     }
 
     /** Recheck both roots before migration. Orphans remain at their original paths. */

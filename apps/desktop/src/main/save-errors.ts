@@ -80,9 +80,10 @@ function describe(e: SaveEvidence, reason: SaveReason): string[] {
 }
 
 /** Only the launcher receives paths and diagnostic counts. Game errors keep the short message. */
-export function saveError(error: unknown) {
+export function saveError(error: unknown, explanation?: string) {
     const { code, reason, message, details, recovery, evidence } = storeError(error);
     const lines = [message];
+    if (explanation) lines.push(explanation);
     if (recovery) {
         for (const file of recovery.files) {
             lines.push(file.path);
@@ -106,7 +107,7 @@ export function saveError(error: unknown) {
         code: launcherCode as LauncherError["code"], reason, message: lines.join("\n"),
         ...(details.length ? { details } : {}), ...(evidence ? { evidence } : {}),
         ...(recovery?.gameId && files && { recovery: {
-            gameId: recovery.gameId, phase, reason, ...(operationId && { operationId }), ...(registryPath && { registryPath }),
+            gameId: recovery.gameId, phase, reason: explanation ?? reason, ...(operationId && { operationId }), ...(registryPath && { registryPath }),
             files,
         } }),
     };
