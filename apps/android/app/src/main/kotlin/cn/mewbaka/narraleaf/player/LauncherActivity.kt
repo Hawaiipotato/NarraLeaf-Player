@@ -433,7 +433,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(LauncherService.ok(JsonNull))
                 return@startPick
             }
-            app.io.execute {
+            app.executeExport {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
                 try {
                     val result = app.service.exportSave(gameId, scratch) { input ->
@@ -446,7 +446,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                     }
                     if (!result.isOk()) {
                         reply(result)
-                        return@execute
+                        return@executeExport
                     }
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
                     reply(LauncherService.ok(buildJsonObject { put("path", JsonPrimitive(name)) }))

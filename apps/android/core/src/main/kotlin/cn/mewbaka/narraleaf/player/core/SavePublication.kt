@@ -16,7 +16,7 @@ import kotlinx.serialization.json.put
 
 internal class NameOccupied : Exception()
 
-/** All operations here require the coordinator's process and filesystem locks. */
+/** Use the owner lock for journal transitions and the export lock for detached cache checks. */
 internal class SavePublication(
     private val game: String,
     private val main: File,
@@ -179,13 +179,16 @@ internal class SavePublication(
 
     private fun sync(file: File) = FileChannel.open(file.toPath(), WRITE, NOFOLLOW_LINKS).use { it.force(true) }
 
-    fun verify(journal: Journal, op: Operation, expected: String): Operation {
+    fun verify(journal: Journal, op: Operation, expected: String): Operation =
+        verifyWork(op, expected).also { journal.record(it) }
+
+    fun verifyWork(op: Operation, expected: String): Operation {
         checkWork(op)
         sync(op.work)
         val sealed = seal(op.work)
         checkWork(op)
         if (sealed.manifest != expected) fail("saveChanged", op)
-        return op.copy(phase = Phase.VERIFIED, sealed = sealed).also { journal.record(it) }
+        return op.copy(phase = Phase.VERIFIED, sealed = sealed)
     }
 
     // Only an unconsumed copy can be discarded. Never discard potential first progress.
@@ -207,7 +210,20 @@ internal class SavePublication(
         journal.record(op.copy(phase = Phase.ABORTED))
     }
 
-    fun publish(journal: Journal, op: Operation, temporaryExport: Boolean = false, authorize: () -> Unit = {}): Operation {
+    fun publish(journal: Journal, op: Operation, authorize: () -> Unit = {}): Operation {
+        check(op.purpose != Purpose.EXPORT)
+        return switch(journal, op, temporaryExport = false, authorize)
+    }
+
+    fun switchExport(journal: Journal, work: Operation, verified: Operation, delivery: Boolean, authorize: () -> Unit): Operation {
+        check(work.purpose == Purpose.EXPORT && work.phase == Phase.WRITING)
+        check(journal.records(game).single { it.id == work.id } == work)
+        check(verified == work.copy(phase = Phase.VERIFIED, sealed = verified.sealed))
+        journal.record(verified)
+        return switch(journal, verified, delivery, authorize)
+    }
+
+    private fun switch(journal: Journal, op: Operation, temporaryExport: Boolean, authorize: () -> Unit): Operation {
         check(op.phase == Phase.VERIFIED && op.owner == coordinator.owner && op.sealed != null)
         check(journal.records(game).single { it.id == op.id } == op)
         if (op.original == null && (entry(op.target) != null || hasCompanions(op.target))) {
@@ -215,7 +231,7 @@ internal class SavePublication(
             throw NameOccupied()
         }
         checkWork(op)
-        if (seal(op.work) != op.sealed) fail("saveChanged", op)
+        if (op.purpose != Purpose.EXPORT && seal(op.work) != op.sealed) fail("saveChanged", op)
         if (op.purpose != Purpose.EXPORT && journal.generation(game) != op.generation) fail("saveChanged", op)
         authorize()
         if (op.purpose == Purpose.FIRST || op.purpose == Purpose.IMPORT) journal.advance(game)
@@ -249,6 +265,7 @@ internal class SavePublication(
                     current = current.copy(phase = if (result == Publication.SWITCHED) Phase.SWITCHED else Phase.SYNCED)
                     journal.record(current)
                     if (result == Publication.SWITCHED) fail("saveSwitched", op)
+                    if (op.purpose == Purpose.EXPORT) return current
                     return finish(journal, current)
                 }
             }
@@ -273,7 +290,29 @@ internal class SavePublication(
             platform.syncDirectory(op.target.parentFile!!)
             journal.record(op.copy(phase = Phase.SYNCED))
         }
-        val actual = seal(op.target)
+        return complete(journal, op, seal(op.target))
+    }
+
+    fun finishExport(op: Operation, checkLease: () -> Unit): Operation {
+        check(op.purpose == Purpose.EXPORT && op.phase == Phase.SYNCED)
+        try {
+            checkLease()
+            checkParents(op)
+            val actual = seal(op.target)
+            return coordinator.exclusive { journal ->
+                checkLease()
+                check(journal.records(game).single { it.id == op.id } == op)
+                checkParents(op)
+                if (entry(op.work) != null || hasCompanions(op.work)) fail("saveChanged", op)
+                complete(journal, op, actual)
+            }
+        } catch (error: Exception) {
+            fail("saveSwitched", op, error)
+        }
+    }
+
+    private fun complete(journal: Journal, op: Operation, actual: Seal): Operation {
+        val expected = checkNotNull(op.sealed)
         if (!actual.identity.sameObject(expected.identity) || actual.bytes != expected.bytes ||
             actual.manifest != expected.manifest || (op.published != null && actual != op.published)
         ) fail("saveChanged", op)
@@ -379,7 +418,7 @@ internal class SavePublication(
         }
     }
 
-    fun handoff(journal: Journal, op: Operation): java.io.FileInputStream {
+    fun handoff(op: Operation, checkLease: () -> Unit): java.io.FileInputStream {
         check(op.phase == Phase.COMPLETE && op.owner == coordinator.owner && op.purpose == Purpose.EXPORT)
         val expected = checkNotNull(op.published)
         checkParents(op)
@@ -390,8 +429,11 @@ internal class SavePublication(
             }
             input.channel.position(0)
             checkParents(op)
-            check(journal.records(game).single { it.id == op.id } == op)
-            journal.checkLock()
+            coordinator.exclusive { journal ->
+                checkLease()
+                check(journal.records(game).single { it.id == op.id } == op)
+                journal.checkLock()
+            }
             return input
         } catch (error: Throwable) {
             input.close()
@@ -399,17 +441,27 @@ internal class SavePublication(
         }
     }
 
-    fun release(journal: Journal, op: Operation, received: Boolean) {
-        if (op.owner != coordinator.owner || op.purpose != Purpose.EXPORT || op.phase != Phase.COMPLETE ||
-            journal.records(game).singleOrNull { it.id == op.id } != op
-        ) fail("saveRetained", op)
+    fun release(op: Operation, received: Boolean, checkLease: () -> Unit) {
         val receipt = op.copy(delivered = received, cleanupPending = true)
-        journal.record(receipt)
+        coordinator.exclusive { journal ->
+            checkLease()
+            if (op.owner != coordinator.owner || op.purpose != Purpose.EXPORT || op.phase != Phase.COMPLETE ||
+                journal.records(game).singleOrNull { it.id == op.id } != op
+            ) fail("saveRetained", op)
+            journal.record(receipt)
+        }
         checkParents(op)
         if (entry(op.target) == null || seal(op.target) != op.published) fail("saveRetained", op)
-        journal.checkLock()
-        Files.delete(op.target.toPath())
-        platform.syncDirectory(op.target.parentFile!!)
-        journal.record(receipt.copy(cleanupPending = false))
+        coordinator.exclusive { journal ->
+            checkLease()
+            checkParents(op)
+            if (journal.records(game).singleOrNull { it.id == op.id } != receipt ||
+                platform.identify(op.target) != op.published.identity || hasCompanions(op.target)
+            ) fail("saveRetained", op)
+            journal.checkLock()
+            Files.delete(op.target.toPath())
+            platform.syncDirectory(op.target.parentFile!!)
+            journal.record(receipt.copy(cleanupPending = false))
+        }
     }
 }

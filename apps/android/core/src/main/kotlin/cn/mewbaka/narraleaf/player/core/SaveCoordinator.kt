@@ -109,6 +109,50 @@ internal class SaveCoordinator(
 
     private companion object {
         val queue = ReentrantLock(true)
+        val exports = ReentrantLock(true)
+    }
+
+    // Lock order is exports, then owner. Recovery holding owner only tries exports once.
+    // Keep a distinct inode open through validation, delivery and cleanup across processes.
+    fun <T : Any> withExports(wait: Boolean, action: (check: () -> Unit) -> T): T? {
+        val path = File(state, "exports.lock")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        try {
+            if (exports.isHeldByCurrentThread || !exports.tryLock(if (wait) 5L else 0L, TimeUnit.SECONDS)) return null
+            try {
+                platform.checkDirectory(state)
+                val directory = platform.identify(state, true)
+                if (entry(path) == null) {
+                    try {
+                        platform.createExclusive(path)
+                    } catch (_: java.nio.file.FileAlreadyExistsException) {
+                        // Join the other process on the same stable file.
+                    }
+                }
+                val id = platform.identify(path)
+                return FileChannel.open(path.toPath(), READ, WRITE, NOFOLLOW_LINKS).use { channel ->
+                    var lock = channel.tryLock()
+                    while (lock == null) {
+                        if (!wait || System.nanoTime() >= deadline) return null
+                        Thread.sleep(25)
+                        lock = channel.tryLock()
+                    }
+                    lock.use { held ->
+                        fun verify() {
+                            check(held.isValid && platform.identify(state, true) == directory &&
+                                platform.identify(path).sameObject(id))
+                        }
+                        verify()
+                        action(::verify)
+                    }
+                }
+            } finally {
+                exports.unlock()
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            busy()
+        }
     }
 
     private fun busy(): Nothing = throw SaveStoreException(SaveStoreErrorCode.BUSY, messages.t("errors.saveBusy"))

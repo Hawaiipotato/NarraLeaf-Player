@@ -211,11 +211,10 @@ class LauncherService(
 
     /** Hand the verified private snapshot to the document writer through its pinned input. */
     fun exportSave(gameId: String, destination: File, deliver: ((java.io.InputStream) -> Unit)? = null): JsonObject {
-        if (library.get(gameId) == null) {
-            return fail("not_found", messages.t("errors.notInstalled"))
-        }
+        val installId = library.get(gameId)?.current?.installId
+            ?: return fail("not_found", messages.t("errors.notInstalled"))
         return guarded {
-            saves.get(gameId).exportTo(destination, deliver)
+            saves.get(gameId).exportSnapshot(destination, deliver) { library.get(gameId)?.current?.installId == installId }
             ok(JsonNull)
         }
     }
