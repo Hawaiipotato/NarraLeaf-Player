@@ -151,10 +151,34 @@ export type LauncherErrorCode =
     | "denied"
     | "internal";
 
+export type SaveReason =
+    | "save_recovery_required"
+    | "save_owner_unknown"
+    | "save_wrong_game"
+    | "save_changed"
+    | "save_cleanup_changed"
+    | "save_choose_new"
+    | "save_busy"
+    | "save_corrupt"
+    | "save_not_save"
+    | "save_newer"
+    | "save_version"
+    | "save_read_failed"
+    | "save_location_unavailable"
+    | "save_move_failed"
+    | "save_slot_missing"
+    | "save_missing"
+    | "save_import_atomic_create_unavailable"
+    | "save_import_exclusive_replace_unavailable";
+
 export type LauncherError = {
     code: LauncherErrorCode;
     message: string;
-    reason?: "save_import_atomic_create_unavailable" | "save_import_exclusive_replace_unavailable";
+    reason?: SaveReason;
+    details?: string[];
+    evidence?: SaveEvidence;
+    removed?: boolean;
+    savesDeleted?: boolean;
     recovery?: SaveRecovery;
     /** A verified backup remains useful even when import fails. */
     backup?: SaveBackup;
@@ -261,6 +285,8 @@ export type LauncherFeatures = {
 };
 
 export type LauncherSnapshot = {
+    /** Startup history. Live notifications arrive through onToast. */
+    saveRecoveryNotices?: LauncherToast[];
     appVersion: string;
     platform: LauncherPlatform;
     /** The directory holding games, saves and settings. Shown in Settings, not written to. */
@@ -319,17 +345,48 @@ export type SaveEvidence = {
     persistenceComplete: boolean;
 };
 
+export type SavePublicationPhase = "INTENT" | "WRITING" | "VERIFIED" | "PREPARED" | "UNKNOWN" | "SWITCHED"
+    | "SYNCED" | "CHECKED" | "COMPLETE" | "RETAINED" | "ABORTED";
+
+export type SaveObservation = {
+    path: string;
+    state: "companions" | "absent" | "incomplete" | "unconfirmed" | "matches" | "changed" | "unknown";
+    evidence?: SaveEvidence;
+};
+
+/** One journal record. File observations are independent of its publication outcome. */
+export type SaveRecoveryEntry = {
+    gameId: string;
+    operationId: string;
+    requestId?: string;
+    purpose: "FIRST" | "IMPORT" | "BACKUP" | "EXPORT";
+    phase: SavePublicationPhase;
+    recoveredFrom?: SavePublicationPhase;
+    related?: string;
+    refusal?: string;
+    cleanupPending: boolean;
+    target: SaveObservation;
+    work: SaveObservation;
+};
+
 /** Diagnostics belong to the launcher. Paths identify files for review, not grants to modify them. */
 export type SaveRecovery = {
     gameId: string;
     operationId?: string;
     phase: "busy" | "unknown" | "switched" | "retained" | "verified";
     reason?: string;
+    registryPath?: string;
     files: {
         role: "main" | "candidate" | "original" | "backup" | "export" | "temporary";
         path: string;
         state: SaveFileState | "unknown";
         evidence?: SaveEvidence;
+        status?: "missing" | "unchecked" | "inspected";
+        reason?: SaveReason;
+        operationId?: string;
+        phase?: "registered" | "writing" | "written" | "synced" | "checked";
+        candidateId?: string;
+        recordedPath?: string;
         companions?: string[];
         bytes?: number;
     }[];
@@ -430,6 +487,7 @@ export interface LauncherApi {
     /** Moves save files back to the default location. Null when the player cancels. */
     resetSaveLocation(): Promise<Result<SaveLocationChange | null>>;
     revealSaveLocation(): Promise<Result<null>>;
+    listSaveRecovery?(gameId: string): Promise<Result<SaveRecoveryEntry[]>>;
     listSaves(gameId: string): Promise<SaveListResult>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;

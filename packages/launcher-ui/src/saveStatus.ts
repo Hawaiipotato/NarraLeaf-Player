@@ -1,6 +1,6 @@
 import type {
     LauncherApi, LauncherError, LauncherSnapshot, LibraryGame, Result, SaveBackup, SaveEvidence,
-    SaveExport, SaveImport, SaveRecovery, SaveSnapshot, SaveStatus,
+    SaveExport, SaveImport, SaveReason, SaveRecovery, SaveSnapshot, SaveStatus,
 } from "@narraleaf/player-launcher-protocol";
 import { t, tn } from "./i18n";
 
@@ -63,6 +63,40 @@ export function evidenceLines(e: SaveEvidence): string[] {
     return lines;
 }
 
+const reasonKeys = {
+    save_recovery_required: "saves.recovery.required",
+    save_owner_unknown: "saves.ownerUnknown",
+    save_wrong_game: "errors.saveWrongGame",
+    save_changed: "errors.saveChanged",
+    save_cleanup_changed: "errors.saveCleanupChanged",
+    save_choose_new: "errors.saveChooseNew",
+    save_busy: "errors.saveBusy",
+    save_corrupt: "errors.saveCorrupt",
+    save_not_save: "errors.saveNotSave",
+    save_newer: "errors.saveNewer",
+    save_version: "errors.saveVersion",
+    save_read_failed: "errors.saveReadFailed",
+    save_location_unavailable: "errors.saveLocationUnavailable",
+    save_move_failed: "errors.saveLocationMoveFailed",
+    save_slot_missing: "saves.recovery.slotMissing",
+    save_missing: "errors.saveMissing",
+    save_import_atomic_create_unavailable: "errors.importAtomicCreateUnavailable",
+    save_import_exclusive_replace_unavailable: "errors.importExclusiveReplaceUnavailable",
+} as const satisfies Record<SaveReason, string>;
+
+function localizedReason(reason: string) {
+    return Object.hasOwn(reasonKeys, reason) ? t(reasonKeys[reason as SaveReason]) : reason;
+}
+
+export function reviewLabel(status: SaveStatus) {
+    const reason = status.recovery?.reason;
+    if (reason) return localizedReason(reason);
+    if (status.evidence?.issues.includes("identity")) {
+        return t(status.evidence.owner ? "errors.saveWrongGame" : "saves.ownerUnknown");
+    }
+    return t("saves.checkRequired");
+}
+
 const phases = {
     busy: "errors.saveBusy", unknown: "saves.phaseUnknown", switched: "saves.phaseSwitched",
     retained: "saves.phaseRetained", verified: "saves.phaseVerified",
@@ -73,10 +107,20 @@ const states = {
 } as const;
 
 export function recoveryLines(recovery: SaveRecovery): string[] {
-    const lines = [[t(phases[recovery.phase]), recovery.gameId, recovery.operationId].filter(Boolean).join(" · ")];
-    if (recovery.reason) lines.push(recovery.reason);
+    const phase = recovery.phase === "unknown" && recovery.reason && Object.hasOwn(reasonKeys, recovery.reason)
+        ? t("saves.recovery.undetermined") : t(phases[recovery.phase]);
+    const lines = [[phase, recovery.gameId, recovery.operationId].filter(Boolean).join(" · ")];
+    if (recovery.reason) lines.push(localizedReason(recovery.reason));
+    if (recovery.registryPath) lines.push(t("saves.recovery.registry"), recovery.registryPath);
     for (const file of recovery.files) {
-        lines.push(`${t(`saves.${file.role}`)} · ${t(states[file.state])}`, file.path);
+        const state = file.status === "missing" ? t("saves.recovery.missing") : t(states[file.state]);
+        lines.push(`${t(`saves.${file.role}`)} · ${state}`, t("saves.recovery.currentPath"), file.path);
+        if (file.recordedPath) lines.push(t("saves.recovery.recordedPath"), file.recordedPath);
+        if (file.status && file.status !== "missing") lines.push(t(`saves.recovery.${file.status}`));
+        if (file.reason && file.reason !== recovery.reason) lines.push(localizedReason(file.reason));
+        if (file.operationId) lines.push(t("saves.recovery.record", { id: file.operationId }));
+        if (file.phase) lines.push(t(`saves.recovery.${file.phase}`));
+        if (file.candidateId) lines.push(t("saves.recovery.candidateId", { id: file.candidateId }));
         if (file.bytes !== undefined) lines.push(t("saves.bytes", { bytes: file.bytes }));
         if (file.companions?.length) lines.push(t("saves.companions"), ...file.companions);
         if (file.evidence) lines.push(...evidenceLines(file.evidence));
@@ -119,21 +163,23 @@ function backupLines(backup?: SaveBackup): string[] {
 export type SaveNotice = { kind: "error" | "success" | "info"; message: string; details: string[]; review?: boolean };
 
 export function saveError(error: LauncherError): SaveNotice {
-    let message = error.message;
-    if (error.code === "unsupported") {
-        if (error.reason === "save_import_atomic_create_unavailable") message = t("errors.importAtomicCreateUnavailable");
-        if (error.reason === "save_import_exclusive_replace_unavailable") message = t("errors.importExclusiveReplaceUnavailable");
-    } else if (error.code === "busy") {
-        message = t("errors.saveBusy");
-    }
+    const preflight = error.reason === "save_import_atomic_create_unavailable"
+        || error.reason === "save_import_exclusive_replace_unavailable";
+    const message = error.code === "busy" ? t("errors.saveBusy")
+        : error.reason && (!preflight || error.code === "unsupported") ? localizedReason(error.reason) : error.message;
     const details = backupLines(error.backup);
+    if (error.removed && error.savesDeleted === false) details.push(t("errors.saveCleanupIncomplete"));
+    if (error.evidence) details.push(...evidenceLines(error.evidence));
     if (error.mainUnchanged) details.push(t("saves.mainUnchanged"));
     if (error.recovery) details.push(...recoveryLines(error.recovery));
+    for (const detail of error.details ?? []) {
+        if (!details.includes(detail)) details.push(detail);
+    }
     if (error.message && message !== error.message && (error.code === "busy" || error.message.includes("\n"))) {
         details.unshift(error.message);
     }
     const review = error.backup?.state === "pending"
-        || (!!error.recovery && error.recovery.phase !== "verified" && error.recovery.phase !== "busy");
+        || (!error.reason && !!error.recovery && error.recovery.phase !== "verified" && error.recovery.phase !== "busy");
     return { kind: "error", message, details, ...(review ? { review } : {}) };
 }
 

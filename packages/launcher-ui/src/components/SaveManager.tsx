@@ -5,6 +5,7 @@ import {
     exportNotice, importNotice, needsReview, saveActions, saveError, statusLines, unknownOutcome,
     type importMode, type SaveNotice,
 } from "../saveStatus";
+import { publicationLines, publicationNeedsReview, readRecovery } from "../saveRecovery";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
@@ -35,6 +36,8 @@ export function SaveManager(props: {
     const [busy, setBusy] = useState<"import" | "export" | "delete" | null>(null);
     type Operation = NonNullable<typeof busy>;
     const [pending, setPending] = useState<Partial<Record<Operation, SaveNotice>>>({});
+    const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof readRecovery>>>(null);
+    const [revision, setRevision] = useState(0);
     const request = useRef(0);
     const action = useRef(false);
     const summary = props.game.saveStatus;
@@ -67,13 +70,24 @@ export function SaveManager(props: {
     }, [api, gameId]);
 
     useEffect(() => {
-        if (listing) onReview(!listing.ok || needsReview(listing) || Object.keys(pending).length > 0);
-    }, [listing, pending, onReview]);
+        const review = !!recovery && (!recovery.ok || recovery.value.some(publicationNeedsReview));
+        if (review || listing) onReview(review || !listing?.ok || needsReview(listing) || Object.keys(pending).length > 0);
+    }, [listing, recovery, pending, onReview]);
 
     useEffect(() => {
         void load();
         return () => { request.current++; };
-    }, [load]);
+    }, [load, revision]);
+
+    // File comparison is independent of slot reads and the running game's polling interval.
+    useEffect(() => {
+        if (busy) return;
+        let live = true;
+        void readRecovery(api, gameId).then(result => {
+            if (live) setRecovery(result);
+        });
+        return () => { live = false; };
+    }, [api, gameId, revision, props.running, busy]);
 
     useEffect(() => {
         if (!props.running) return;
@@ -131,7 +145,7 @@ export function SaveManager(props: {
             onClose={props.onClose}
             actions={
                 <>
-                    <AppBarButton onClick={() => void load()} disabled={busy !== null} aria-label={t("common.refresh")}>
+                    <AppBarButton onClick={() => setRevision(current => current + 1)} disabled={busy !== null} aria-label={t("common.refresh")}>
                         <RefreshCw className="h-5 w-5" />
                     </AppBarButton>
                     <AppBarButton
@@ -177,7 +191,7 @@ export function SaveManager(props: {
                 <div className={cn("ml-auto items-center gap-2", touch ? "hidden" : "flex")}>
                     <IconButton
                         size="sm"
-                        onClick={() => void load()}
+                        onClick={() => setRevision(current => current + 1)}
                         disabled={busy !== null}
                         aria-label={t("common.refresh")}
                         data-tip={t("common.refresh")}
@@ -212,6 +226,11 @@ export function SaveManager(props: {
                 <SaveDiagnostics lines={[t("saves.main"), props.game.saveFilePath]} warning={false} />
             )}
             {error && <SaveMessage notice={error} />}
+            {recovery && !recovery.ok && <SaveMessage notice={saveError(recovery.error)} />}
+            {recovery?.ok && recovery.value.map(record => (
+                <SaveDiagnostics key={record.operationId} lines={publicationLines(record)}
+                    warning={publicationNeedsReview(record)} />
+            ))}
             {error && summary && <SaveDiagnostics lines={statusLines(summary)} warning={needsReview(summary)} />}
             {status && <SaveDiagnostics lines={statusLines(status)} warning={needsReview(status)} />}
 

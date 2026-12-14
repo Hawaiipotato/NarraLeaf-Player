@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { t } from "../i18n";
 import { cn } from "./cn";
@@ -27,7 +28,7 @@ const ICON = {
  * and its import action.
  *
  * In the phone layout they are snackbars along the bottom edge, lifted over the import button
- * when it is on screen, newest at the bottom, within reach of the thumb that dismisses them.
+ * when it is on screen. Only visible cards start a dismissal timer.
  */
 export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => void; placement?: "corner" | "bottom" | "aboveFab" }) {
     const placement = props.placement ?? "corner";
@@ -41,41 +42,52 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
             )}
             aria-live="polite"
         >
-            {props.items.map(item => {
-                const Icon = ICON[item.kind];
-                return (
-                    <div
-                        key={item.id}
-                        role={item.kind === "error" ? "alert" : "status"}
-                        className={cn(
-                            "pointer-events-auto flex w-full items-start gap-3 rounded-lg p-3",
-                            placement === "corner" ? "animate-toast-in" : "animate-snackbar-in shadow-lg",
-                            "border-y border-l-2 border-r border-edge bg-surface-overlay shadow-sm shadow-black/20",
-                            ACCENT[item.kind],
-                        )}
-                    >
-                        <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-                        <p className="nl-selectable-text m-0 min-w-0 flex-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm font-medium text-fg">
-                            {item.message}
-                            {item.inspectSaves && (
-                                <button type="button" className="nl-focus-ring mt-2 block underline" onClick={() => {
-                                    props.onDismiss(item.id);
-                                    item.inspectSaves?.();
-                                }}>{t("launcher.menu.saves")}</button>
-                            )}
-                        </p>
-                        <button
-                            type="button"
-                            className="nl-focus-ring -mr-1 -mt-1 grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg"
-                            onClick={() => props.onDismiss(item.id)}
-                            aria-label={t("common.close")}
-                            data-tip={t("common.close")}
-                        >
-                            <X className="h-3.5 w-3.5" />
-                        </button>
-                    </div>
-                );
-            })}
+            {props.items.slice(0, placement === "corner" ? 5 : 1).map(item => (
+                <Toast key={item.id} item={item} onDismiss={props.onDismiss} placement={placement} />
+            ))}
+        </div>
+    );
+}
+
+function Toast({ item, onDismiss, placement }: {
+    item: ToastItem; onDismiss: (id: number) => void; placement: "corner" | "bottom" | "aboveFab";
+}) {
+    useEffect(() => {
+        const timer = window.setTimeout(() => onDismiss(item.id), item.kind === "error" ? 7_000 : 4_500);
+        return () => window.clearTimeout(timer);
+    }, [item, onDismiss]);
+    const Icon = ICON[item.kind];
+    return (
+        <div
+            role={item.kind === "error" ? "alert" : "status"}
+            className={cn(
+                "pointer-events-auto flex w-full items-start gap-3 rounded-lg p-3",
+                placement === "corner" ? "animate-toast-in" : "animate-snackbar-in shadow-lg",
+                "border-y border-l-2 border-r border-edge bg-surface-overlay shadow-sm shadow-black/20",
+                ACCENT[item.kind],
+            )}
+        >
+            <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+            <div className="min-w-0 flex-1 text-sm font-medium text-fg">
+                <p className="nl-selectable-text m-0 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">
+                    {item.message}
+                </p>
+                {item.inspectSaves && (
+                    <button type="button" className="nl-focus-ring mt-2 block underline" onClick={() => {
+                        onDismiss(item.id);
+                        item.inspectSaves?.();
+                    }}>{t("launcher.menu.saves")}</button>
+                )}
+            </div>
+            <button
+                type="button"
+                className="nl-focus-ring -mr-1 -mt-1 grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg"
+                onClick={() => onDismiss(item.id)}
+                aria-label={t("common.close")}
+                data-tip={t("common.close")}
+            >
+                <X className="h-3.5 w-3.5" />
+            </button>
         </div>
     );
 }

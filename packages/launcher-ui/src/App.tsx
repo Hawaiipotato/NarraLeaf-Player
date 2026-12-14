@@ -28,7 +28,7 @@ import {
     type LaunchMode,
     type TileSize,
 } from "@narraleaf/player-launcher-protocol";
-import { canContinue, importMode, needsReview, removalNotice, saveError, type SaveNotice } from "./saveStatus";
+import { canContinue, importMode, needsReview, removalNotice, reviewLabel, saveError, type SaveNotice } from "./saveStatus";
 import { getLauncher } from "./api";
 import { t, tn } from "./i18n";
 import { GameInfo } from "./components/GameInfo";
@@ -71,10 +71,11 @@ export function App() {
 
     const notify = useCallback((kind: ToastItem["kind"], message: string, inspectSaves?: () => void) => {
         const id = toastId.current++;
-        setToasts(current => [...current.slice(-4), { id, kind, message, ...(inspectSaves && { inspectSaves }) }]);
-        window.setTimeout(() => {
-            setToasts(current => current.filter(item => item.id !== id));
-        }, kind === "error" ? 7_000 : 4_500);
+        setToasts(current => [...current, { id, kind, message, ...(inspectSaves && { inspectSaves }) }]);
+    }, []);
+
+    const dismissToast = useCallback((id: number) => {
+        setToasts(current => current.filter(item => item.id !== id));
     }, []);
 
     const refresh = useCallback(async () => {
@@ -123,7 +124,8 @@ export function App() {
             });
             if (!result.ok) {
                 const notice = saveError(result.error);
-                const inspect = result.error.recovery || result.error.code === "io_error" || result.error.code === "conflict";
+                const inspect = result.error.reason || result.error.recovery || result.error.code === "io_error" || result.error.code === "conflict"
+                    || (api.listSaveRecovery && (result.error.code === "denied" || result.error.code === "unsupported"));
                 notify("error", [notice.message, ...notice.details].join("\n"), inspect ? () => {
                     setDialog({ kind: "saves", gameId: game.gameId, failure: { key: keyFor(game), notice } });
                 } : undefined);
@@ -358,7 +360,7 @@ export function App() {
         });
     }, [inspectionKey]);
     const reviewHint = (game: LibraryGame) => {
-        if (game.saveStatus && needsReview(game.saveStatus)) return t("saves.checkRequired");
+        if (game.saveStatus && needsReview(game.saveStatus)) return reviewLabel(game.saveStatus);
         const time = observations.get(keyFor(game));
         return time && t("saves.reviewAt", { time });
     };
@@ -567,7 +569,7 @@ export function App() {
             <Toasts
                 items={toasts}
                 placement={toastPlacement}
-                onDismiss={id => setToasts(current => current.filter(item => item.id !== id))}
+                onDismiss={dismissToast}
             />
         </TouchLayoutContext.Provider>
     );
@@ -624,7 +626,7 @@ function buildMenuEntries(
             icon: <History className="h-4 w-4" />,
             disabled: !canContinue(game),
             hint: game.saveStatus?.restrictions?.continue ?? (game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined),
-            detail: t("launcher.menu.continueNone"),
+            detail: game.saveStatus?.restrictions?.continue ?? actions.review ?? t("launcher.menu.continueNone"),
             onSelect: () => void actions.launch(game, "continue"),
         },
     ];

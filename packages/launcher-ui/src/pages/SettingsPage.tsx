@@ -117,6 +117,7 @@ export function SettingsPage(props: {
                             </Button>
                         ) : null}
                     </SettingRow>
+                    <SaveNoticeHistory snapshot={snapshot} />
                     {snapshot.saveLocation.changeable ? (
                         <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />
                     ) : null}
@@ -318,6 +319,7 @@ function TouchSettings(props: {
                         </Button>
                     ) : null}
                 </div>
+                <SaveNoticeHistory snapshot={snapshot} />
                 {snapshot.saveLocation.changeable ? (
                     <div className="px-2">
                         <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />
@@ -411,4 +413,19 @@ function platformName(platform: LauncherSnapshot["platform"]): string {
         default:
             return "Linux";
     }
+}
+
+export function SaveNoticeHistory({ snapshot }: { snapshot: Pick<LauncherSnapshot, "saveRecoveryNotices"> }) {
+    const notices = snapshot.saveRecoveryNotices;
+    if (!notices?.length) return null;
+    return (
+        <details className="px-2 py-3 text-sm">
+            <summary className="nl-focus-ring cursor-pointer">{t("saves.recovery.history")}</summary>
+            <ol className="nl-selectable-text list-decimal space-y-2 whitespace-pre-wrap break-words pl-5 pt-2">
+                {notices.map((item, index) => (
+                    <li key={index} className={item.kind === "error" ? "text-danger" : undefined}>{item.message}</li>
+                ))}
+            </ol>
+        </details>
+    );
 }
