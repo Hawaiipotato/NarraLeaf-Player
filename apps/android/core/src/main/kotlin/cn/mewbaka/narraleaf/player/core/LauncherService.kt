@@ -36,11 +36,32 @@ class LauncherService(
     private val runningGameIds: () -> Set<String>,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    // Startup and launcher reads run on the same serial executor. Keep the batch for page reloads.
+    private var startupNotices = JsonArray(emptyList())
+
+    fun recoverSavesAtStartup() {
+        val notices = try {
+            saves.recover()
+        } catch (e: Exception) {
+            val translator = if (messages is CatalogTranslator) saveMessages(messages) else messages
+            listOf(translator.t("errors.saveJournal"))
+        }
+        startupNotices = JsonArray(notices.map { message ->
+            buildJsonObject {
+                put("kind", JsonPrimitive("info"))
+                put("message", JsonPrimitive(message))
+            }
+        })
+    }
+
+    fun saveRecoveryNotices(): JsonObject = ok(startupNotices)
+
     /** `LauncherSnapshot`. */
     fun snapshot(features: JsonObject): JsonObject {
         val current = settings.get()
         val games = library.list()
         return buildJsonObject {
+            put("saveRecoveryNotices", startupNotices)
             put("appVersion", JsonPrimitive(playerVersion))
             put("platform", JsonPrimitive("android"))
             put("dataDir", JsonPrimitive(paths.dataDir.absolutePath))

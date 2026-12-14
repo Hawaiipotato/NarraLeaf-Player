@@ -224,11 +224,17 @@ class LauncherServiceTest {
         repeat(2) {
             saves = SaveStoreRegistry(saves.directory, "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root))
             service = newService()
-            val notices = saves.recover()
+            service.recoverSavesAtStartup()
+            val batch = service.saveRecoveryNotices().getValue("value").jsonArray
+            assertEquals(batch, service.snapshot(JsonObject(emptyMap()))["saveRecoveryNotices"])
+            assertEquals(batch, service.saveRecoveryNotices()["value"])
+            assertTrue(batch.all { it.jsonObject["kind"] == JsonPrimitive("info") })
+            val notices = batch.map { it.jsonObject.getValue("message").jsonPrimitive.content }
             assertTrue(notices.containsAll(listOf("errors.saveRecovered", "errors.saveRetained")))
             val rows = service.listSaveRecovery(id).getValue("value").jsonArray.map { it.jsonObject }
             val backup = rows.single { it["purpose"] == JsonPrimitive("BACKUP") }
             val candidate = rows.single { it["purpose"] == JsonPrimitive("IMPORT") }
+            assertTrue(rows.all { it["gameId"] == JsonPrimitive(id) })
             assertEquals(candidate["operationId"], backup["related"])
             assertEquals(JsonPrimitive("COMPLETE"), backup["phase"])
             assertEquals(JsonPrimitive("matches"), backup.getValue("target").jsonObject["state"])

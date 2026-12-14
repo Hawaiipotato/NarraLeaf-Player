@@ -94,9 +94,7 @@ class PlayerApp : Application() {
         hostApi = HostApi(saves, File(data, "logs"), BuildConfig.VERSION_NAME)
         // No game can be running yet, so versions an update replaced can go now.
         io.execute {
-            runCatching { saves.recover() }
-                .onSuccess { notices -> notices.forEach(::showSaveNotice) }
-                .onFailure { showSaveNotice(saveMessages(messages).t("errors.saveJournal")) }
+            service.recoverSavesAtStartup()
             runCatching { library.cleanupOldVersions() }
         }
     }

@@ -79,6 +79,44 @@
         };
     };
 
+    // Read the startup batch after the subscription exists. Keep a cursor across listener changes
+    // so a page remount can consume the rest without replaying earlier notices.
+    let recoveryRequested = false;
+    let recoveryBatch = [];
+    let delivered = 0;
+    const deliverRecovery = () => {
+        while (listeners.toast.size && delivered < recoveryBatch.length) {
+            const payload = recoveryBatch[delivered++];
+            for (const listener of [...listeners.toast]) {
+                try {
+                    listener(payload);
+                } catch (error) {
+                    console.error(error);
+                }
+            }
+        }
+    };
+    const subscribeToast = listener => {
+        const unsubscribe = subscribe("toast", listener);
+        if (recoveryRequested) {
+            queueMicrotask(deliverRecovery);
+        } else {
+            recoveryRequested = true;
+            call("getSaveRecoveryNotices").then(result => {
+                if (!result?.ok) {
+                    recoveryRequested = false;
+                    return;
+                }
+                recoveryBatch = result.value;
+                deliverRecovery();
+            }).catch(error => {
+                recoveryRequested = false;
+                console.error(error);
+            });
+        }
+        return unsubscribe;
+    };
+
     const api = {
         getSnapshot: () => call("getSnapshot"),
         installFromDialog: () => call("installFromDialog"),
@@ -104,7 +142,7 @@
         pathForFile: () => "",
         onLibraryChanged: listener => subscribe("libraryChanged", () => listener()),
         onGameStateChanged: listener => subscribe("gameStateChanged", listener),
-        onToast: listener => subscribe("toast", listener),
+        onToast: subscribeToast,
         setBackHandler: enabled => {
             call("setBackHandler", enabled === true).catch(() => undefined);
         },

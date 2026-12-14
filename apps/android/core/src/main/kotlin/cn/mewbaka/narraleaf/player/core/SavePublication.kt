@@ -76,7 +76,9 @@ internal class SavePublication(
 
     /** Surface partial observations independently for the candidate, main and linked backup. */
     fun details(op: Operation): JsonObject = buildJsonObject {
+        put("gameId", op.game)
         put("operationId", op.id)
+        op.requestId?.let { put("requestId", it) }
         put("purpose", op.purpose.name)
         put("phase", op.phase.name)
         op.related?.let { put("related", it) }
