@@ -5,7 +5,8 @@ import type { SaveEvidence, SaveStatus } from "@narraleaf/player-launcher-protoc
 import { SaveDiagnostics } from "./components/SaveManager";
 import { t } from "./i18n";
 import {
-    canContinue, evidenceLines, exportNotice, importMode, importNotice, needsReview, removalNotice,
+    canContinue, continueRequest, evidenceLines, exportNotice, importMode, importNotice, listContinueRestriction,
+    needsReview, removalNotice,
     saveActions, saveError, statusLines, unknownOutcome,
 } from "./saveStatus";
 
@@ -49,6 +50,23 @@ describe("save inspection", () => {
         expect(saveActions({ fileState: "slots" }, true, "switch")).toEqual({ import: false, export: true, delete: false });
         expect(saveActions({ fileState: "absent" }, false, "switch")).toEqual({ import: true, export: false, delete: false });
         for (const fileState of ["empty", "persistence"] as const) expect(saveActions({ fileState }, false, "switch").export).toBe(true);
+    });
+    it("respects list restrictions until a successful recheck without overriding summary restrictions", () => {
+        const game = { gameId: "@studio/story", latestSaveId: "slot-2" };
+        const blocked = listContinueRestriction({ ok: true, value: [], ...partial, restrictions: { continue: "check" } });
+        expect(blocked).toBe("check");
+        expect(continueRequest(game, blocked)).toBeNull();
+        expect(continueRequest(game, blocked, "slot-1")).toBeNull();
+        expect(listContinueRestriction(null, blocked)).toBe(blocked);
+        expect(listContinueRestriction({ ok: false, error: { code: "io_error", message: "busy" } }, blocked)).toBe(blocked);
+        const cleared = listContinueRestriction({ ok: true, value: [], ...backup }, blocked);
+        expect(cleared).toBeUndefined();
+        const restricted = { ...game, saveStatus: { ...partial, restrictions: { continue: "changed" } } };
+        expect(continueRequest(restricted, cleared)).toBeNull();
+        expect(continueRequest(restricted, cleared, "slot-1")).toBeNull();
+        expect(continueRequest({ ...game, latestSaveId: null }, cleared)).toBeNull();
+        expect(continueRequest(game, cleared)).toEqual({ gameId: game.gameId, mode: "continue", saveId: "slot-2" });
+        expect(continueRequest(game, cleared, "slot-1")).toEqual({ gameId: game.gameId, mode: "continue", saveId: "slot-1" });
     });
     it("honors individual restrictions and retains a verified continue target", () => {
         const status: SaveStatus = { fileState: "slots", restrictions: { export: "offline", continue: "changed" } };

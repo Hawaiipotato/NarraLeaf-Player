@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FolderOpen, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
 import type { LibraryGame, SaveListResult, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
 import {
-    exportNotice, importNotice, needsReview, saveActions, saveError, statusLines, unknownOutcome,
+    canContinue, exportNotice, importNotice, needsReview, saveActions, saveError, statusLines, unknownOutcome,
     type importMode, type SaveNotice,
 } from "../saveStatus";
 import { publicationLines, publicationNeedsReview, readRecovery } from "../saveRecovery";
@@ -23,7 +23,8 @@ export function SaveManager(props: {
     canReveal: boolean;
     mode: ReturnType<typeof importMode>;
     launchFailure: SaveNotice | undefined;
-    onReview: (review: boolean) => void;
+    onReview: (review: boolean, listing: SaveListResult | null) => void;
+    onContinue: (id: string) => Promise<void>;
     notify: (kind: "info" | "success" | "error", message: string) => void;
     onClose: () => void;
     onChanged: () => void;
@@ -33,8 +34,8 @@ export function SaveManager(props: {
     const { game: { gameId }, onReview } = props;
     const [listing, setListing] = useState<SaveListResult | null>(null);
     const [notice, setNotice] = useState<SaveNotice | null>(null);
-    const [busy, setBusy] = useState<"import" | "export" | "delete" | null>(null);
-    type Operation = NonNullable<typeof busy>;
+    type Operation = "import" | "export" | "delete";
+    const [busy, setBusy] = useState<Operation | "continue" | null>(null);
     const [pending, setPending] = useState<Partial<Record<Operation, SaveNotice>>>({});
     const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof readRecovery>>>(null);
     const [revision, setRevision] = useState(0);
@@ -71,7 +72,7 @@ export function SaveManager(props: {
 
     useEffect(() => {
         const review = !!recovery && (!recovery.ok || recovery.value.some(publicationNeedsReview));
-        if (review || listing) onReview(review || !listing?.ok || needsReview(listing) || Object.keys(pending).length > 0);
+        if (review || listing) onReview(review || !listing?.ok || needsReview(listing) || Object.keys(pending).length > 0, listing);
     }, [listing, recovery, pending, onReview]);
 
     useEffect(() => {
@@ -97,7 +98,20 @@ export function SaveManager(props: {
         return () => window.clearInterval(timer);
     }, [props.running, load]);
 
-    const run = async (operation: NonNullable<typeof busy>, execute: () => Promise<SaveNotice | null>) => {
+    const canLaunchSlot = !props.running && canContinue(props.game, status?.restrictions.continue);
+    const continueSlot = async (slot: SaveSlotSummary) => {
+        if (action.current || !canLaunchSlot) return;
+        action.current = true;
+        setBusy("continue");
+        try {
+            await props.onContinue(slot.id);
+        } finally {
+            action.current = false;
+            setBusy(null);
+        }
+    };
+
+    const run = async (operation: Operation, execute: () => Promise<SaveNotice | null>) => {
         if (action.current || !allowed[operation]) return;
         action.current = true;
         request.current++;
@@ -260,6 +274,7 @@ export function SaveManager(props: {
                             key={slot.id}
                             game={props.game}
                             slot={slot}
+                            onContinue={busy === null && canLaunchSlot ? () => void continueSlot(slot) : undefined}
                             locked={busy !== null || !allowed.delete}
                             touch={touch}
                             onDelete={() => void deleteSlot(slot)}
@@ -287,7 +302,14 @@ export function SaveDiagnostics({ lines, warning }: { lines: string[]; warning: 
     );
 }
 
-function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: boolean; touch: boolean; onDelete: () => void }) {
+function SaveRow(props: {
+    game: LibraryGame;
+    slot: SaveSlotSummary;
+    locked: boolean;
+    touch: boolean;
+    onContinue: (() => void) | undefined;
+    onDelete: () => void;
+}) {
     const api = getLauncher();
     const [preview, setPreview] = useState<string | null>(null);
     const [armed, setArmed] = useState(false);
@@ -317,29 +339,37 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
 
     return (
         <li className={cn("group flex items-center gap-3 rounded-md py-2.5 transition-colors hover:bg-fill-subtle", props.touch ? "px-0" : "px-3")}>
-            <span className={cn("relative block aspect-video shrink-0 overflow-hidden rounded-md border border-edge-subtle", props.touch ? "w-24" : "w-32")}>
-                {preview ? (
-                    <img src={preview} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
-                ) : (
-                    <GameArt game={props.game} variant="cover" className="absolute inset-0 [&_span]:text-2xl" />
-                )}
-            </span>
-            <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-sm text-fg">{saveSlotTitle(slot)}</span>
-                    {slot.autoSaveIndex !== null ? <Badge>{t("saves.badge.auto")}</Badge> : null}
-                </div>
-                <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-fg-subtle">
-                    <span>{formatDate(slot.updatedAt)}</span>
-                    {playtime ? <span className="whitespace-nowrap">{playtime}</span> : null}
-                </div>
-                {slot.line ? (
-                    <p className="m-0 mt-1 line-clamp-2 text-xs text-fg-muted">
-                        {slot.speaker ? <span className="mr-1.5 text-fg">{slot.speaker}</span> : null}
-                        {slot.line}
-                    </p>
-                ) : null}
-            </div>
+            <button
+                type="button"
+                className="nl-focus-ring flex min-w-0 flex-1 items-center gap-3 rounded-md text-left disabled:cursor-not-allowed"
+                disabled={!props.onContinue || armed}
+                onClick={props.onContinue}
+            >
+                <span className={cn("relative block aspect-video shrink-0 overflow-hidden rounded-md border border-edge-subtle", props.touch ? "w-24" : "w-32")}>
+                    {preview ? (
+                        <img src={preview} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
+                    ) : (
+                        <GameArt game={props.game} variant="cover" className="absolute inset-0 [&_span]:text-2xl" />
+                    )}
+                </span>
+                <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-sm text-fg">{saveSlotTitle(slot)}</span>
+                        {slot.autoSaveIndex !== null ? <Badge>{t("saves.badge.auto")}</Badge> : null}
+                    </span>
+                    <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-fg-subtle">
+                        <span>{formatDate(slot.updatedAt)}</span>
+                        {playtime ? <span className="whitespace-nowrap">{playtime}</span> : null}
+                    </span>
+                    {slot.line ? (
+                        <span className="m-0 mt-1 line-clamp-2 text-xs text-fg-muted">
+                            {slot.speaker ? <span className="mr-1.5 text-fg">{slot.speaker}</span> : null}
+                            {slot.line}
+                        </span>
+                    ) : null}
+                    <span className="mt-1 block text-xs text-fg-subtle">{t("saves.continueAction")}</span>
+                </span>
+            </button>
             {armed ? (
                 <Button
                     size={props.touch ? "md" : "sm"}

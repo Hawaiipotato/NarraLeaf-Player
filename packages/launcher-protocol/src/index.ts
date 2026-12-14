@@ -52,7 +52,7 @@ export const GAME_CHANNEL = {
     boothAction: "game:boothAction",
 } as const;
 
-/** How the player asked a game to start. `continue` is a context-menu action only. */
+/** How the player asked a game to start. `continue` uses the latest save from the menu or an explicitly selected slot. */
 export type LaunchMode = "start" | "quickStart" | "continue";
 
 /** What a game or the launcher can remember as the default action for a left click / tap. */

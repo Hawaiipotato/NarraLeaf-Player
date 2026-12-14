@@ -1,6 +1,6 @@
 import type {
-    LauncherApi, LauncherError, LauncherSnapshot, LibraryGame, Result, SaveBackup, SaveEvidence,
-    SaveExport, SaveImport, SaveReason, SaveRecovery, SaveSnapshot, SaveStatus,
+    LauncherApi, LauncherError, LauncherSnapshot, LaunchRequest, LibraryGame, Result, SaveBackup, SaveEvidence,
+    SaveExport, SaveImport, SaveListResult, SaveReason, SaveRecovery, SaveSnapshot, SaveStatus,
 } from "@narraleaf/player-launcher-protocol";
 import { t, tn } from "./i18n";
 
@@ -19,8 +19,20 @@ export function needsReview(status: SaveStatus) {
         || (status.recovery !== undefined && status.recovery.phase !== "verified");
 }
 
-export function canContinue(game: Pick<LibraryGame, "latestSaveId" | "saveStatus">) {
-    return !!game.latestSaveId && game.saveStatus?.restrictions?.continue === undefined;
+// Keep the last successful list's restriction through refreshes and independent recovery updates.
+export function listContinueRestriction(listing: SaveListResult | null, previous?: string) {
+    return listing?.ok ? listing.restrictions?.continue : previous;
+}
+
+type ContinueGame = Pick<LibraryGame, "latestSaveId" | "saveStatus">;
+
+export function canContinue(game: ContinueGame, restriction?: string) {
+    return !!game.latestSaveId && game.saveStatus?.restrictions?.continue === undefined && restriction === undefined;
+}
+
+export function continueRequest(game: ContinueGame & { gameId: string }, restriction?: string,
+    saveId = game.latestSaveId): LaunchRequest | null {
+    return saveId && canContinue(game, restriction) ? { gameId: game.gameId, mode: "continue", saveId } : null;
 }
 
 export function continueDetail(game: Pick<LibraryGame, "latestSaveId" | "saveCount" | "saveStatus">) {
