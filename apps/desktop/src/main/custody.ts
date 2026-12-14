@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { t } from "./i18n";
 
 type Identity = { dev: string; ino: string; size: string; mtimeNs: string };
 export type CustodyMarker = {
@@ -22,8 +23,11 @@ export const CUSTODY_PREFIX = ".cleanup-";
 const MARKER = "marker.json";
 const DAY = 86_400_000;
 type RecordOnDisk = { directory: fs.BigIntStats; stamp: fs.BigIntStats; marker: CustodyMarker };
+// Notices can refer to a link source even when the destination was never verified.
+// Keep these observations in memory, separate from the marker used by the sweeper.
+type Observation = { last: Identity; origin: "file" | "linkSource" };
 const reminded = new Set<string>();
-const inUse = new Map<string, RecordOnDisk>();
+const inUse = new Map<string, RecordOnDisk & { observations: Map<string, Observation> }>();
 let notify: (detail: string) => void = () => {};
 
 export function onRetention(handler: (detail: string) => void): void {
@@ -53,12 +57,26 @@ function checkMarker(dir: string, record: RecordOnDisk): void {
     if (!matches(stat(path.join(dir, MARKER)), identity(record.stamp))) throw new Error(`Marker changed at ${dir}`);
 }
 
+export function rememberForNotice(file: string, owner: fs.BigIntStats, origin: Observation["origin"]): void {
+    inUse.get(path.dirname(file))?.observations.set(file, { last: identity(owner), origin });
+}
+
+function formatIdentity({ dev, ino, size, mtimeNs }: Identity): string {
+    return `dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs}`;
+}
+
 function describe(file: string): string {
     try {
-        const { dev, ino, size, mtimeNs } = stat(file);
-        return `${path.resolve(file)} (dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs})`;
+        return `${path.resolve(file)} (${formatIdentity(identity(stat(file)))})`;
     } catch (error) {
-        return `${path.resolve(file)} (${String(error)})`;
+        const observation = inUse.get(path.dirname(file))?.observations.get(file);
+        const details = [t("errors.currentIdentityUnknown")];
+        if (observation) {
+            const label = t(observation.origin === "linkSource" ? "errors.lastKnownLinkSource" : "errors.lastKnownIdentity");
+            details.push(`${label} ${formatIdentity(observation.last)}`);
+        }
+        details.push(String(error));
+        return `${path.resolve(file)} (${details.join("; ")})`;
     }
 }
 
@@ -138,7 +156,7 @@ export function createCustody(directory: string, reason: string): string {
         if (process.platform !== "win32") fs.chmodSync(dir, 0o300);
         const record = { directory: owner, stamp: owner, marker };
         writeMarker(dir, record, true);
-        inUse.set(dir, record);
+        inUse.set(dir, { ...record, observations: new Map() });
         return dir;
     } catch (error) {
         checkDirectory(dir, owner);
@@ -162,6 +180,7 @@ export function recordScratch(file: string, owner: fs.BigIntStats): void {
     const dir = path.dirname(file);
     const record = inUse.get(dir);
     if (!record) throw new Error(`Inactive custody at ${dir}`);
+    rememberForNotice(file, owner, "file");
     record.marker.entries[entryKey(path.basename(file))] = identity(owner);
     writeMarker(dir, record);
 }

@@ -5,6 +5,7 @@ import path from "node:path";
 import { dialog, nativeTheme } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppController } from "./app-controller";
+import { initMainI18n } from "./i18n";
 import { SettingsStore } from "./state";
 
 const { choose, confirm } = vi.hoisted(() => ({ choose: vi.fn(), confirm: vi.fn() }));
@@ -86,6 +87,137 @@ function expectRestored(message?: string): void {
     } else expect(fs.readdirSync(target)).toEqual([first]);
     expect(fs.readFileSync(path.join(target, first))).toEqual(theirs);
 }
+
+describe("settings rollback notices", () => {
+    afterEach(() => initMainI18n(["en"]));
+
+    it.each([
+        ["compound", "en", "Files kept for recovery", "", ""],
+        ["persistent", "zh", "已保留文件以便恢复", "当前身份未知", "链接源最后已知身份"],
+        ["primary", "ja", "復旧用にファイルを保持した", "現在の識別情報は不明", "最後に確認した識別情報"],
+        ["unconfirmed link", "en", "Files kept for recovery", "Current identity unknown", "Last known link source identity"],
+    ])("reports faults and identity for %s", async (fault, locale, title, unknown, history) => {
+        initMainI18n([locale]);
+        fs.writeFileSync(path.join(source, first), mine);
+        const { linkSync, lstatSync } = fs;
+        const failures: string[] = [];
+        let temporary = "", discard = "", held = "";
+        let lookups = 0;
+        let owner: fs.BigIntStats | undefined;
+        function fail(code: string, stage: string): never {
+            failures.push(`injected ${code} ${stage}`);
+            throw Object.assign(new Error(failures.at(-1)), { code });
+        }
+        vi.spyOn(fs, "linkSync").mockImplementation((from, to) => {
+            if (to === settings && String(from).endsWith(".tmp")) {
+                temporary = String(from);
+                owner = lstatSync(from, { bigint: true });
+                fail("EACCES", "install");
+            }
+            linkSync(from, to);
+            if (!String(to).endsWith(".discard")) return;
+            held = String(from);
+            discard = String(to);
+            if (fault === "compound" || fault === "unconfirmed link") fail("EIO", "link-after");
+        });
+        vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+            if (temporary && args[0] === temporary && fault === "primary") fail("EIO", `tmp-query-${++lookups}`);
+            if (discard && args[0] === discard && (++lookups === 1 || fault !== "compound")) fail("EIO", `lookup-${lookups}`);
+            return lstatSync(...args);
+        });
+        const result = await controller.resetSaveLocation();
+        expect(result).toMatchObject({ ok: false, error: { code: "io_error" } });
+        if (result.ok || !owner) throw new Error("Expected settings publication to fail");
+        expect(fs.readFileSync(settings)).toEqual(original);
+        expect(fs.readFileSync(path.join(source, first))).toEqual(mine);
+        expect(controller.saves.directory).toBe(source);
+        expect(failures[0]).toContain("EACCES install");
+        expect(lookups).toBeGreaterThan(1);
+        if (fault === "compound" || fault === "unconfirmed link") expect(failures[1]).toContain("EIO link-after");
+        if (fault !== "primary") expect(failures).toContain("injected EIO lookup-1");
+        else expect(failures).toContain("injected EIO tmp-query-1");
+        const file = fault === "primary" ? temporary : discard;
+        const { dev, ino, size, mtimeNs } = owner;
+        const identity = `dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs}`;
+        expect(lstatSync(file, { bigint: true })).toMatchObject({ dev, ino, size, mtimeNs });
+        const marker = JSON.parse(fs.readFileSync(path.join(path.dirname(file), "marker.json"), "utf8"));
+        expect(marker.purpose).toBe("preserved");
+        expect(Object.keys(marker.entries)).toHaveLength(1);
+        const popup = vi.mocked(dialog.showErrorBox).mock.calls.find(([heading, text]) => heading === title && text.includes(file));
+        if (!popup) throw new Error(`Missing ${title} for ${file}`);
+        for (const text of [result.error.message, popup[1]]) {
+            for (const failure of failures) expect(text).toContain(failure);
+            if (fault === "compound") {
+                for (const name of [held, discard]) expect(text).toContain(`${name} (${identity})`);
+            } else {
+                const line = text.split("\n").find(line => line.startsWith(`${file} (`));
+                expect(line).toContain(unknown);
+                expect(line).toContain(`${history} ${identity}`);
+                expect(line).not.toContain(`${file} (${identity})`);
+            }
+        }
+        vi.restoreAllMocks();
+        expect((await controller.resetSaveLocation()).ok).toBe(true);
+        expect(new SettingsStore(settings).getSavesDirectory()).toBeNull();
+        expect(lstatSync(file, { bigint: true })).toMatchObject({ dev, ino, size, mtimeNs });
+    });
+
+    it.each([false, true])("keeps an edited discard at its published name (temporary reclaimed: %s)", async reclaimed => {
+        const { linkSync } = fs;
+        let temporary = "", discard = "", held = "";
+        let owner = 0, claimant = 0;
+        vi.spyOn(fs, "linkSync").mockImplementation((from, to) => {
+            if (to === settings && String(from).endsWith(".tmp")) {
+                temporary = String(from);
+                throw new Error("install refused");
+            }
+            linkSync(from, to);
+            if (!String(to).endsWith(".discard")) return;
+            held = String(from);
+            discard = String(to);
+            owner = fs.lstatSync(discard).ino;
+            execFileSync(process.execPath, ["-e", `
+                const fs = require("node:fs");
+                const [name, alias] = process.argv.slice(1);
+                fs.linkSync(name, alias);
+                fs.unlinkSync(name);
+                fs.renameSync(alias, name);
+                fs.writeFileSync(name, "external edit");
+            `, discard, path.join(root, "external")]);
+            if (reclaimed) {
+                fs.writeFileSync(temporary, "claimed", { flag: "wx" });
+                claimant = fs.lstatSync(temporary).ino;
+            }
+            throw Object.assign(new Error("EIO link-after"), { code: "EIO" });
+        });
+        const result = await controller.resetSaveLocation();
+        if (result.ok) throw new Error("Expected rollback");
+        expect(result.error.message).toContain("EIO link-after");
+        expect(dialog.showErrorBox).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("EIO link-after"));
+        expect(fs.readFileSync(settings)).toEqual(original);
+        function checkNames() {
+            for (const name of [discard, held]) {
+                expect(fs.lstatSync(name)).toMatchObject({ ino: owner, nlink: 2 });
+                expect(fs.readFileSync(name, "utf8")).toBe("external edit");
+            }
+            if (reclaimed) {
+                expect(fs.lstatSync(temporary).ino).toBe(claimant);
+                expect(fs.readFileSync(temporary, "utf8")).toBe("claimed");
+            } else expect(fs.existsSync(temporary)).toBe(false);
+        }
+        checkNames();
+        for (const name of [discard, held, ...(reclaimed ? [temporary] : [])]) {
+            const { dev, ino, size, mtimeNs } = fs.lstatSync(name, { bigint: true });
+            const detail = `${name} (dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs})`;
+            expect(result.error.message).toContain(detail);
+            expect(dialog.showErrorBox).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(detail));
+        }
+        vi.restoreAllMocks();
+        expect((await controller.resetSaveLocation()).ok).toBe(true);
+        expect(new SettingsStore(settings).getSavesDirectory()).toBeNull();
+        checkNames();
+    });
+});
 
 describe("save directory changes", () => {
     it("keeps the known save directory writable when only a theme commit is uncertain", () => {

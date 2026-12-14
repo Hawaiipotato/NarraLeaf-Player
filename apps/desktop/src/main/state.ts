@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { t } from "./i18n";
-import { closeCustody, createCustody, custodyName, listCustody, recordScratch, reportInterrupted, reportRetention, sweepCustody } from "./custody";
-import { captureFile, OutsideLinkError, releaseLinked } from "./file-cleanup";
+import {
+    closeCustody, createCustody, custodyName, listCustody, recordScratch, rememberForNotice,
+    reportInterrupted, reportRetention, sweepCustody,
+} from "./custody";
+import { captureFile, OutsideLinkError, releaseLinked, RetainedFileError } from "./file-cleanup";
 import {
     DEFAULT_LAUNCHER_SETTINGS,
     type BoothSettings,
@@ -140,6 +143,7 @@ function loadVersion(file: string): SettingsVersion | undefined {
 
 function discardTemporary(file: string, owner: fs.BigIntStats, data: Buffer, complete: boolean): void {
     const custody = path.dirname(file);
+    rememberForNotice(file, owner, "file");
     const held = custodyName(custody, ".discard");
     const options = { custody, strictLinks: true, releaseOnReclaim: true };
     function verifyDisposable(slot: string): void {
@@ -160,6 +164,7 @@ function discardTemporary(file: string, owner: fs.BigIntStats, data: Buffer, com
             } catch (error) {
                 errors.push(describe(error));
                 if (error instanceof OutsideLinkError) throw new OutsideLinkError(errors.join("; "));
+                if (error instanceof RetainedFileError) throw new RetainedFileError(errors.join("; "));
             }
         }
     }

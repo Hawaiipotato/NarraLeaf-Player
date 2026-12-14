@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { closeCustody, createCustody, custodyName, reportRetention, recordScratch } from "./custody";
+import { closeCustody, createCustody, custodyName, recordScratch, rememberForNotice, reportRetention } from "./custody";
 
 function describe(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -18,6 +18,9 @@ export function sameObject(file: string, expected: fs.BigIntStats): boolean {
 function requireObject(file: string, expected: fs.BigIntStats): void {
     if (!sameObject(file, expected)) throw new Error(`File changed at ${file}`);
 }
+
+/** A retained entry must stay at its current name across cleanup retries. */
+export class RetainedFileError extends Error {}
 
 /**
  * The object at `slot` carries a link this operation did not make.
@@ -104,7 +107,7 @@ export function captureFile(file: string, check: (slot: string) => void, options
     const workspace = fs.lstatSync(directory, { bigint: true });
     const strict = options.strictLinks === true;
     let moved = false;
-    let outside = false;
+    let retention: typeof OutsideLinkError | typeof RetainedFileError | undefined;
     // Declared out here so the recovery path can tell whether a published link still exists.
     let published: string | undefined;
     function requireDirectory(checkMode = true): void {
@@ -158,6 +161,7 @@ export function captureFile(file: string, check: (slot: string) => void, options
         }
         const captured = fs.lstatSync(slot, { bigint: true });
         if (!captured.isFile()) throw new Error(`Expected a regular file at ${slot}`);
+        rememberForNotice(slot, captured, "file");
         const target = options.destination;
         const verifyDisposable = target ? options.verifyDisposable : undefined;
         if (target) {
@@ -167,10 +171,14 @@ export function captureFile(file: string, check: (slot: string) => void, options
             try {
                 fs.linkSync(slot, target);
                 published = target;
+                rememberForNotice(target, captured, "linkSource");
             } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== "EEXIST" && sameObject(target, captured)) published = target;
-                if (!verifyDisposable) throw error;
                 errors.push(describe(error));
+                if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+                    rememberForNotice(target, captured, "linkSource");
+                    if (sameObject(target, captured)) published = target;
+                }
+                if (!verifyDisposable) throw error;
             }
         }
         if (verifyDisposable && published && strict) {
@@ -206,7 +214,7 @@ export function captureFile(file: string, check: (slot: string) => void, options
     } catch (error) {
         if (!errors.includes(describe(error))) errors.push(describe(error));
         if (error instanceof OutsideLinkError) {
-            outside = true;
+            retention = OutsideLinkError;
             // Not ours to remove and not ours to put back. The caller keeps the directory and says
             // where the object is; nothing here may touch it again.
             errors.push(`Kept at ${slot}`);
@@ -223,12 +231,15 @@ export function captureFile(file: string, check: (slot: string) => void, options
                     } catch (verificationError) {
                         const detail = describe(verificationError);
                         if (!errors.includes(detail)) errors.push(detail);
+                        // Restoring an edited pair would unlink its published name. Keep both
+                        // names in place, including when the old temporary name is free.
+                        if (strict && published) retention = RetainedFileError;
                     }
                     // Reconcile the private entry before restoring any shared name. A
                     // blocked release must leave its location available for recovery.
                     if (disposable) release(slot, requireDirectory, () => verify(slot), strict ? (published ? 2 : 1) : undefined);
                 }
-                if (!disposable && moved && remaining?.isFile() && options.restore !== false && !inspect(file)) {
+                if (!retention && !disposable && moved && remaining?.isFile() && options.restore !== false && !inspect(file)) {
                     requireDirectory();
                     const peer = strict && published && sameObject(published, remaining) ? published : undefined;
                     requireObject(slot, remaining);
@@ -247,7 +258,7 @@ export function captureFile(file: string, check: (slot: string) => void, options
                     });
                 }
             } catch (restoreError) {
-                outside = restoreError instanceof OutsideLinkError;
+                if (restoreError instanceof OutsideLinkError) retention = OutsideLinkError;
                 errors.push(describe(restoreError));
             }
         }
@@ -265,7 +276,7 @@ export function captureFile(file: string, check: (slot: string) => void, options
         }
     }
     if (errors.length) {
-        const ErrorType = outside ? OutsideLinkError : Error;
+        const ErrorType = retention ?? Error;
         throw new ErrorType(`Cleaning ${file}: ${errors.join("; ")}`);
     }
 }
