@@ -174,6 +174,9 @@ export const ja = {
             auto: "オート",
         },
         reveal: "セーブファイルを表示",
+        fileAbsent: "セーブファイル未作成",
+        persistenceFound: "永続データあり、セーブスロットなし",
+        incomplete: "一部のスロット情報を読み取れないため、読み取れた項目のみ表示",
         runningNotice: "ゲームを実行中。セーブのインポートと削除はできない",
         empty: {
             title: "セーブがない",
@@ -407,6 +410,8 @@ export const ja = {
         requestFailed: "操作に失敗した",
         onlyLauncher: "ランチャーウィンドウからのみ呼び出せる",
         externalUrl: "開けるのは http、https、mailto のリンクのみ",
+        saveChooseNew: "セーブとバックアップのフォルダー以外で、未使用のファイル名を選択",
+        saveMissing: "このゲームにはまだエクスポートできるセーブファイルがない",
         savePathSelf: "セーブをそれ自身にエクスポートできない",
         saveWrongGame: "セーブは別のゲームのもの",
         saveNewer: "セーブは新しい Player が書き込んだもの",

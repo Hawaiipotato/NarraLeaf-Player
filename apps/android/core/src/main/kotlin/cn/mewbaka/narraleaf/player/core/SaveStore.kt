@@ -1,10 +1,18 @@
 package cn.mewbaka.narraleaf.player.core
 
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_CREATE
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_NOFOLLOW
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_READWRITE
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.execSQL
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -42,49 +50,64 @@ class SaveStore(
     val file: File,
     private val backupsDir: File,
     private val playerVersion: String,
-    private val driver: SQLiteDriver,
+    private val driver: BundledSQLiteDriver,
     private val messages: Translator,
 ) {
     private var connection: SQLiteConnection? = null
 
     @Synchronized
     fun open(): SaveStore {
-        if (connection != null) {
-            return this
+        if (connection == null) mutate { }
+        return this
+    }
+
+    private fun <T> mutate(allowCreate: Boolean = true, write: (SQLiteConnection) -> T): T {
+        val isNew = !hasSource()
+        connection?.let { database -> return transaction(database) { write(database) } }
+        if (isNew && !allowCreate) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
         }
         file.parentFile?.mkdirs()
-        backupsDir.mkdirs()
-        val isNew = !file.exists()
         val opened = try {
-            driver.open(file.path)
+            val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW
+            driver.open(sqlitePath(file), if (isNew) flags or SQLITE_OPEN_CREATE else flags)
         } catch (error: Exception) {
             throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveReadFailed"), error)
         }
         try {
+            if (!isNew) verifyIdentity(opened)
+            if (!isNew) opened.prepare("PRAGMA journal_mode").use {
+                if (!it.step() || it.getText(0) != "delete") {
+                    throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+                }
+            }
             opened.execSQL("PRAGMA journal_mode = DELETE")
-            opened.execSQL("PRAGMA synchronous = NORMAL")
+            opened.execSQL("PRAGMA synchronous = FULL")
             opened.execSQL("PRAGMA foreign_keys = ON")
-            if (isNew || isEmptyDatabase(opened)) {
-                opened.execSQL("PRAGMA application_id = ${SaveFormat.APPLICATION_ID}")
-                opened.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
-                initializeSchema(opened)
-                writeMeta(opened, "schemaVersion", SaveFormat.SCHEMA_VERSION.toString())
-                writeMeta(opened, "gameId", gameId)
-                writeMeta(opened, "createdAt", IsoTime.now())
-            } else {
-                verifyIdentity(opened)
-                initializeSchema(opened)
+            val result = transaction(opened) {
+                if (isNew) {
+                    opened.execSQL("PRAGMA application_id = ${SaveFormat.APPLICATION_ID}")
+                    opened.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
+                    initializeSchema(opened)
+                    writeMeta(opened, "schemaVersion", SaveFormat.SCHEMA_VERSION.toString())
+                    writeMeta(opened, "gameId", gameId)
+                    writeMeta(opened, "createdAt", IsoTime.now())
+                } else {
+                    initializeSchema(opened)
+                }
+                val version = pragmaLong(opened, "user_version")
+                if (version > SaveFormat.SCHEMA_VERSION) {
+                    throw SaveStoreException(SaveStoreErrorCode.UNSUPPORTED, messages.t("errors.saveNewer"))
+                }
+                if (version < SaveFormat.SCHEMA_VERSION) {
+                    opened.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
+                    writeMeta(opened, "schemaVersion", SaveFormat.SCHEMA_VERSION.toString())
+                }
+                writeMeta(opened, "lastPlayerVersion", playerVersion)
+                write(opened)
             }
-            val version = pragmaLong(opened, "user_version")
-            if (version > SaveFormat.SCHEMA_VERSION) {
-                throw SaveStoreException(SaveStoreErrorCode.UNSUPPORTED, messages.t("errors.saveNewer"))
-            }
-            if (version < SaveFormat.SCHEMA_VERSION) {
-                opened.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
-            }
-            writeMeta(opened, "lastPlayerVersion", playerVersion)
             connection = opened
-            return this
+            return result
         } catch (error: Exception) {
             opened.close()
             if (error is SaveStoreException) {
@@ -104,45 +127,78 @@ class SaveStore(
     fun isOpen(): Boolean = connection != null
 
     @Synchronized
-    fun summary(): SaveSummary = summarize(requireConnection())
+    fun summary(): SaveSummary = readExisting(SaveSummary.EMPTY, ::summarize)
 
-    /** Newest first, without bodies or captures. One damaged row does not hide the rest. */
+    /** Return headers for readable slots, newest first, without fetching captures. */
     @Synchronized
-    fun listHeaders(): List<StoredSaveHeader> {
-        val headers = ArrayList<StoredSaveHeader>()
-        requireConnection().prepare("SELECT header_json FROM slots ORDER BY updated_at DESC").use { statement ->
-            while (statement.step()) {
-                runCatching { SaveFormat.parseStoredHeader(statement.getText(0)) }.onSuccess { headers += it }
+    fun listHeaders(): List<StoredSaveHeader> = listForLauncher().headers
+
+    internal data class SaveListing(val headers: List<StoredSaveHeader>, val fileState: String)
+
+    @Synchronized
+    internal fun listForLauncher(): SaveListing {
+        return readExisting(SaveListing(emptyList(), "absent")) { database ->
+            val headers = ArrayList<StoredSaveHeader>()
+            var incomplete = false
+            database.prepare(
+                """SELECT id, CAST(header_json AS BLOB), CAST(saved_game_json AS BLOB),
+                          typeof(header_json) = 'text' AND typeof(saved_game_json) = 'text'
+                   FROM slots NOT INDEXED ORDER BY updated_at DESC, id COLLATE BINARY""",
+            ).use { statement ->
+                while (statement.step()) {
+                    val header = runCatching {
+                        check(statement.getLong(3) == 1L)
+                        val payload = statement.getBlob(2)
+                        check(payload.size <= SaveFormat.MAX_SAVED_GAME_JSON_BYTES && JsonValues.parseUtf8(payload) != null)
+                        SaveFormat.parseStoredHeader(checkNotNull(JsonValues.decodeUtf8(statement.getBlob(1))))
+                    }.getOrNull()
+                    if (header == null || header.id != statement.getText(0)) incomplete = true else headers += header
+                }
             }
+            val state = when {
+                incomplete -> "incomplete"
+                headers.isNotEmpty() -> "slots"
+                database.prepare("SELECT 1 FROM persistence NOT INDEXED LIMIT 1").use { it.step() } -> "persistence"
+                else -> "empty"
+            }
+            SaveListing(headers, state)
         }
-        return headers
     }
 
     /** `PlayerSaveRecord` JSON, or null when the slot does not exist. */
     @Synchronized
     fun read(id: String): JsonObject? {
-        requireConnection().prepare(
-            "SELECT header_json, saved_game_json, capture, capture_mime FROM slots WHERE id = ?",
-        ).use { statement ->
-            statement.bindText(1, SaveFormat.normalizeSaveId(id))
-            if (!statement.step()) {
-                return null
+        val safeKey = SaveFormat.normalizeSaveId(id)
+        return readExisting(null) { database ->
+            database.prepare(
+                "SELECT header_json, saved_game_json, capture, capture_mime FROM slots WHERE id = ?",
+            ).use { statement ->
+                statement.bindText(1, safeKey)
+                if (!statement.step()) {
+                    return@readExisting null
+                }
+                val header = SaveFormat.parseStoredHeader(statement.getText(0))
+                if (header.id != safeKey) {
+                    throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+                }
+                val savedGame = JsonValues.parseUtf8(statement.getText(1).toByteArray(Charsets.UTF_8))
+                    ?: throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+                SaveFormat.headerToSaveRecord(header, savedGame, readCapture(statement, 2, 3))
             }
-            val header = SaveFormat.parseStoredHeader(statement.getText(0))
-            val savedGame = JsonValues.parseUtf8(statement.getText(1).toByteArray(Charsets.UTF_8))
-                ?: throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
-            return SaveFormat.headerToSaveRecord(header, savedGame, readCapture(statement, 2, 3))
         }
     }
 
     @Synchronized
     fun readPreviewDataUrl(id: String): String? {
-        requireConnection().prepare("SELECT capture, capture_mime FROM slots WHERE id = ?").use { statement ->
-            statement.bindText(1, SaveFormat.normalizeSaveId(id))
-            if (!statement.step()) {
-                return null
+        val safeKey = SaveFormat.normalizeSaveId(id)
+        return readExisting(null) { database ->
+            database.prepare("SELECT capture, capture_mime FROM slots WHERE id = ?").use { statement ->
+                statement.bindText(1, safeKey)
+                if (!statement.step()) {
+                    return@readExisting null
+                }
+                readCapture(statement, 0, 1)?.let(SaveFormat::captureToDataUrl)
             }
-            return readCapture(statement, 0, 1)?.let(SaveFormat::captureToDataUrl)
         }
     }
 
@@ -157,16 +213,11 @@ class SaveStore(
         playtimeSeconds: JsonElement?,
         nowMillis: Long = System.currentTimeMillis(),
     ) {
-        val database = requireConnection()
         val slotId = SaveFormat.normalizeSaveId(id)
         val parsedCapture = SaveFormat.parseCaptureDataUrl(capture)
         val user = SaveFormat.normalizeJsonValue(metadata, "metadata", SaveFormat.MAX_USER_METADATA_BYTES)
         val stamp = SaveFormat.readCompatibilityStamp(compatibility)
         val playtime = SaveFormat.normalizePlaytimeSeconds(playtimeSeconds)
-        val previousCreatedAt = database.prepare("SELECT header_json FROM slots WHERE id = ?").use { statement ->
-            statement.bindText(1, slotId)
-            if (statement.step()) runCatching { SaveFormat.parseStoredHeader(statement.getText(0)).createdAt }.getOrNull() else null
-        }
         val record = SaveFormat.buildStoredRecord(
             id = slotId,
             savedGame = savedGame,
@@ -175,9 +226,14 @@ class SaveStore(
             compatibility = stamp,
             playtimeSeconds = playtime,
             nowMillis = nowMillis,
-            previousCreatedAt = previousCreatedAt,
+            previousCreatedAt = null,
         )
-        transaction(database) {
+        mutate { database ->
+            val previousCreatedAt = database.prepare("SELECT header_json FROM slots WHERE id = ?").use { statement ->
+                statement.bindText(1, slotId)
+                if (statement.step()) runCatching { SaveFormat.parseStoredHeader(statement.getText(0)).createdAt }.getOrNull() else null
+            }
+            val header = previousCreatedAt?.let { record.header.copy(createdAt = it) } ?: record.header
             database.prepare(
                 """
                 INSERT INTO slots (id, header_json, saved_game_json, capture, capture_mime, updated_at)
@@ -191,7 +247,7 @@ class SaveStore(
                 """.trimIndent(),
             ).use { statement ->
                 statement.bindText(1, slotId)
-                statement.bindText(2, SaveFormat.encodeHeader(record.header))
+                statement.bindText(2, SaveFormat.encodeHeader(header))
                 statement.bindText(3, record.savedGameJson)
                 val stored = record.capture
                 if (stored != null) {
@@ -209,36 +265,44 @@ class SaveStore(
 
     @Synchronized
     fun delete(id: String): Boolean {
-        val database = requireConnection()
-        database.prepare("DELETE FROM slots WHERE id = ?").use { statement ->
-            statement.bindText(1, SaveFormat.normalizeSaveId(id))
-            statement.step()
+        val safeId = SaveFormat.normalizeSaveId(id)
+        if (!hasSource()) return false
+        return mutate(allowCreate = false) { database ->
+            database.prepare("DELETE FROM slots WHERE id = ?").use { statement ->
+                statement.bindText(1, safeId)
+                statement.step()
+            }
+            changes(database) > 0
         }
-        return changes(database) > 0
     }
 
     @Synchronized
     fun getAllPersistence(): JsonObject {
-        val values = LinkedHashMap<String, JsonElement>()
-        requireConnection().prepare("SELECT key, value_json FROM persistence").use { statement ->
-            while (statement.step()) {
-                // Same rule as headers: a damaged entry does not take its neighbours down.
-                JsonValues.parseUtf8(statement.getText(1).toByteArray(Charsets.UTF_8))?.let {
-                    values[statement.getText(0)] = it
+        return readExisting(JsonObject(emptyMap())) { database ->
+            val values = LinkedHashMap<String, JsonElement>()
+            database.prepare("SELECT key, value_json FROM persistence").use { statement ->
+                while (statement.step()) {
+                    // Same rule as headers: a damaged entry does not take its neighbours down.
+                    JsonValues.parseUtf8(statement.getText(1).toByteArray(Charsets.UTF_8))?.let {
+                        values[statement.getText(0)] = it
+                    }
                 }
             }
+            JsonObject(values)
         }
-        return JsonObject(values)
     }
 
     @Synchronized
     fun getPersistence(key: String): JsonElement {
-        requireConnection().prepare("SELECT value_json FROM persistence WHERE key = ?").use { statement ->
-            statement.bindText(1, requirePersistenceKey(key))
-            if (!statement.step()) {
-                return JsonNull
+        val safeKey = requirePersistenceKey(key)
+        return readExisting(JsonNull) { database ->
+            database.prepare("SELECT value_json FROM persistence WHERE key = ?").use { statement ->
+                statement.bindText(1, safeKey)
+                if (!statement.step()) {
+                    return@readExisting JsonNull
+                }
+                JsonValues.parseUtf8(statement.getText(0).toByteArray(Charsets.UTF_8)) ?: JsonNull
             }
-            return JsonValues.parseUtf8(statement.getText(0).toByteArray(Charsets.UTF_8)) ?: JsonNull
         }
     }
 
@@ -246,39 +310,104 @@ class SaveStore(
     fun setPersistence(key: String, value: JsonElement?) {
         val safeKey = requirePersistenceKey(key)
         val normalized = SaveFormat.normalizeJsonValue(value, "persistence value", SaveFormat.MAX_PERSISTENCE_VALUE_BYTES)
-        requireConnection().prepare(
-            "INSERT INTO persistence (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-        ).use { statement ->
-            statement.bindText(1, safeKey)
-            statement.bindText(2, SaveFormat.encode(normalized))
-            statement.step()
+        mutate { database ->
+            database.prepare(
+                "INSERT INTO persistence (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            ).use { statement ->
+                statement.bindText(1, safeKey)
+                statement.bindText(2, SaveFormat.encode(normalized))
+                statement.step()
+            }
         }
     }
 
     @Synchronized
     fun removePersistence(key: String) {
-        requireConnection().prepare("DELETE FROM persistence WHERE key = ?").use { statement ->
-            statement.bindText(1, requirePersistenceKey(key))
-            statement.step()
+        val safeKey = requirePersistenceKey(key)
+        if (!hasSource()) return
+        mutate(allowCreate = false) { database ->
+            database.prepare("DELETE FROM persistence WHERE key = ?").use { statement ->
+                statement.bindText(1, safeKey)
+                statement.step()
+            }
         }
     }
 
     /** A consistent copy of the whole file via `VACUUM INTO`, usable while the game is running. */
     @Synchronized
     fun exportTo(destination: File) {
-        val database = requireConnection()
-        if (destination.canonicalPath == file.canonicalPath) {
-            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.savePathSelf"))
+        val parent = destination.absoluteFile.parentFile?.canonicalFile ?: throw SaveStoreException(
+            SaveStoreErrorCode.CONFLICT, messages.t("errors.saveChooseNew"),
+        )
+        if (parent == file.absoluteFile.parentFile!!.canonicalFile ||
+            parent.startsWith(backupsDir.canonicalFile)
+        ) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveChooseNew"))
+        }
+        copySnapshot(destination)
+    }
+
+    private fun copySnapshot(destination: File, pending: File? = null): ByteArray {
+        if (!hasSource(pending)) {
+            throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveMissing"))
         }
         destination.parentFile?.mkdirs()
-        destination.delete()
-        try {
-            database.execSQL("VACUUM INTO '${destination.path.replace("'", "''")}'")
-        } catch (error: Exception) {
-            destination.delete()
-            throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.exportFailed"), error)
+        if (entry(destination) != null || hasCompanions(destination)) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveChooseNew"))
+        }
+        val expected = driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { reader ->
+            reader.execSQL("BEGIN")
+            try {
+                val manifest = checkedManifest(reader)
+                reader.prepare("PRAGMA journal_mode").use {
+                    if (!it.step() || it.getText(0) != "delete") {
+                        throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+                    }
+                }
+                val database = driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW)
+                try {
+                    verifyIdentity(database)
+                    database.execSQL("VACUUM INTO '${sqlitePath(destination).replace("'", "''")}'")
+                } finally {
+                    database.close()
+                }
+                manifest
+            } finally {
+                reader.execSQL("ROLLBACK")
+            }
         }
         SaveFiles.validate(destination, gameId, driver, messages)
+        compareSnapshot(destination, expected)
+        return expected
+    }
+
+    private fun checkedManifest(database: SQLiteConnection): ByteArray {
+        verifyIdentity(database)
+        return try {
+            saveManifest(database, gameId)
+        } catch (error: Exception) {
+            throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"), error)
+        }
+    }
+
+    private fun compareSnapshot(candidate: File, expected: ByteArray) {
+        if (!fileManifest(candidate).contentEquals(expected)) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+        }
+    }
+
+    private fun fileManifest(candidate: File): ByteArray {
+        if (entry(candidate)?.isRegularFile != true || hasCompanions(candidate)) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+        }
+        return driver.open(sqlitePath(candidate), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use {
+            it.execSQL("BEGIN")
+            try {
+                checkedManifest(it)
+            } finally {
+                it.execSQL("ROLLBACK")
+            }
+        }
     }
 
     /**
@@ -288,20 +417,33 @@ class SaveStore(
     @Synchronized
     fun importFrom(source: File): SaveSummary {
         val temporary = File(file.parentFile, ".import-${UUID.randomUUID()}.tmp")
+        file.parentFile?.mkdirs()
+        val hadOld = hasSource()
+        Files.copy(source.toPath(), temporary.toPath())
         try {
-            source.copyTo(temporary, overwrite = false)
             SaveFiles.validate(temporary, gameId, driver, messages)
-            if (file.exists()) {
+            val candidate = fileManifest(temporary)
+            val backedUp = if (hadOld) {
                 val backup = File(backupsDir, "${file.nameWithoutExtension}-${IsoTime.forFileName()}-${UUID.randomUUID().toString().take(6)}${SaveFormat.FILE_EXTENSION}")
                 try {
-                    exportTo(backup)
+                    if (entry(backupsDir)?.isDirectory == false) {
+                        throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+                    }
+                    backup to copySnapshot(backup, temporary)
                 } catch (error: Exception) {
                     throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveBackupFailed"), error)
                 }
-            }
+            } else null
             close()
             val old = File(file.parentFile, "${file.name}.old-${UUID.randomUUID()}")
-            val hadOld = file.exists()
+            if (hasSource(temporary) != hadOld) {
+                throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+            }
+            compareSnapshot(temporary, candidate)
+            if (backedUp != null) {
+                compareSnapshot(backedUp.first, backedUp.second)
+                compareSnapshot(file, backedUp.second)
+            }
             if (hadOld && !file.renameTo(old)) {
                 throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
             }
@@ -321,11 +463,36 @@ class SaveStore(
         }
     }
 
-    private fun requireConnection(): SQLiteConnection {
-        if (connection == null) {
-            open()
+    private fun hasSource(pending: File? = null): Boolean {
+        val stat = entry(file)
+        val directory = file.parentFile!!
+        if (entry(directory) == null && connection == null) return false
+        val unresolved = directory.listFiles()?.any {
+            it.name.startsWith("${file.name}.old-") ||
+                (it.name.startsWith(".import-") && it.name.endsWith(".tmp") && it != pending)
         }
-        return connection!!
+        if (unresolved != false || hasCompanions(file) || (stat == null && connection != null) ||
+            (stat != null && (!stat.isRegularFile || stat.size() == 0L))
+        ) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+        }
+        return stat != null
+    }
+
+    private fun <T> readExisting(empty: T, read: (SQLiteConnection) -> T): T {
+        if (!hasSource()) return empty
+        val database = connection ?: driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW)
+        try {
+            database.execSQL("BEGIN")
+            try {
+                verifyIdentity(database)
+                return read(database)
+            } finally {
+                database.execSQL("ROLLBACK")
+            }
+        } finally {
+            if (database !== connection) database.close()
+        }
     }
 
     private fun readCapture(statement: SQLiteStatement, bytesColumn: Int, mimeColumn: Int): StoredCapture? {
@@ -342,14 +509,10 @@ class SaveStore(
         if (pragmaLong(database, "user_version") > SaveFormat.SCHEMA_VERSION) {
             throw SaveStoreException(SaveStoreErrorCode.UNSUPPORTED, messages.t("errors.saveNewer"))
         }
-        val stored = readMeta(database, "gameId")
-        if (stored != null && stored != gameId) {
+        verifyTables(database, messages)
+        if (readMeta(database, "gameId") != gameId) {
             throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveWrongGame"))
         }
-        if (stored.isNullOrEmpty()) {
-            writeMeta(database, "gameId", gameId)
-        }
-        writeMeta(database, "schemaVersion", SaveFormat.SCHEMA_VERSION.toString())
     }
 
     private fun requirePersistenceKey(key: String): String {
@@ -368,7 +531,7 @@ class SaveStore(
 class SaveStoreRegistry(
     val directory: File,
     private val playerVersion: String,
-    private val driver: SQLiteDriver,
+    private val driver: BundledSQLiteDriver,
     private val messages: Translator,
 ) {
     private val stores = HashMap<String, SaveStore>()
@@ -385,8 +548,8 @@ class SaveStoreRegistry(
 
     @Synchronized
     fun get(gameId: String): SaveStore {
-        stores[gameId]?.let { return it.open() }
-        val store = SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, messages).open()
+        stores[gameId]?.let { return it }
+        val store = SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, messages)
         stores[gameId] = store
         return store
     }
@@ -394,9 +557,6 @@ class SaveStoreRegistry(
     /** A summary without creating a file for a game that has never saved. */
     @Synchronized
     fun peek(gameId: String): SaveSummary {
-        if (!hasFile(gameId) && gameId !in stores) {
-            return SaveSummary.EMPTY
-        }
         return get(gameId).summary()
     }
 
@@ -421,21 +581,21 @@ object SaveFiles {
      * so `@a/b` and `@a/b-extra` share the prefix `a__b-`. Reading the `gameId` the backup itself
      * records keeps a game from deleting another game's backups along with its own.
      */
-    fun isBackupOf(candidate: File, gameId: String, driver: SQLiteDriver): Boolean {
+    fun isBackupOf(candidate: File, gameId: String, driver: BundledSQLiteDriver): Boolean {
         if (!candidate.isFile) {
             return false
         }
         return runCatching {
-            driver.open(candidate.path).use { database -> readMeta(database, "gameId") == gameId }
+            driver.open(sqlitePath(candidate), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { database -> readMeta(database, "gameId") == gameId }
         }.getOrDefault(false)
     }
 
-    fun validate(candidate: File, expectedGameId: String, driver: SQLiteDriver, messages: Translator): SaveSummary {
+    fun validate(candidate: File, expectedGameId: String, driver: BundledSQLiteDriver, messages: Translator): SaveSummary {
         if (!candidate.isFile) {
             throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveNotSave"))
         }
         val database = try {
-            driver.open(candidate.path)
+            driver.open(sqlitePath(candidate), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW)
         } catch (error: Exception) {
             throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveNotSave"), error)
         }
@@ -450,8 +610,9 @@ object SaveFiles {
             if (pragmaLong(database, "user_version") > SaveFormat.SCHEMA_VERSION) {
                 throw SaveStoreException(SaveStoreErrorCode.UNSUPPORTED, messages.t("errors.saveNewer"))
             }
-            val integrity = database.prepare("PRAGMA integrity_check").use { if (it.step()) it.getText(0) else "" }
-            if (integrity != "ok") {
+            verifyTables(database, messages)
+            val integrity = database.prepare("PRAGMA integrity_check").use { it.step() && it.getText(0) == "ok" && !it.step() }
+            if (!integrity) {
                 throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
             }
             if (readMeta(database, "gameId") != expectedGameId) {
@@ -469,14 +630,14 @@ object SaveFiles {
 }
 
 private fun summarize(database: SQLiteConnection): SaveSummary {
-    val (count, latest) = database.prepare("SELECT COUNT(*), MAX(updated_at) FROM slots").use { statement ->
+    val (count, latest) = database.prepare("SELECT COUNT(*), MAX(updated_at) FROM slots NOT INDEXED").use { statement ->
         statement.step()
         statement.getLong(0).toInt() to (if (statement.isNull(1)) null else statement.getLong(1))
     }
     if (latest == null) {
         return SaveSummary(count, null, null, null, null)
     }
-    return database.prepare("SELECT id, header_json FROM slots ORDER BY updated_at DESC LIMIT 1").use { statement ->
+    return database.prepare("SELECT id, header_json FROM slots NOT INDEXED ORDER BY updated_at DESC, id COLLATE BINARY LIMIT 1").use { statement ->
         if (!statement.step()) {
             return SaveSummary(count, IsoTime.fromMillis(latest), null, null, null)
         }
@@ -504,11 +665,17 @@ private fun initializeSchema(database: SQLiteConnection) {
     database.execSQL("CREATE TABLE IF NOT EXISTS persistence (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)")
 }
 
-private fun isEmptyDatabase(database: SQLiteConnection): Boolean =
-    database.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").use {
-        it.step()
-        it.getLong(0) == 0L
-    }
+// Resolve system aliases such as /tmp while leaving the final component to SQLite's NOFOLLOW.
+private fun sqlitePath(file: File): String = File(file.absoluteFile.parentFile!!.canonicalFile, file.name).path
+
+private fun entry(file: File): BasicFileAttributes? = try {
+    Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+} catch (_: NoSuchFileException) {
+    null
+}
+
+private fun hasCompanions(file: File): Boolean =
+    listOf("-wal", "-journal", "-shm").any { entry(File(file.path + it)) != null }
 
 private fun pragmaLong(database: SQLiteConnection, name: String): Long =
     database.prepare("PRAGMA $name").use { if (it.step()) it.getLong(0) else 0L }
@@ -524,11 +691,38 @@ private fun writeMeta(database: SQLiteConnection, key: String, value: String) {
     }
 }
 
-private fun readMeta(database: SQLiteConnection, key: String): String? =
-    database.prepare("SELECT value FROM meta WHERE key = ?").use {
-        it.bindText(1, key)
-        if (it.step()) it.getText(0) else null
+private fun verifyTables(database: SQLiteConnection, messages: Translator) {
+    val tables = mutableSetOf<String>()
+    database.prepare("PRAGMA main.table_list").use {
+        while (it.step()) {
+            if (it.getText(2) == "table") tables.add(it.getText(1))
+        }
     }
+    if ("slots" !in tables || "meta" !in tables ||
+        ("persistence" !in tables && pragmaLong(database, "user_version") >= SaveFormat.SCHEMA_VERSION)
+    ) {
+        throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+    }
+}
+
+private fun readMeta(database: SQLiteConnection, key: String): String? {
+    val value = database.prepare(
+        "SELECT CAST(key AS BLOB), CAST(value AS BLOB), typeof(key), typeof(value) " +
+            "FROM meta NOT INDEXED WHERE rtrim(key) = ? COLLATE NOCASE LIMIT 2",
+    ).use {
+        it.bindText(1, key)
+        if (!it.step() || it.getText(2) != "text" || it.getText(3) != "text" ||
+            !it.getBlob(0).contentEquals(key.toByteArray())
+        ) return null
+        val text = JsonValues.decodeUtf8(it.getBlob(1)) ?: return null
+        if (it.step()) return null
+        text
+    }
+    return database.prepare("SELECT value FROM meta WHERE key = ?").use {
+        it.bindText(1, key)
+        value.takeIf { _ -> it.step() && it.getText(0) == value }
+    }
+}
 
 private inline fun <T> transaction(database: SQLiteConnection, block: () -> T): T {
     database.execSQL("BEGIN IMMEDIATE")

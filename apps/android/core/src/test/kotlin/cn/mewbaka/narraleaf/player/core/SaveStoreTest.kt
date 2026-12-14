@@ -30,6 +30,60 @@ class SaveStoreTest {
     private val capture =
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 
+    @Test
+    fun `reads and absent deletes leave the game without a file`() {
+        val store = registry.get(gameId)
+        assertEquals(SaveSummary.EMPTY, registry.peek(gameId))
+        assertEquals(emptyList<StoredSaveHeader>(), store.listHeaders())
+        assertNull(store.read("slot-1"))
+        assertNull(store.readPreviewDataUrl("slot-1"))
+        assertEquals(JsonNull, store.getPersistence("a"))
+        assertEquals(JsonObject(emptyMap()), store.getAllPersistence())
+        assertFalse(store.delete("slot-1"))
+        store.removePersistence("a")
+        assertThrows<SaveStoreException> { store.exportTo(File(root, "new.nlsave")) }
+        assertFalse(store.isOpen())
+        assertFalse(store.file.exists())
+        assertFalse(File(root, "new.nlsave").exists())
+    }
+
+    @Test
+    fun `preserves unowned targets and refuses missing identity without rewriting metadata`() {
+        val store = registry.get(gameId)
+        store.setPersistence("seen", JsonNull)
+        store.close()
+        val original = store.file.readBytes()
+        val copy = File(root, "copy.nlsave")
+        store.exportTo(copy)
+        val bytes = copy.readBytes()
+        assertThrows<SaveStoreException> { store.exportTo(copy) }
+        assertTrue(bytes.contentEquals(copy.readBytes()))
+        assertTrue(original.contentEquals(store.file.readBytes()))
+        assertFalse(store.isOpen())
+        assertEquals(JsonNull, store.getAllPersistence()["seen"])
+        assertThrows<SaveStoreException> { store.exportTo(registry.fileFor("@a/b")) }
+        assertThrows<SaveStoreException> { store.exportTo(File(registry.backupsDirectory, "x.nlsave")) }
+        driver.open(store.file.path).use { it.execSQL("DELETE FROM meta WHERE key='gameId'") }
+        val damaged = store.file.readBytes()
+        assertThrows<SaveStoreException> { store.summary() }
+        assertThrows<SaveStoreException> { store.setPersistence("seen", JsonPrimitive(1)) }
+        assertTrue(damaged.contentEquals(store.file.readBytes()))
+    }
+
+    @Test
+    fun `distinguishes an absent library from zero bytes or pending companions`() {
+        val store = registry.get(gameId)
+        registry.directory.mkdirs()
+        File(store.file.path + "-journal").writeText("pending")
+        assertThrows<SaveStoreException> { store.summary() }
+        assertThrows<SaveStoreException> { store.open() }
+        assertFalse(store.file.exists())
+        val other = registry.get("@a/b")
+        assertTrue(other.file.createNewFile())
+        assertThrows<SaveStoreException> { other.open() }
+        assertEquals(0L, other.file.length())
+    }
+
     @BeforeEach
     fun setUp() {
         root = createTempDirectory("nlsave-kt-").toFile()
@@ -130,6 +184,110 @@ class SaveStoreTest {
     }
 
     @Test
+    fun `skips backup for absence and includes a healthy empty file`() {
+        val candidate = File(root, "candidate.nlsave")
+        val other = SaveStoreRegistry(File(root, "other"), "test", driver, messages)
+        other.get(gameId).open().close()
+        other.get(gameId).exportTo(candidate)
+        val store = registry.get(gameId)
+        store.importFrom(candidate)
+        assertTrue(registry.backupsDirectory.listFiles().isNullOrEmpty())
+        store.importFrom(candidate)
+        val backup = registry.backupsDirectory.listFiles()!!.single()
+        assertEquals(0, SaveFiles.validate(backup, gameId, driver, messages).count)
+    }
+
+    @Test
+    fun `summary and snapshot list agree for simultaneous saves`() {
+        val store = registry.get(gameId)
+        store.writeSlot("b", "{}", 10)
+        store.writeSlot("a", "{}", 10)
+        val snapshot = File(root, "snapshot.nlsave")
+        store.exportTo(snapshot)
+        assertEquals("a", store.summary().latestSaveId)
+        assertEquals("a", SaveFiles.validate(snapshot, gameId, driver, messages).latestSaveId)
+        assertEquals(listOf("a", "b"), store.listHeaders().map { it.id })
+    }
+
+    @Test
+    fun `rejects an invalid candidate payload before creating a backup`() {
+        val store = registry.get(gameId)
+        store.writeSlot("one", "{}", 1)
+        val candidate = File(root, "candidate.nlsave")
+        store.exportTo(candidate)
+        store.setPersistence("existing", JsonPrimitive(true))
+        store.close()
+        driver.open(candidate.path).use { it.execSQL("UPDATE slots SET saved_game_json = '{'") }
+        storeCode(SaveStoreErrorCode.CORRUPT) { store.importFrom(candidate) }
+        assertTrue(registry.backupsDirectory.listFiles().isNullOrEmpty())
+        assertEquals(JsonPrimitive(true), store.getPersistence("existing"))
+    }
+
+    @Test
+    fun `failed backup leaves the current file and its progress intact`() {
+        val store = registry.get(gameId)
+        store.open().close()
+        val candidate = File(root, "candidate.nlsave")
+        store.exportTo(candidate)
+        store.setPersistence("seen", JsonPrimitive(true))
+        store.close()
+        val before = store.file.readBytes()
+        registry.backupsDirectory.writeText("keep")
+        assertThrows<SaveStoreException> { store.importFrom(candidate) }
+        assertTrue(before.contentEquals(store.file.readBytes()))
+        assertEquals(JsonPrimitive(true), store.getPersistence("seen"))
+        assertEquals("keep", registry.backupsDirectory.readText())
+    }
+
+    @Test
+    fun `rejects corrupt older slots and invalid persistence before export`() {
+        val store = registry.get(gameId)
+        store.writeSlot("old", "{}", 1)
+        store.writeSlot("new", "{}", 2)
+        store.setPersistence("key", JsonPrimitive(true))
+        store.close()
+        val target = File(root, "copy.nlsave")
+        for (sql in listOf(
+            "UPDATE slots SET saved_game_json='{' WHERE id='old'",
+            "UPDATE slots SET updated_at=0 WHERE id='old'",
+            "UPDATE slots SET capture=x'01' WHERE id='old'",
+            "UPDATE persistence SET value_json='{'",
+            "UPDATE persistence SET value_json=CAST(value_json AS BLOB)",
+            "UPDATE meta SET value='2' WHERE key='schemaVersion'",
+        )) {
+            val copy = File(root, "saved-${sql.hashCode()}")
+            store.file.copyTo(copy)
+            driver.open(store.file.path).use { it.execSQL(sql) }
+            assertThrows<SaveStoreException> { store.exportTo(target) }
+            assertFalse(target.exists())
+            copy.copyTo(store.file, overwrite = true)
+        }
+    }
+
+    @Test
+    fun `same size changes to payload capture and persistence alter the manifest`() {
+        val store = registry.get(gameId)
+        store.writeSlot("slot", "1", 123, capture)
+        store.setPersistence("key", JsonPrimitive(1))
+        store.close()
+        driver.open(store.file.path).use { db ->
+            db.execSQL("BEGIN")
+            db.execSQL("UPDATE slots SET capture=x'01'")
+            val hashes = mutableSetOf(saveManifest(db, gameId).toList())
+            for (sql in listOf(
+                "UPDATE slots SET capture=x'02'",
+                "UPDATE slots SET saved_game_json='2'",
+                "UPDATE persistence SET value_json='2'",
+            )) {
+                db.execSQL(sql)
+                hashes.add(saveManifest(db, gameId).toList())
+            }
+            assertEquals(4, hashes.size)
+            db.execSQL("ROLLBACK")
+        }
+    }
+
+    @Test
     fun `exports a snapshot and imports it with a backup of the current file`() {
         val store = registry.get(gameId)
         store.writeSlot("slot-1", """{"v":"exported"}""", 1_000)
@@ -178,8 +336,8 @@ class SaveStoreTest {
         neighbour.writeSlot("slot-1", "{}", 1)
 
         val backups = registry.backupsDirectory.apply { mkdirs() }
-        val mine = File(backups, "a__b-2026-12-05_00-00-00-000-abc123.nlsave").also { store.exportTo(it) }
-        val theirs = File(backups, "a__b-extra-2026-12-05_00-00-00-000-def456.nlsave").also { neighbour.exportTo(it) }
+        val mine = File(backups, "a__b-2026-12-05_00-00-00-000-abc123.nlsave").also { store.file.copyTo(it) }
+        val theirs = File(backups, "a__b-extra-2026-12-05_00-00-00-000-def456.nlsave").also { neighbour.file.copyTo(it) }
         val stray = File(backups, "notes.txt").apply { writeText("not a save") }
 
         assertEquals(listOf(mine), registry.backupsFor("@a/b"))
@@ -228,6 +386,8 @@ class SaveStoreTest {
             playtimeSeconds = JsonPrimitive(754.5),
         )
         store.setPersistence("volume", JsonPrimitive(0.8))
-        store.exportTo(File(out, "android.nlsave"))
+        val exported = File(root, "android.nlsave")
+        store.exportTo(exported)
+        exported.copyTo(File(out, "android.nlsave"), overwrite = true)
     }
 }

@@ -4,8 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { saveManifest } from "./save-manifest";
 import { SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from "./save-format";
-import { isBackupOfGame, SaveStore, SaveStoreError, validateSaveFile } from "./save-store";
+import { isBackupOfGame, SaveStore, SaveStoreError, SaveStoreRegistry, validateSaveFile } from "./save-store";
 
 let root: string;
 let backupsDir: string;
@@ -190,6 +191,119 @@ describe("save import validation", () => {
         }
     });
 
+    it("skips backup only for an absent source and backs up an empty store", () => {
+        const candidate = path.join(root, "candidate.nlsave");
+        new SaveStore(gameId, candidate, backupsDir, "first").open().close();
+        const store = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "version");
+        try {
+            store.importFrom(candidate);
+            expect(fs.readdirSync(backupsDir)).toEqual([]);
+            store.importFrom(candidate);
+            const backups = fs.readdirSync(backupsDir);
+            expect(backups).toHaveLength(1);
+            expect(validateSaveFile(path.join(backupsDir, backups[0]!), gameId).count).toBe(0);
+        } finally {
+            store.close();
+        }
+    });
+
+    it("identifies missing, persistence-only and empty files without assuming a slot exists", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "test");
+        try {
+            expect(store.listForLauncher()).toEqual({ headers: [], fileState: "absent" });
+            expect(fs.existsSync(file)).toBe(false);
+            store.setPersistence("seen", null);
+            expect(store.listForLauncher()).toEqual({ headers: [], fileState: "persistence" });
+            store.removePersistence("seen");
+            expect(store.listForLauncher()).toEqual({ headers: [], fileState: "empty" });
+        } finally {
+            store.close();
+        }
+    });
+
+    it("uses the same ID order for simultaneous saves in summaries and lists", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const database = new Database(file);
+        try {
+            database.exec(`INSERT INTO slots SELECT 'a', json_set(header_json, '$.id', 'a'),
+                saved_game_json, capture, capture_mime, updated_at FROM slots WHERE id = 'slot-1'`);
+        } finally {
+            database.close();
+        }
+        const store = new SaveStore(gameId, file, backupsDir, "version");
+        expect(store.summary().latestSaveId).toBe("a");
+        expect(validateSaveFile(file, gameId).latestSaveId).toBe("a");
+        expect(store.listHeaders().map(header => header.id)).toEqual(["a", "slot-1"]);
+    });
+
+    it("offers only readable slots when a neighbouring payload is damaged", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const database = new Database(file);
+        try {
+            database.exec(`INSERT INTO slots SELECT 'a', json_set(header_json, '$.id', 'a'),
+                '{', capture, capture_mime, updated_at FROM slots WHERE id = 'slot-1'`);
+            database.exec("UPDATE slots SET saved_game_json = 'null' WHERE id = 'slot-1'");
+        } finally {
+            database.close();
+        }
+        const listing = new SaveStoreRegistry(root, "test").get(gameId).listForLauncher();
+        expect(listing.fileState).toBe("incomplete");
+        expect(listing.headers.map(header => header.id)).toEqual(["slot-1"]);
+    });
+
+    it("rejects an invalid candidate payload before creating a backup", () => {
+        writeSave(gameId);
+        const store = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "version");
+        store.setPersistence("existing", true);
+        store.close();
+        const candidate = path.join(root, SaveStore.fileNameFor(gameId));
+        const database = new Database(candidate);
+        try {
+            database.exec("UPDATE slots SET saved_game_json = '{'");
+        } finally {
+            database.close();
+        }
+        expect(() => store.importFrom(candidate)).toThrowError(expect.objectContaining({ code: "corrupt" }));
+        expect(fs.readdirSync(backupsDir)).toEqual([]);
+        expect(store.getPersistence("existing")).toBe(true);
+    });
+
+    it("keeps persistence intact when the backup directory is blocked", () => {
+        const blocked = path.join(root, "blocked");
+        fs.writeFileSync(blocked, "keep");
+        const store = new SaveStore(gameId, path.join(root, "live.nlsave"), blocked, "version");
+        store.setPersistence("seen", true);
+        store.close();
+        const before = fs.readFileSync(store.filePath);
+        const candidate = path.join(root, "candidate.nlsave");
+        new SaveStore(gameId, candidate, backupsDir, "first").open().close();
+        expect(() => store.importFrom(candidate)).toThrow();
+        expect(fs.readFileSync(store.filePath)).toEqual(before);
+        expect(store.getPersistence("seen")).toBe(true);
+        expect(fs.readFileSync(blocked, "utf8")).toBe("keep");
+    });
+
+    it("preserves the player version if a new connection sees an unsupported index", () => {
+        const file = path.join(root, "live.nlsave");
+        new SaveStore(gameId, file, backupsDir, "old").open().close();
+        const database = new Database(file);
+        database.exec("ALTER TABLE persistence ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'");
+        database.exec("CREATE UNIQUE INDEX unique_extra ON persistence(extra)");
+        database.close();
+        const store = new SaveStore(gameId, file, backupsDir, "later");
+        expect(() => store.setPersistence("bad", 1)).toThrow(SaveStoreError);
+        const reader = new Database(file, { readonly: true });
+        try {
+            expect(reader.prepare("SELECT value FROM meta WHERE key='lastPlayerVersion'").pluck().get()).toBe("old");
+            expect(reader.prepare("SELECT count(*) FROM persistence").pluck().get()).toBe(0);
+        } finally {
+            reader.close();
+        }
+    });
+
     it("imports an older save and creates its missing persistence table", () => {
         const candidate = createSave({
             version: 0,
@@ -321,25 +435,155 @@ describe("exportTo", () => {
         store.close();
     });
 
-    it("exports over its own earlier export", () => {
+    it("keeps an earlier export intact when its name is reused", () => {
         writeSave("@a/b");
         const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
         store.open();
-        const destination = path.join(root, "export.nlsave");
+        const directory = path.join(root, "out");
+        fs.mkdirSync(directory);
+        const destination = path.join(directory, "export.nlsave");
         store.exportTo(destination);
-        expect(() => store.exportTo(destination)).not.toThrow();
+        const before = fs.readFileSync(destination);
+        store.setPersistence("unlock", true);
+        expect(() => store.exportTo(destination)).toThrow(SaveStoreError);
+        expect(fs.readFileSync(destination)).toEqual(before);
         expect(isBackupOfGame(destination, "@a/b")).toBe(true);
         store.close();
     });
 
-    it("exports over a file that is not a save", () => {
+    it("preserves an existing ordinary file", () => {
         writeSave("@a/b");
         const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
         store.open();
         const destination = path.join(root, "notes.txt");
         fs.writeFileSync(destination, "not a save");
-        expect(() => store.exportTo(destination)).not.toThrow();
-        expect(isBackupOfGame(destination, "@a/b")).toBe(true);
+        expect(() => store.exportTo(destination)).toThrow(SaveStoreError);
+        expect(fs.readFileSync(destination, "utf8")).toBe("not a save");
         store.close();
+    });
+});
+
+describe("save file lifecycle", () => {
+    const gameId = "@a/b";
+
+    it("leaves a missing game file absent across reads, polling, deletes and failed exports", () => {
+        const registry = new SaveStoreRegistry(root, "test");
+        const store = registry.get(gameId);
+        expect(registry.peek(gameId).count).toBe(0);
+        expect(store.listHeaders()).toEqual([]);
+        expect(store.read("x")).toBeNull();
+        expect(store.readPreviewDataUrl("x")).toBeNull();
+        expect(store.getPersistence("seen")).toBeNull();
+        expect(store.getAllPersistence()).toEqual({});
+        expect(store.delete("x")).toBe(false);
+        store.removePersistence("seen");
+        expect(store.clearAll()).toEqual({ slots: 0, persistence: 0 });
+        expect(() => store.exportTo(path.join(root, "out.txt"))).toThrow(SaveStoreError);
+        expect(store.isOpen()).toBe(false);
+        expect(fs.readdirSync(root)).toEqual(["backups"]);
+    });
+
+    it.each(["", "-wal", "-shm", "-journal", ".old-unique"])("preserves an empty file or pending companion %s", (suffix) => {
+        const store = new SaveStoreRegistry(root, "test").get(gameId);
+        fs.writeFileSync(store.filePath + suffix, "");
+        expect(() => store.summary()).toThrow(SaveStoreError);
+        expect(() => store.setPersistence("x", true)).toThrow(SaveStoreError);
+        expect(fs.existsSync(store.filePath)).toBe(!suffix);
+        expect(fs.statSync(store.filePath + suffix).size).toBe(0);
+    });
+
+    it.each(["DELETE FROM meta WHERE key='gameId'", "INSERT INTO meta VALUES ('gameId ', '@a/b')",
+        "UPDATE meta SET value=CAST(value AS BLOB) WHERE key='gameId'", "DROP TABLE slots; CREATE VIEW slots AS SELECT 1"])(
+        "keeps an ambiguous source unchanged after %s", (sql) => {
+            writeSave(gameId);
+            const store = new SaveStoreRegistry(root, "later").get(gameId);
+            new Database(store.filePath).exec(sql).close();
+            const before = fs.readFileSync(store.filePath);
+            expect(() => store.summary()).toThrow(SaveStoreError);
+            expect(() => store.setPersistence("key", true)).toThrow(SaveStoreError);
+            expect(fs.readFileSync(store.filePath)).toEqual(before);
+        },
+    );
+
+    it("exports complete empty and persistence-only files without rewriting their metadata", () => {
+        const store = new SaveStoreRegistry(root, "first").get(gameId);
+        store.open().close();
+        const reader = new SaveStoreRegistry(root, "later").get(gameId);
+        const out = path.join(root, "out");
+        fs.mkdirSync(out);
+        for (const name of ["empty", "persistence"]) {
+            if (name === "persistence") {
+                store.setPersistence("seen", null);
+                store.close();
+                expect(reader.getAllPersistence()).toEqual({ seen: null });
+            }
+            const before = fs.readFileSync(store.filePath);
+            const destination = path.join(out, name + ".nlsave");
+            reader.exportTo(destination);
+            expect(validateSaveFile(destination, gameId).count).toBe(0);
+            expect(reader.isOpen()).toBe(false);
+            expect(fs.readFileSync(store.filePath)).toEqual(before);
+        }
+    });
+
+    it("protects the full managed namespace, occupied aliases and sidecars", () => {
+        writeSave(gameId);
+        const store = new SaveStoreRegistry(root, "test").get(gameId);
+        const alias = path.join(root, "alias");
+        fs.symlinkSync(backupsDir, alias, "junction");
+        fs.mkdirSync(path.join(backupsDir, "nested"));
+        fs.writeFileSync(path.join(root, "file-journal"), "needed");
+        fs.linkSync(store.filePath, path.join(root, "link"));
+        expect(() => store.summary()).toThrow(SaveStoreError);
+        fs.unlinkSync(path.join(root, "link"));
+        for (const target of ["other.NLSAVE", "x.nlsave-wal", "alias/name", "backups/nested/name", "file"]) {
+            const destination = path.join(root, target);
+            expect(() => store.exportTo(destination)).toThrow(SaveStoreError);
+            expect(fs.existsSync(destination)).toBe(false);
+        }
+    });
+});
+
+
+describe("snapshot manifests", () => {
+    it.each([
+        "UPDATE slots SET saved_game_json='{' WHERE id='slot-1'",
+        "UPDATE slots SET updated_at=0 WHERE id='slot-1'",
+        "UPDATE slots SET capture=x'00' WHERE id='slot-1'",
+        "UPDATE persistence SET value_json='{'",
+        "UPDATE persistence SET value_json=CAST(value_json AS BLOB)",
+        "UPDATE meta SET value='2' WHERE key='schemaVersion'",
+    ])("stops before output on %s", (sql) => {
+        writeSave(gameId);
+        const store = new SaveStoreRegistry(root, "test").get(gameId);
+        store.write({ id: "newest", savedGame: {}, capture: null, metadata: null, compatibility: null, playtimeSeconds: null });
+        store.setPersistence("key", null);
+        store.close();
+        new Database(store.filePath).exec(sql).close();
+        const out = path.join(root, "out");
+        fs.mkdirSync(out);
+        expect(() => store.exportTo(path.join(out, "copy.nlsave"))).toThrow(SaveStoreError);
+        expect(fs.readdirSync(out)).toEqual([]);
+    });
+
+    it("detects payload, screenshot and persistence changes with the same counts and timestamps", () => {
+        writeSave(gameId);
+        const database = new Database(path.join(root, SaveStore.fileNameFor(gameId)));
+        try {
+            const manifest = database.transaction(() => saveManifest(database, gameId));
+            database.exec("INSERT INTO persistence VALUES ('key','1'); UPDATE slots SET capture=x'01', capture_mime='image/png'");
+            const hashes = [manifest()];
+            for (const sql of [
+                "UPDATE slots SET capture=x'02'",
+                "UPDATE slots SET saved_game_json=replace(saved_game_json, 'Hello', 'World')",
+                "UPDATE persistence SET value_json='2'",
+            ]) {
+                database.exec(sql);
+                hashes.push(manifest());
+            }
+            expect(new Set(hashes).size).toBe(4);
+        } finally {
+            database.close();
+        }
     });
 });

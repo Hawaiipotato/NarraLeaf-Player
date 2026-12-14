@@ -301,6 +301,12 @@ export type SaveCompatibilityStamp = {
  * `capture` is fetched separately so opening a list with 20 autosaves does not move megabytes
  * through IPC.
  */
+export type SaveFileState = "absent" | "empty" | "persistence" | "slots" | "incomplete";
+
+export type SaveListResult =
+    | { ok: true; value: SaveSlotSummary[]; fileState: SaveFileState }
+    | { ok: false; error: LauncherError };
+
 export type SaveSlotSummary = {
     id: string;
     createdAt: string;
@@ -356,7 +362,7 @@ export interface LauncherApi {
     /** Moves save files back to the default location. Null when the player cancels. */
     resetSaveLocation(): Promise<Result<SaveLocationChange | null>>;
     revealSaveLocation(): Promise<Result<null>>;
-    listSaves(gameId: string): Promise<Result<SaveSlotSummary[]>>;
+    listSaves(gameId: string): Promise<SaveListResult>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;
     exportSave(gameId: string): Promise<Result<{ path: string } | null>>;

@@ -138,15 +138,22 @@ class LauncherService(
             ?: return null to fail("invalid_argument", messages.t("errors.invalidLaunchMode"))
         val options = when (requested) {
             "continue" -> {
-                val summary = try {
-                    saves.peek(game.gameId)
+                val listing = try {
+                    saves.get(game.gameId).listForLauncher()
                 } catch (error: SaveStoreException) {
                     return null to saveFailure(error)
+                } catch (error: Exception) {
+                    return null to fail("io_error", messages.t("errors.saveReadFailed"))
                 }
-                if (summary.count == 0) {
+                val requestedId = record["saveId"].asStringOrNull()?.takeIf { it.isNotEmpty() }
+                val target = listing.headers.firstOrNull { requestedId == null || it.id == requestedId }
+                if (target == null) {
+                    if (listing.fileState == "incomplete" || requestedId != null) {
+                        return null to fail("io_error", messages.t("errors.saveReadFailed"))
+                    }
                     return null to fail("invalid_argument", messages.t("errors.noSaves"))
                 }
-                LaunchOptions("continue", record["saveId"].asStringOrNull()?.takeIf { it.isNotEmpty() } ?: summary.latestSaveId)
+                LaunchOptions("continue", target.id)
             }
             "quickStart" -> LaunchOptions(if (game.manifest.quickStart) "quickStart" else "start")
             else -> LaunchOptions("start")
@@ -162,7 +169,11 @@ class LauncherService(
         if (gameId == null || library.get(gameId) == null) {
             return fail("not_found", messages.t("errors.notInstalled"))
         }
-        return guarded { ok(JsonArray(saves.get(gameId).listHeaders().map(::slotSummary))) }
+        return guarded {
+            val listing = saves.get(gameId).listForLauncher()
+            val result = ok(JsonArray(listing.headers.map(::slotSummary)))
+            JsonObject(result + ("fileState" to JsonPrimitive(listing.fileState)))
+        }
     }
 
     fun readSavePreview(gameId: String?, id: String?): JsonObject {

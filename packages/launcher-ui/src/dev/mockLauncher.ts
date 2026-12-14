@@ -242,7 +242,7 @@ export function installMockLauncher(): void {
             return ok({ path: savesDir, moved: 4, conflicts: 0 });
         },
         revealSaveLocation: () => ok(null),
-        listSaves: () => ok(slots),
+        listSaves: async () => ({ ok: true, value: slots, fileState: slots.length ? "slots" : "empty" }),
         readSavePreview: (_gameId, id) => ok(id === "slot-2" ? null : art("#1f3a4a", "#0b0d12", id)),
         deleteSave: () => ok({ deleted: true }),
         exportSave: () => ok(null),

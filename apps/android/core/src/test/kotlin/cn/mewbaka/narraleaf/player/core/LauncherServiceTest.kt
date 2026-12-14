@@ -1,6 +1,7 @@
 package cn.mewbaka.narraleaf.player.core
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlinx.serialization.json.Json
@@ -127,6 +128,23 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `continues only readable slots when a neighbouring payload is damaged`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        writeSave(id, "a", "broken")
+        writeSave(id, "b", "valid")
+        saves.close(id)
+        BundledSQLiteDriver().open(saves.fileFor(id).path).use {
+            it.execSQL("UPDATE slots SET saved_game_json = CASE id WHEN 'a' THEN '{' ELSE 'null' END")
+        }
+        assertEquals("incomplete", saves.get(id).listForLauncher().fileState)
+        val selected = service.planLaunch(Json.parseToJsonElement("""{"gameId":"$id","mode":"continue","saveId":"a"}"""))
+        assertEquals("io_error", selected.second!!.errorCode())
+        val latest = service.planLaunch(Json.parseToJsonElement("""{"gameId":"$id","mode":"continue"}"""))
+        assertEquals(LaunchOptions("continue", "b"), latest.first!!.options)
+    }
+
+    @Test
     fun `plans launches with the desktop fallbacks`() {
         install(TestPackages.manifest(quickStart = false))
         fun plan(request: String) = service.planLaunch(Json.parseToJsonElement(request))
@@ -148,6 +166,20 @@ class LauncherServiceTest {
         assertEquals(1, described["launchCount"]!!.jsonPrimitive.int)
         assertEquals(IsoTime.fromMillis(1_700_000_000_000), described["lastPlayedAt"]!!.jsonPrimitive.content)
         assertEquals("second", described["latestLine"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `distinguishes a missing save from persistence and an empty database`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        fun state() = service.listSaves(id).getValue("fileState").jsonPrimitive.content
+        assertEquals("absent", state())
+        saves.get(id).setPersistence("seen", JsonNull)
+        assertEquals("persistence", state())
+        saves.get(id).removePersistence("seen")
+        assertEquals("empty", state())
+        writeSave(id, "slot-1", "hello")
+        assertEquals("slots", state())
     }
 
     @Test
@@ -201,7 +233,7 @@ class LauncherServiceTest {
         service.recordLaunch("@mewbaka/game")
         File(saves.backupsDirectory, "mewbaka__other-20240101.nlsave").apply {
             parentFile.mkdirs()
-            saves.get("@mewbaka/other").exportTo(this)
+            saves.fileFor("@mewbaka/other").copyTo(this)
         }
 
         val kept = service.removeGame("@mewbaka/game", deleteSaves = false)["value"]!!.jsonObject

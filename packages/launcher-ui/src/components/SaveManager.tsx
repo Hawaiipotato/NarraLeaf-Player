@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, FolderOpen, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
-import type { LibraryGame, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
+import type { LibraryGame, SaveFileState, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
@@ -24,16 +24,20 @@ export function SaveManager(props: {
     const touch = useTouchLayout();
     const [slots, setSlots] = useState<SaveSlotSummary[] | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [fileState, setFileState] = useState<SaveFileState | null>(null);
+    const canExport = !error && (fileState === "empty" || fileState === "persistence" || fileState === "slots");
     const [busy, setBusy] = useState<"import" | "export" | null>(null);
 
     const load = useCallback(async (silent = false) => {
         if (!silent) {
             setSlots(null);
+            setFileState(null);
         }
-        setError(null);
         try {
             const result = await api.listSaves(props.game.gameId);
             if (result.ok) {
+                setError(null);
+                setFileState(result.fileState);
                 setSlots(result.value);
             } else {
                 setError(result.error.message);
@@ -99,7 +103,7 @@ export function SaveManager(props: {
             return;
         }
         if (result.value.deleted) {
-            setSlots(current => current?.filter(item => item.id !== slot.id) ?? current);
+            await load(true);
             props.notify("success", t("saves.deleted"));
             props.onChanged();
         }
@@ -117,7 +121,7 @@ export function SaveManager(props: {
                     </AppBarButton>
                     <AppBarButton
                         onClick={() => void exportSave()}
-                        disabled={busy !== null || (slots?.length ?? 0) === 0}
+                        disabled={busy !== null || !canExport}
                         aria-label={t("saves.exportSaves")}
                     >
                         {busy === "export" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
@@ -165,7 +169,7 @@ export function SaveManager(props: {
                     >
                         <RefreshCw className="h-4 w-4" />
                     </IconButton>
-                    <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || (slots?.length ?? 0) === 0}>
+                    <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || !canExport}>
                         <Upload className="h-3.5 w-3.5" />
                         {t("saves.exportSaves")}
                     </Button>
@@ -194,10 +198,19 @@ export function SaveManager(props: {
                 </div>
             ) : null}
 
-            {slots !== null && slots.length === 0 ? (
+            {!error && fileState === "incomplete" ? (
+                <p role="alert" className="text-sm text-danger">{t("saves.incomplete")}</p>
+            ) : null}
+
+            {!error && fileState !== "incomplete" && slots !== null && slots.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                    <p className="m-0 text-sm font-medium text-fg-muted">{t("saves.empty.title")}</p>
-                    <p className="m-0 max-w-xs text-xs text-fg-subtle">{t("saves.empty.description")}</p>
+                    <p className="m-0 text-sm font-medium text-fg-muted">
+                        {fileState === "absent" ? t("saves.fileAbsent")
+                            : fileState === "persistence" ? t("saves.persistenceFound") : t("saves.empty.title")}
+                    </p>
+                    {fileState === "empty" ? (
+                        <p className="m-0 max-w-xs text-xs text-fg-subtle">{t("saves.empty.description")}</p>
+                    ) : null}
                 </div>
             ) : null}
 

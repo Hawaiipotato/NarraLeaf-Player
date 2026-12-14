@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -30,6 +31,7 @@ import {
     type Result,
     type SaveLocation,
     type SaveLocationChange,
+    type SaveListResult,
     type SaveSlotSummary,
     normalizeLayout,
     sameLayout,
@@ -430,11 +432,11 @@ export class AppController {
             existing.window.focus();
             return { ok: true, value: null };
         }
-        const mode = this.resolveLaunchMode(game, request.mode, request.saveId);
-        if (!mode) {
-            return failure("invalid_argument", t("errors.noSaves"));
-        }
         try {
+            const mode = this.resolveLaunchMode(game, request.mode, request.saveId);
+            if (!mode) {
+                return failure("invalid_argument", t("errors.noSaves"));
+            }
             this.openGameWindow(game, mode.mode, mode.saveId);
         } catch (error) {
             return { ok: false, error: toLauncherError(error, t("launcher.errors.launchFailed")) };
@@ -614,15 +616,13 @@ export class AppController {
         return { ok: true };
     }
 
-    listSaves(gameId: string): Result<SaveSlotSummary[]> {
+    listSaves(gameId: string): SaveListResult {
         if (!this.library.get(gameId)) {
             return failure("not_found", t("errors.notInstalled"));
         }
         try {
-            return {
-                ok: true,
-                value: this.saves.get(gameId).listHeaders().map(toSlotSummary),
-            };
+            const { headers, fileState } = this.saves.get(gameId).listForLauncher();
+            return { ok: true, fileState, value: headers.map(toSlotSummary) };
         } catch (error) {
             return { ok: false, error: saveError(error) };
         }
@@ -652,10 +652,11 @@ export class AppController {
         if (!game) {
             return failure("not_found", t("errors.notInstalled"));
         }
-        const defaultName = `${path.basename(this.saves.filePathFor(gameId), ".nlsave")}-${dateStamp()}.nlsave`;
+        const directory = this.saves.directory;
+        const defaultName = `${path.basename(this.saves.filePathFor(gameId), ".nlsave")}-${dateStamp()}-${randomUUID()}.nlsave`;
         const options = {
             title: t("saves.dialog.exportTitle"),
-            defaultPath: path.join(this.paths.dataDir, defaultName),
+            defaultPath: path.join(app.getPath("documents"), defaultName),
             filters: [{ name: t("saves.dialog.exportFilter"), extensions: ["nlsave"] }],
         };
         const result = this.launcherWindow
@@ -665,6 +666,9 @@ export class AppController {
             return { ok: true, value: null };
         }
         try {
+            if (this.library.get(gameId)?.installDir !== game.installDir || this.saves.directory !== directory) {
+                return failure("conflict", t("errors.saveReadFailed"));
+            }
             this.saves.get(gameId).exportTo(result.filePath);
             return { ok: true, value: { path: result.filePath } };
         } catch (error) {
@@ -673,7 +677,9 @@ export class AppController {
     }
 
     async importSave(gameId: string): Promise<Result<{ imported: true; slotCount: number } | null>> {
-        if (!this.library.get(gameId)) {
+        const directory = this.saves.directory;
+        const game = this.library.get(gameId);
+        if (!game) {
             return failure("not_found", t("errors.notInstalled"));
         }
         if (this.running.has(gameId)) {
@@ -691,6 +697,12 @@ export class AppController {
             return { ok: true, value: null };
         }
         try {
+            if (this.running.has(gameId)) {
+                return failure("conflict", t("errors.gameRunningImport"));
+            }
+            if (this.library.get(gameId)?.installDir !== game.installDir || this.saves.directory !== directory) {
+                return failure("conflict", t("errors.saveReadFailed"));
+            }
             const summary = this.saves.get(gameId).importFrom(result.filePaths[0]);
             this.notifyLibraryChanged(true);
             return { ok: true, value: { imported: true, slotCount: summary.count } };
@@ -1009,12 +1021,12 @@ export class AppController {
         saveId: string | undefined,
     ): { mode: LaunchMode; saveId?: string } | null {
         if (requested === "continue") {
-            const summary = this.saves.peek(game.gameId);
-            if (summary.count === 0) {
-                return null;
+            const { headers, fileState } = this.saves.get(game.gameId).listForLauncher();
+            const target = saveId === undefined ? headers[0] : headers.find(header => header.id === saveId);
+            if (!target && (fileState === "incomplete" || saveId !== undefined)) {
+                throw new SaveStoreError("corrupt", t("errors.saveReadFailed"));
             }
-            const target = saveId ?? summary.latestSaveId ?? undefined;
-            return { mode: "continue", ...(target ? { saveId: target } : {}) };
+            return target ? { mode: "continue", saveId: target.id } : null;
         }
         if (requested === "quickStart" && game.manifest.capabilities.quickStart === true) {
             return { mode: "quickStart" };

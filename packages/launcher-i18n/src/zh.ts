@@ -174,6 +174,9 @@ export const zh = {
             auto: "自动",
         },
         reveal: "定位存档文件",
+        fileAbsent: "尚未创建存档文件",
+        persistenceFound: "存档文件含持久数据，暂无存档槽位",
+        incomplete: "部分槽位信息无法读取，仅显示可读条目",
         runningNotice: "游戏正在运行，导入和删除存档不可用",
         empty: {
             title: "没有存档",
@@ -407,6 +410,8 @@ export const zh = {
         requestFailed: "操作失败",
         onlyLauncher: "只能从启动器窗口调用",
         externalUrl: "只能打开 http、https 或 mailto 链接",
+        saveChooseNew: "请在存档和备份目录外选择未占用的新文件名",
+        saveMissing: "此游戏尚未创建可导出的存档文件",
         savePathSelf: "不能把存档导出到它自己",
         saveWrongGame: "存档属于另一个游戏",
         saveNewer: "存档来自更新版本的 Player",

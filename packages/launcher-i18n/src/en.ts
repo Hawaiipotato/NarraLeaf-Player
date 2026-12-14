@@ -190,6 +190,9 @@ export const en = {
             auto: "Auto",
         },
         reveal: "Show save file",
+        fileAbsent: "No save file yet",
+        persistenceFound: "The file contains persistent data and no save slots",
+        incomplete: "Some slot information could not be read. Only readable entries are shown.",
         runningNotice: "The game is running. Importing and deleting saves are unavailable.",
         empty: {
             title: "No saves",
@@ -431,6 +434,8 @@ export const en = {
         requestFailed: "The operation failed.",
         onlyLauncher: "This can only be called from the launcher window.",
         externalUrl: "Only http, https and mailto links can be opened.",
+        saveChooseNew: "Choose an unused name outside the save and backup folders.",
+        saveMissing: "This game has no save file to export.",
         savePathSelf: "The save file cannot be exported over itself.",
         saveWrongGame: "That save belongs to another game.",
         saveNewer: "That save was written by a newer Player version.",

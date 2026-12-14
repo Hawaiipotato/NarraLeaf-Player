@@ -13,12 +13,11 @@ kotlin {
 dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.bouncycastle.prov)
-    // Only the driver interfaces; the app picks the bundled native driver for Android, the tests
-    // pick it for the JVM.
+    // The save reader uses explicit read-only and existing-file open flags on both platforms.
     api(libs.androidx.sqlite)
+    api(libs.androidx.sqlite.bundled)
 
     testImplementation(libs.junit.jupiter)
-    testImplementation(libs.androidx.sqlite.bundled)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
