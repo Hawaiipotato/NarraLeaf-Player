@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SaveOperations, type SaveOperation } from "./save-operations";
+import { saveManifest } from "./save-manifest";
+import { SaveOperations, type SaveOperation, type SaveVersion } from "./save-operations";
 import { SaveStoreError, SaveStoreRegistry } from "./save-store";
 
 const game = "@a/b";
@@ -91,26 +92,60 @@ it("rejects stale operations across reinstall, start and stop and a round trip b
     expect(fs.existsSync(main)).toBe(false);
 });
 
-it("keeps a verified backup with a matching candidate reference and no reusable switch permission", () => {
+// Recreate the durable state left by an earlier desktop build, independently of import support.
+function objectId(file: string) {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+}
+
+function historicalCopy(source: string, target: string, version: SaveVersion, phase: "synced" | "checked", candidateId?: string) {
+    const parent = objectId(path.dirname(target));
+    const db = new Database(source, { readonly: true, fileMustExist: true });
+    const manifest = (() => {
+        try { return db.transaction(() => saveManifest(db, game))(); } finally { db.close(); }
+    })();
+    const operation = new SaveOperations(directory).begin({
+        ...(candidateId ? { kind: "backup", candidateId } : { kind: "candidate" }),
+        version, target, parent, sourceManifest: manifest,
+    });
+    operation.writing();
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    operation.written(objectId(target), manifest);
+    operation.synced();
+    if (phase === "checked") {
+        const stat = fs.statSync(target, { bigint: true });
+        operation.checked({
+            identity: `${objectId(target)}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+            directory: parent, sha256: digest(target), manifest,
+        });
+    }
+    return operation.id;
+}
+
+function historicalPair(source: string, commits: number, phase: "synced" | "checked" = "checked") {
+    registry.closeAll();
+    const version = { ...records()[1]!.version, commits };
+    const candidate = historicalCopy(source, path.join(directory, ".import-abc123.tmp"), version, "checked");
+    fs.mkdirSync(registry.backupsDirectory);
+    historicalCopy(main, path.join(registry.backupsDirectory, "a__b-20261201.nlsave"), version, phase, candidate);
+}
+
+it("reports an interrupted backup before import while the main stays readable", () => {
     const store = registry.get(game);
     store.setPersistence("progress", 1);
     const file = path.join(root, "selected.nlsave");
     store.exportTo(file);
     store.setPersistence("progress", 2);
-    store.close();
-    const before = digest(main);
-    expect(() => store.importFrom(file)).toThrowError(expect.objectContaining({ code: "unsupported" }));
-    const [creation, snapshot, candidate, backup] = records();
-    expect(creation?.version.fileId).toBeNull();
-    expect(snapshot?.sourceManifest).toEqual(candidate?.proof?.manifest);
-    expect(candidate?.source?.sha256).toEqual(digest(file));
-    expect(backup).toMatchObject({ kind: "backup", phase: "checked", candidateId: candidate?.id,
-        version: { installation: "first", main, commits: 2 }, proof: { manifest: backup?.sourceManifest } });
-    expect(backup?.proof?.sha256).toEqual(digest(backup!.target));
-    expect(backup?.proof?.manifest).not.toEqual(snapshot?.proof?.manifest);
-    expect(digest(main)).toEqual(before);
-    registry.closeAll();
+    historicalPair(file, 2, "synced");
+    const before = records();
+    const backup = before[3]!;
+    const bytes = digest(backup.target);
     registry = start();
+    expect(() => registry.get(game).importFrom(file)).toThrowError(expect.objectContaining({
+        code: "conflict", details: expect.arrayContaining([backup.target]),
+    }));
+    expect(records()).toEqual(before);
+    expect(digest(backup.target)).toBe(bytes);
     expect(registry.get(game).getPersistence("progress")).toBe(2);
 });
 
@@ -183,9 +218,17 @@ it("locates both the verified backup and its candidate when the main goes missin
     const selected = path.join(root, "source.nlsave");
     store.exportTo(selected);
     store.setPersistence("progress", 2);
-    expect(() => store.importFrom(selected)).toThrowError(expect.objectContaining({ code: "unsupported" }));
+    historicalPair(selected, 2);
+    const history = records();
+    const [, , candidate, backup] = history;
+    registry = start();
+    expect(() => registry.get(game).select("import")().importFrom(selected)).toThrowError(expect.objectContaining({
+        code: "unsupported", reason: "save_import_exclusive_replace_unavailable",
+    }));
+    expect(registry.get(game).getPersistence("progress")).toBe(2);
+    expect(records()).toEqual(history);
+    expect(fs.readdirSync(registry.backupsDirectory)).toEqual([path.basename(backup!.target)]);
     registry.closeAll();
-    const [, , candidate, backup] = records();
     fs.renameSync(main, path.join(root, "moved.nlsave"));
     for (let i = 0; i < 2; i++) {
         registry = start();
@@ -205,7 +248,7 @@ it("does not mistake a completed uninstall for an interrupted import on reinstal
     store.open();
     const source = path.join(root, "source.nlsave");
     store.exportTo(source);
-    expect(() => store.importFrom(source)).toThrowError(expect.objectContaining({ code: "unsupported" }));
+    historicalPair(source, 0);
     registry.removalDecision(game)(true);
     const clean = registry.prepareRemoval(game);
     registry.lifecycleChanged(game);
@@ -234,13 +277,18 @@ it("protects an interrupted candidate even when the installation has no current 
     other.closeAll();
     fs.renameSync(other.filePathFor(game), selected);
     new SaveOperations(directory).initialize();
-    withRecords(db => db.exec(`CREATE TRIGGER interrupt BEFORE UPDATE ON operations
-        WHEN NEW.phase='checked' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`));
-    expect(() => registry.get(game).importFrom(selected)).toThrow(SaveStoreError);
+    historicalCopy(selected, path.join(directory, ".import-abc123.tmp"), {
+        gameId: game, installation, lifecycle: 0, root: saves, rootId: objectId(saves), rootGeneration: 0,
+        main, fileId: null, commits: 0,
+    }, "synced");
     const [pending] = records();
     expect(pending).toMatchObject({ kind: "candidate", phase: "synced" });
     registry.closeAll();
     registry = start();
+    expect(() => registry.get(game).importFrom(selected)).toThrowError(expect.objectContaining({
+        code: "conflict", details: expect.arrayContaining([main, pending!.target]),
+    }));
+    expect(records()).toEqual([pending]);
     expect(() => registry.listForLauncher(game)).toThrowError(expect.objectContaining({
         details: expect.arrayContaining([main, pending!.target]),
     }));

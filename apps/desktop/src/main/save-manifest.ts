@@ -253,8 +253,8 @@ export function inspectSave(db: Database.Database, gameId: string, manifest = fa
     return { evidence, headers: trusted ? headers : [], digest: hash?.digest("hex"), version };
 }
 
-export function saveManifest(db: Database.Database, gameId: string, purpose: "snapshot" | "import" = "snapshot"): string {
-    const result = inspectSave(db, gameId, true, purpose === "import");
+export function saveManifest(db: Database.Database, gameId: string): string {
+    const result = inspectSave(db, gameId, true);
     if (result.evidence.issues.length || !result.digest) throw new Error("Incomplete save snapshot");
     return result.digest;
 }

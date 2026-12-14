@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSave, gameId, slotColumns } from "./save-import-fixtures";
 import { saveManifest } from "./save-manifest";
-import { SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from "./save-format";
+import { SAVE_SCHEMA_VERSION } from "./save-format";
 import { isBackupOfGame, SaveStore, SaveStoreError, SaveStoreRegistry, validateSaveFile } from "./save-store";
 
 let root: string;
@@ -36,66 +36,12 @@ function writeSave(gameId: string): void {
     store.close();
 }
 
-const gameId = "@a/b";
-
-/** Exercise the verified upgrade on a disposable copy while the live name stays unchanged. */
-function preparedCopy(store: SaveStore, source: string): SaveStore {
-    store.close();
-    const before = fs.readFileSync(store.filePath);
-    const original = fs.readFileSync(source);
-    expect(() => store.importFrom(source)).toThrowError(expect.objectContaining({ code: "unsupported" }));
-    expect(fs.readFileSync(store.filePath).equals(before)).toBe(true);
-    expect(fs.readFileSync(source).equals(original)).toBe(true);
-    const directory = path.join(root, ".save-operations");
-    const copies = fs.readdirSync(directory).filter(name => name.endsWith(".tmp"));
-    expect(copies).toHaveLength(1);
-    const file = path.join(root, "prepared.nlsave");
-    fs.copyFileSync(path.join(directory, copies[0]!), file);
-    return new SaveStore(store.gameId, file, backupsDir, "test");
-}
-const metaSchema = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
-const slotColumns = [
-    "id TEXT PRIMARY KEY",
-    "header_json TEXT NOT NULL",
-    "saved_game_json TEXT NOT NULL",
-    "capture BLOB",
-    "capture_mime TEXT",
-    "updated_at INTEGER NOT NULL",
-];
-const persistenceSchema = "CREATE TABLE persistence (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)";
-
-function createSave(options: {
-    meta?: string;
-    slots?: string;
-    persistence?: string | null;
-    version?: number;
-} = {}): string {
-    const filePath = path.join(root, "import.nlsave");
-    const database = new Database(filePath);
-    try {
-        database.pragma(`application_id = ${SAVE_APPLICATION_ID}`);
-        database.pragma(`user_version = ${options.version ?? SAVE_SCHEMA_VERSION}`);
-        database.exec(options.meta ?? metaSchema);
-        database.prepare("INSERT INTO meta (key, value) VALUES ('gameId', ?)").run(gameId);
-        if (options.version !== 0) {
-            database.exec(`INSERT INTO meta VALUES ('createdAt', '2026-01-01T00:00:00Z'), ('schemaVersion', '1'), ('lastPlayerVersion', 'test')`);
-        }
-        database.exec(options.slots ?? `CREATE TABLE slots (${slotColumns.join(", ")})`);
-        if (options.persistence !== null) {
-            database.exec(options.persistence ?? persistenceSchema);
-        }
-    } finally {
-        database.close();
-    }
-    return filePath;
-}
-
 describe("save import validation", () => {
     it.each([
         ["key", "CREATE TABLE meta (value TEXT NOT NULL)"],
         ["value", "CREATE TABLE meta (key TEXT PRIMARY KEY)"],
     ])("rejects a meta table missing %s", (_name, schema) => {
-        const candidate = createSave();
+        const candidate = createSave(root);
         const database = new Database(candidate);
         try {
             database.exec(`DROP TABLE meta; ${schema}`);
@@ -109,7 +55,7 @@ describe("save import validation", () => {
         "rejects an empty slots table missing %s",
         (_name, missingColumn) => {
             const columns = slotColumns.filter((column) => column !== missingColumn);
-            const candidate = createSave({ slots: `CREATE TABLE slots (${columns.join(", ")})` });
+            const candidate = createSave(root, { slots: `CREATE TABLE slots (${columns.join(", ")})` });
             expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "corrupt" }));
         },
     );
@@ -119,7 +65,7 @@ describe("save import validation", () => {
         ["slots", { slots: `CREATE TABLE slots (${slotColumns.join(", ").replace("id TEXT PRIMARY KEY", "id TEXT")})` }],
         ["persistence", { persistence: "CREATE TABLE persistence (key TEXT, value_json TEXT NOT NULL)" }],
     ])("rejects %s without a unique key", (_name, options) => {
-        const candidate = createSave(options);
+        const candidate = createSave(root, options);
         expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "corrupt" }));
     });
 
@@ -134,27 +80,8 @@ describe("save import validation", () => {
         ["a case-insensitive slot key", { slots: `CREATE TABLE slots (${slotColumns.join(", ").replace("id TEXT PRIMARY KEY", "id TEXT COLLATE NOCASE PRIMARY KEY")})` }],
         ["an integer persistence value", { persistence: "CREATE TABLE persistence (key TEXT PRIMARY KEY, value_json INTEGER NOT NULL)" }],
     ])("rejects a schema with %s", (_name, options) => {
-        const candidate = createSave(options);
+        const candidate = createSave(root, options);
         expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "corrupt" }));
-    });
-
-    it("preserves a writable column default in the prepared save", () => {
-        const candidate = createSave({
-            slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT NOT NULL DEFAULT 'x')`,
-        });
-        const live = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "0.0.0-test").open();
-        const store = preparedCopy(live, candidate);
-        expect(store.summary().count).toBe(0);
-        store.write({
-            id: "slot-1",
-            savedGame: { meta: { lastSentence: "Hello" } },
-            capture: null,
-            metadata: null,
-            compatibility: undefined,
-            playtimeSeconds: undefined,
-        });
-        expect(store.listHeaders().map(header => header.id)).toEqual(["slot-1"]);
-        store.close();
     });
 
     it.each([
@@ -165,7 +92,7 @@ describe("save import validation", () => {
         ["conflicting index name", "CREATE TABLE slots_updated_at (id TEXT)"],
         ["incoming foreign key", "CREATE TABLE other (slot_id TEXT REFERENCES slots(id))"],
     ])("rejects an extra %s on a save table", (_name, sql) => {
-        const candidate = createSave();
+        const candidate = createSave(root);
         const database = new Database(candidate);
         try {
             database.exec(sql);
@@ -180,7 +107,7 @@ describe("save import validation", () => {
         ["key", "CREATE TABLE persistence (value_json TEXT NOT NULL)"],
         ["value_json", "CREATE TABLE persistence (key TEXT PRIMARY KEY)"],
     ])("rejects a current save missing the persistence %s", (_name, persistence) => {
-        const candidate = createSave({ persistence });
+        const candidate = createSave(root, { persistence });
         expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "corrupt" }));
     });
 
@@ -196,7 +123,7 @@ describe("save import validation", () => {
                 playtimeSeconds: undefined,
             });
             store.setPersistence("chapter", 3);
-            const candidate = createSave({ slots: "CREATE TABLE slots (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)" });
+            const candidate = createSave(root, { slots: "CREATE TABLE slots (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)" });
             expect(() => store.importFrom(candidate)).toThrowError(expect.objectContaining({ code: "corrupt" }));
             expect(store.read("slot-1")?.savedGame).toEqual({ meta: { lastSentence: "Existing progress" } });
             expect(store.getPersistence("chapter")).toBe(3);
@@ -205,24 +132,6 @@ describe("save import validation", () => {
             store.open();
             expect(store.read("slot-1")?.savedGame).toEqual({ meta: { lastSentence: "Existing progress" } });
             expect(store.getPersistence("chapter")).toBe(3);
-        } finally {
-            store.close();
-        }
-    });
-
-    it("skips backup only for an absent source and backs up an empty store", () => {
-        const candidate = path.join(root, "candidate.nlsave");
-        new SaveStore(gameId, candidate, backupsDir, "first").open().close();
-        const store = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "version");
-        try {
-            expect(() => store.importFrom(candidate)).toThrowError(expect.objectContaining({ code: "unsupported" }));
-            expect(fs.existsSync(store.filePath)).toBe(false);
-            expect(fs.readdirSync(backupsDir)).toEqual([]);
-            store.open();
-            expect(() => store.importFrom(candidate)).toThrowError(expect.objectContaining({ code: "unsupported" }));
-            const backups = fs.readdirSync(backupsDir);
-            expect(backups).toHaveLength(1);
-            expect(validateSaveFile(path.join(backupsDir, backups[0]!), gameId).count).toBe(0);
         } finally {
             store.close();
         }
@@ -338,62 +247,8 @@ describe("save import validation", () => {
         }
     });
 
-    it("creates a missing persistence table on a private copy of an older save", () => {
-        const candidate = createSave({
-            version: 0,
-            meta: "CREATE TABLE meta (key TEXT UNIQUE, value TEXT NOT NULL)",
-            slots: `CREATE TABLE slots (${slotColumns.join(", ").replace("id TEXT PRIMARY KEY", "id TEXT UNIQUE")}, legacy TEXT, "check" TEXT)`,
-            persistence: null,
-        });
-        const live = new SaveStore(gameId, path.join(root, SaveStore.fileNameFor(gameId)), backupsDir, "0.0.0-test").open();
-        const store = preparedCopy(live, candidate);
-        try {
-            expect(validateSaveFile(candidate, gameId).count).toBe(0);
-            expect(store.summary().count).toBe(0);
-            store.write({
-                id: "slot-1",
-                savedGame: { chapter: 3 },
-                capture: null,
-                metadata: null,
-                compatibility: undefined,
-                playtimeSeconds: undefined,
-            });
-            expect(store.read("slot-1")?.savedGame).toEqual({ chapter: 3 });
-            store.setPersistence("chapter", 3);
-            expect(store.getPersistence("chapter")).toBe(3);
-        } finally {
-            store.close();
-        }
-    });
-
-    it("prepares the desktop Player fixture with its slots and persistence", () => {
-        const fixtureGameId = "@narraleaf/fixture";
-        const candidate = fileURLToPath(new URL("../../../../fixtures/saves/desktop.nlsave", import.meta.url));
-        const live = new SaveStore(
-            fixtureGameId,
-            path.join(root, SaveStore.fileNameFor(fixtureGameId)),
-            backupsDir,
-            "0.0.0-test",
-        ).open();
-        const store = preparedCopy(live, candidate);
-        try {
-            expect(store.summary()).toMatchObject({
-                count: 2,
-                latestSaveId: "@autosave.0",
-                latestLine: "Autosaved line",
-            });
-            expect(store.read("slot-1")).toMatchObject({
-                metadata: { capture: expect.stringMatching(/^data:image\/png;base64,/) },
-                savedGame: { state: { chapter: 2, flags: [true, false] } },
-            });
-            expect(store.getAllPersistence()).toEqual({ volume: 0.8, seen: { endings: ["a", "b"] } });
-        } finally {
-            store.close();
-        }
-    });
-
     it("preserves newer-version and wrong-game errors", () => {
-        const candidate = createSave({ version: SAVE_SCHEMA_VERSION + 1 });
+        const candidate = createSave(root, { version: SAVE_SCHEMA_VERSION + 1 });
         expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "unsupported" }));
         const database = new Database(candidate);
         try {

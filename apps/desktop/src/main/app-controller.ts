@@ -41,7 +41,7 @@ import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
 import { GameLibrary, gameStorageKey, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { LibraryStateStore, SettingsStore } from "./state";
-import { SaveStoreRegistry, SaveStoreError } from "./save-store";
+import { SaveImportUnavailableError, SaveStoreRegistry, SaveStoreError } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
 import { ProgressStore } from "./progress-store";
@@ -1576,7 +1576,14 @@ function toSlotSummary(header: PlayerSaveHeader): SaveSlotSummary {
     };
 }
 
-function saveError(error: unknown): { code: "io_error" | "conflict" | "unsupported" | "internal"; message: string } {
+function saveError(error: unknown): {
+    code: "io_error" | "conflict" | "unsupported" | "internal";
+    message: string;
+    reason?: SaveImportUnavailableError["reason"];
+} {
+    if (error instanceof SaveImportUnavailableError) {
+        return { code: "unsupported", message: error.message, reason: error.reason };
+    }
     if (error instanceof SaveStoreError) {
         const message = [error.message, ...error.details].join("\n");
         if (error.code === "conflict") {
