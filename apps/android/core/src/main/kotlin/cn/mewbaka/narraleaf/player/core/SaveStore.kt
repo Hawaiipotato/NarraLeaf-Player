@@ -15,11 +15,12 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
-enum class SaveStoreErrorCode { CORRUPT, UNSUPPORTED, IO, CONFLICT, BUSY }
+enum class SaveStoreErrorCode { PERMISSION, CORRUPT, UNSUPPORTED, IO, CONFLICT, BUSY }
 
 class SaveStoreException(val code: SaveStoreErrorCode, message: String, cause: Throwable? = null) :
     Exception(message, cause)
@@ -80,10 +81,15 @@ class SaveStore(
         collides: ((SQLiteConnection) -> Boolean)? = null,
         slot: SaveFormat.StoredRecord? = null,
         persistence: Pair<String, String>? = null,
+        operationId: String? = null,
         write: (SQLiteConnection) -> T,
     ): T {
         return coordinator.mutation(file) { journal, observedMissing ->
             reconcile(journal, writing = true)
+            if (operationId != null) {
+                if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
+                if (journal.firstWrite(gameId, operationId) != null) conflict()
+            }
             val isNew = !hasSource()
             if (isNew && absent != null) return@mutation absent()
             if (!isNew) SaveFiles.validate(file, gameId, driver, messages)
@@ -91,7 +97,7 @@ class SaveStore(
                 (slot?.capture?.bytes?.size ?: 0)
             publication.checkSpace(file.parentFile!!, payloadBytes)
             val op = if (isNew) try {
-                publication.begin(journal, Purpose.FIRST, file)
+                publication.begin(journal, Purpose.FIRST, file, requestId = operationId)
             } catch (_: NameOccupied) {
                 conflict()
             } else null
@@ -149,6 +155,22 @@ class SaveStore(
         }
     }
 
+    fun operationResult(operationId: String): JsonObject? {
+        if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
+        return coordinator.exclusive { journal ->
+            val op = journal.firstWrite(gameId, operationId) ?: return@exclusive null
+            publication.receipt(op, operationId)
+        }
+    }
+
+    fun recoveryDetails(): JsonArray = coordinator.exclusive { journal ->
+        val records = journal.records(gameId)
+        val imports = records.filter { it.purpose == Purpose.IMPORT && it.pending }.map { it.id }.toSet()
+        JsonArray(records.filter { it.pending || it.cleanupPending ||
+            it.purpose == Purpose.BACKUP && it.phase == Phase.COMPLETE && it.related in imports
+        }.map { publication.details(it) })
+    }
+
     fun summary(): SaveSummary = readExisting(SaveSummary.EMPTY) { db -> summarize(inspectSave(db, gameId)) }
 
     fun listHeaders(): List<StoredSaveHeader> = readExisting(emptyList()) { db -> inspectSave(db, gameId).headers }
@@ -187,6 +209,7 @@ class SaveStore(
         compatibility: JsonElement?,
         playtimeSeconds: JsonElement?,
         nowMillis: Long = System.currentTimeMillis(),
+        operationId: String? = null,
     ) {
         val slotId = SaveFormat.normalizeSaveId(id)
         val parsedCapture = SaveFormat.parseCaptureDataUrl(capture)
@@ -203,7 +226,7 @@ class SaveStore(
             nowMillis = nowMillis,
             previousCreatedAt = null,
         )
-        mutate(collides = contains("slots", "id", slotId), slot = record) { database ->
+        mutate(collides = contains("slots", "id", slotId), slot = record, operationId = operationId) { database ->
             val previousCreatedAt = database.prepare("SELECT header_json FROM slots WHERE id = ?").use { statement ->
                 statement.bindText(1, slotId)
                 if (statement.step()) SaveFormat.parseStoredHeader(statement.getText(0)).createdAt else null
@@ -256,11 +279,11 @@ class SaveStore(
         return readExisting<JsonElement>(JsonNull) { db -> readPersistence(db, safeKey)[safeKey] ?: JsonNull }
     }
 
-    fun setPersistence(key: String, value: JsonElement?) {
+    fun setPersistence(key: String, value: JsonElement?, operationId: String? = null) {
         val safeKey = requirePersistenceKey(key)
         val normalized = SaveFormat.normalizeJsonValue(value, "persistence value", SaveFormat.MAX_PERSISTENCE_VALUE_BYTES)
         val encoded = SaveFormat.encode(normalized)
-        mutate(collides = contains("persistence", "key", safeKey), persistence = safeKey to encoded) { database ->
+        mutate(collides = contains("persistence", "key", safeKey), persistence = safeKey to encoded, operationId = operationId) { database ->
             database.prepare(
                 "INSERT INTO persistence (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
             ).use { statement ->
@@ -498,7 +521,13 @@ class SaveStore(
         inspect { checkBackups(journal) }
         val exports = journal.records(gameId).filter { it.purpose == Purpose.EXPORT && it.pending }
         for (op in exports) inspect { publication.reconcile(journal, Purpose.EXPORT, true, op.target) }
-        for (op in journal.records(gameId)) {
+        val records = journal.records(gameId)
+        val interruptedImports = records.filter { it.purpose == Purpose.IMPORT && it.pending }.map { it.id }.toSet()
+        for (op in records) {
+            if (op.purpose == Purpose.BACKUP && op.phase == Phase.COMPLETE && op.related in interruptedImports) {
+                val key = if (publication.matchesReceipt(op)) "errors.saveRecovered" else "errors.saveBackupChanged"
+                notices.add(messages.t(key, mapOf("path" to op.destination, "id" to op.id)))
+            }
             if (op.phase == Phase.RETAINED || op.phase == Phase.COMPLETE && op.cleanupPending) {
                 val path = if (op.phase == Phase.RETAINED) op.work else op.target
                 notices.add(messages.t("errors.saveRetained", mapOf("path" to path.path)))

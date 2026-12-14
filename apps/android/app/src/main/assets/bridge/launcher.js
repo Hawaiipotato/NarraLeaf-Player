@@ -91,6 +91,7 @@
         chooseSaveLocation: () => call("chooseSaveLocation"),
         resetSaveLocation: () => call("resetSaveLocation"),
         revealSaveLocation: () => call("revealSaveLocation"),
+        listSaveRecovery: gameId => call("listSaveRecovery", gameId),
         listSaves: gameId => call("listSaves", gameId),
         readSavePreview: (gameId, id) => call("readSavePreview", gameId, id),
         deleteSave: (gameId, id) => call("deleteSave", gameId, id),

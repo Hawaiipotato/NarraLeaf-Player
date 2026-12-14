@@ -10,6 +10,9 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal class NameOccupied : Exception()
 
@@ -26,7 +29,11 @@ internal class SavePublication(
 
     private fun fail(key: String, op: Operation? = null, cause: Exception? = null): Nothing =
         throw SaveStoreException(
-            SaveStoreErrorCode.CONFLICT,
+            when (key) {
+                "noPermission" -> SaveStoreErrorCode.PERMISSION
+                "saveUnsupported" -> SaveStoreErrorCode.UNSUPPORTED
+                else -> SaveStoreErrorCode.CONFLICT
+            },
             messages.t("errors.$key", mapOf("path" to op?.let { "${it.destination} (${it.work.name})" }, "id" to op?.id)), cause,
         )
 
@@ -44,6 +51,70 @@ internal class SavePublication(
         val bytes = platform.readOnly(file, id).use { it.digest() }
         if (platform.identify(file) != id || hasCompanions(file)) fail("saveReadFailed")
         return Seal(id, bytes, manifest)
+    }
+
+    private fun current(op: Operation): String = try {
+        checkParents(op)
+        when {
+            hasCompanions(op.target) -> "unknown"
+            entry(op.target) == null -> "absent"
+            seal(op.target) == op.published -> "matches"
+            else -> "changed"
+        }
+    } catch (_: Exception) {
+        "unknown"
+    }
+
+    fun matchesReceipt(op: Operation) = current(op) == "matches"
+
+    fun receipt(op: Operation, id: String): JsonObject = buildJsonObject {
+        put("operationId", id)
+        put("phase", op.phase.name)
+        put("current", current(op))
+        op.refusal?.let { put("refusal", it.name) }
+    }
+
+    /** Surface partial observations independently for the candidate, main and linked backup. */
+    fun details(op: Operation): JsonObject = buildJsonObject {
+        put("operationId", op.id)
+        put("purpose", op.purpose.name)
+        put("phase", op.phase.name)
+        op.related?.let { put("related", it) }
+        op.recoveredFrom?.let { put("recoveredFrom", it.name) }
+        op.refusal?.let { put("refusal", it.name) }
+        put("cleanupPending", op.cleanupPending)
+        put("target", observation(op, op.target, op.published ?: op.original))
+        put("work", observation(op, op.work, op.sealed))
+    }
+
+    private fun observation(op: Operation, file: File, expected: Seal?): JsonObject = buildJsonObject {
+        put("path", file.path)
+        try {
+            checkParents(op)
+            if (hasCompanions(file)) {
+                put("state", "companions")
+            } else if (entry(file) == null) {
+                put("state", "absent")
+            } else {
+                val id = platform.identify(file)
+                checkJournalHeader(file, messages)
+                val result = driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { db ->
+                    readView(db) { inspectSave(db, game, manifest = true) }
+                }
+                val bytes = platform.readOnly(file, id).use { it.digest() }
+                checkParents(op)
+                check(platform.identify(file) == id && !hasCompanions(file))
+                put("evidence", result.evidence)
+                put("state", when {
+                    result.issues.isNotEmpty() -> "incomplete"
+                    expected == null -> "unconfirmed"
+                    expected == Seal(id, bytes, checkNotNull(result.digest).hex()) -> "matches"
+                    else -> "changed"
+                })
+            }
+        } catch (_: Exception) {
+            put("state", "unknown")
+        }
     }
 
     private fun checkParents(op: Operation) {
@@ -68,7 +139,7 @@ internal class SavePublication(
 
     fun begin(
         journal: Journal, purpose: Purpose, target: File, original: Seal? = null,
-        source: Seal? = null, related: String? = null,
+        source: Seal? = null, related: String? = null, requestId: String? = null,
     ): Operation {
         val parent = target.absoluteFile.parentFile!!
         platform.checkDirectory(parent)
@@ -79,6 +150,7 @@ internal class SavePublication(
             val op = Operation(
                 id, coordinator.owner, game, purpose, platform.identify(root, true), platform.identify(parent, true),
                 target.absolutePath, temporaryName(purpose, id), journal.generation(game), original, source, related,
+                requestId = requestId,
                 snapshotAt = if (purpose == Purpose.EXPORT) IsoTime.now() else null,
             )
             if (hasCompanions(op.work)) return@repeat
@@ -87,7 +159,7 @@ internal class SavePublication(
             try {
                 platform.createExclusive(op.work)
             } catch (_: FileAlreadyExistsException) {
-                journal.record(op.copy(phase = Phase.ABORTED))
+                journal.record(op.copy(phase = Phase.ABORTED, requestId = null))
                 return@repeat
             }
             val created = platform.identify(op.work)
@@ -158,8 +230,9 @@ internal class SavePublication(
             attempted = true
             val result = platform.publish(op.work, op.sealed.identity, op.target, op.original?.identity)
             when (result) {
-                Publication.OCCUPIED, Publication.UNSUPPORTED, Publication.REJECTED -> {
-                    journal.record(op.copy(phase = Phase.RETAINED, refused = true))
+                Publication.OCCUPIED, Publication.PERMISSION, Publication.UNSUPPORTED, Publication.REJECTED -> {
+                    journal.record(op.copy(phase = Phase.RETAINED, refused = true, refusal = result))
+                    if (result == Publication.PERMISSION) fail("noPermission", op)
                     if (result == Publication.OCCUPIED) throw NameOccupied()
                     fail(if (result == Publication.UNSUPPORTED) "saveUnsupported" else "saveChanged", op)
                 }
@@ -225,9 +298,9 @@ internal class SavePublication(
         checkParents(op)
         val expected = Operation(
             op.id, op.owner, game, Purpose.FIRST, op.root, op.root, main.absolutePath,
-            temporaryName(Purpose.FIRST, op.id), journal.generation(game), null, null, null,
+            temporaryName(Purpose.FIRST, op.id), journal.generation(game), null, null, null, requestId = op.requestId,
         )
-        if (op != expected || !GameId.isValid(game) || main.name != SaveStore.fileNameFor(game) ||
+        if (op != expected || op.requestId?.let { !validOperationId(it) } == true || !GameId.isValid(game) || main.name != SaveStore.fileNameFor(game) ||
             listOf(op.id, op.owner).any { runCatching { UUID.fromString(it).toString() }.getOrNull() != it } ||
             records.any { it.pending && it.id != op.id && it.purpose != Purpose.EXPORT } ||
             entry(main) != null || hasCompanions(main) || entry(op.work) != null || hasCompanions(op.work)

@@ -87,7 +87,7 @@ class PlayerApp : Application() {
         // No game can be running yet, so versions an update replaced can go now.
         io.execute {
             runCatching { saves.recover() }
-                .onSuccess { notices -> notices.firstOrNull()?.let(::showSaveNotice) }
+                .onSuccess { notices -> notices.forEach(::showSaveNotice) }
                 .onFailure { showSaveNotice(saveMessages(messages).t("errors.saveJournal")) }
             runCatching { library.cleanupOldVersions() }
         }

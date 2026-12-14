@@ -244,6 +244,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 }
             }
             "setLayout" -> background(reply, notify = true) { service.setLayout(arg(0)) }
+            "listSaveRecovery" -> background(reply) { service.listSaveRecovery(gameIdArg()) }
             "listSaves" -> background(reply) { service.listSaves(gameIdArg()) }
             "readSavePreview" -> background(reply) { service.readSavePreview(gameIdArg(), arg(1).stringOrNull()) }
             "deleteSave" -> background(reply, notify = true) { service.deleteSave(gameIdArg(), arg(1).stringOrNull()) }

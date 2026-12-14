@@ -203,6 +203,46 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `recovery retains the verified backup and import details across two restarts`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        val store = saves.get(id)
+        val source = File(root, "selection.nlsave")
+        writeSave(id, "s1", "selected")
+        store.exportTo(source)
+        store.setPersistence("current", JsonPrimitive(1))
+        val interrupted = object : JvmSavePlatform(root) {
+            override fun publish(temporary: File, sealed: FileIdentity, target: File, original: FileIdentity?): Publication {
+                val result = super.publish(temporary, sealed, target, original)
+                if (target.parentFile == saves.backupsDirectory) throw Error("interrupted")
+                return result
+            }
+        }
+        org.junit.jupiter.api.assertThrows<Error> {
+            SaveStoreRegistry(saves.directory, "test", BundledSQLiteDriver(), messages, interrupted).get(id).importFrom(source)
+        }
+        repeat(2) {
+            saves = SaveStoreRegistry(saves.directory, "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root))
+            service = newService()
+            val notices = saves.recover()
+            assertTrue(notices.containsAll(listOf("errors.saveRecovered", "errors.saveRetained")))
+            val rows = service.listSaveRecovery(id).getValue("value").jsonArray.map { it.jsonObject }
+            val backup = rows.single { it["purpose"] == JsonPrimitive("BACKUP") }
+            val candidate = rows.single { it["purpose"] == JsonPrimitive("IMPORT") }
+            assertEquals(candidate["operationId"], backup["related"])
+            assertEquals(JsonPrimitive("COMPLETE"), backup["phase"])
+            assertEquals(JsonPrimitive("matches"), backup.getValue("target").jsonObject["state"])
+            assertEquals(JsonPrimitive("matches"), candidate.getValue("work").jsonObject["state"])
+            assertEquals(JsonPrimitive(1), saves.get(id).getPersistence("current"))
+        }
+        assertEquals("not_found", service.listSaveRecovery("@other/game").errorCode())
+        assertEquals(1, saves.backupsFor(id).size)
+        saves.backupsFor(id).single().renameTo(File(root, "moved"))
+        assertFalse(saves.recover().contains("errors.saveRecovered"))
+        assertTrue(saves.recover().contains("errors.saveBackupChanged"))
+    }
+
+    @Test
     fun `document callback gets a stable snapshot and failures preserve the provider result`() {
         install(TestPackages.manifest())
         val id = "@mewbaka/game"

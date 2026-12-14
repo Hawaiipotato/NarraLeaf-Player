@@ -103,6 +103,49 @@ class HostApiTest {
     }
 
     @Test
+    fun `a lost first reply is queryable across sessions without replaying the request`() {
+        val lookup = """{"operationId":"boot-1"}"""
+        val params = """{"id":"slot","savedGame":{},"operationId":"boot-1"}"""
+        assertEquals(JsonNull, call("saves.getOperation", lookup).result())
+        assertEquals("invalid_argument", call("saves.write", """{"savedGame":{},"operationId":7}""").errorCode())
+        assertEquals(JsonPrimitive(true), call("saves.write", params).result().jsonObject["written"])
+        saves.closeAll()
+        saves = SaveStoreRegistry(File(root, "saves"), "0.1.0", BundledSQLiteDriver(), { key, _ -> key }, JvmSavePlatform(root))
+        api = HostApi(saves, File(root, "logs"), "0.1.0")
+        val receipt = call("saves.getOperation", lookup).result().jsonObject
+        assertEquals(JsonPrimitive("COMPLETE"), receipt["phase"])
+        assertEquals(JsonPrimitive("matches"), receipt["current"])
+        assertEquals(JsonNull, call("saves.getOperation", lookup, Session(manifest(gameId = "@other/game"))).result())
+        assertEquals("conflict", call("saves.write", params).errorCode())
+        call("saves.delete", """{"id":"slot"}""")
+        assertEquals(JsonPrimitive("changed"), call("saves.getOperation", lookup).result().jsonObject["current"])
+        assertEquals("conflict", call("saves.write", params).errorCode())
+        assertTrue(call("saves.list").result().jsonArray.isEmpty())
+    }
+
+    @Test
+    fun `permission and unsupported refusals remain distinct for persistent first writes`() {
+        for ((failure, code, key) in listOf(
+            Triple(Publication.PERMISSION, "denied", "errors.noPermission"),
+            Triple(Publication.UNSUPPORTED, "unsupported", "errors.saveUnsupported"),
+        )) {
+            val dir = File(root, code)
+            val platform = object : JvmSavePlatform(dir) {
+                override fun publish(temporary: File, sealed: FileIdentity, target: File, original: FileIdentity?) = failure
+            }
+            saves = SaveStoreRegistry(File(dir, "saves"), "test", BundledSQLiteDriver(), { k, _ -> k }, platform)
+            api = HostApi(saves, File(dir, "logs"), "test")
+            val response = call("persistence.setValue", """{"key":"k","value":1,"operationId":"a"}""")
+            assertEquals(code, response.errorCode())
+            assertEquals(JsonPrimitive(key), response.getValue("error").jsonObject["message"])
+            val result = call("saves.getOperation", """{"operationId":"a"}""").result().jsonObject
+            assertEquals(JsonPrimitive(failure.name), result["refusal"])
+            assertEquals(JsonPrimitive("RETAINED"), result["phase"])
+            assertFalse(saves.fileFor(session.gameId).exists())
+        }
+    }
+
+    @Test
     fun `maps persistence methods`() {
         assertEquals(JsonNull, call("persistence.setValue", """{"key":"k","value":{"a":[1,2]}}""").result())
         assertEquals(Json.parseToJsonElement("""{"a":[1,2]}"""), call("persistence.getValue", """{"key":"k"}""").result())

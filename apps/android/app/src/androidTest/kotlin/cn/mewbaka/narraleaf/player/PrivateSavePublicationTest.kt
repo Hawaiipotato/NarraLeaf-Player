@@ -191,6 +191,9 @@ class PrivateSavePublicationTest {
             assertEquals(Result(State.REJECTED, Failure.UNSUPPORTED, code), failed(code))
         }
         assertEquals(Result(State.REJECTED, Failure.PERMISSION, EACCES), failed(EACCES))
+        for (code in listOf(EACCES, EPERM, EROFS)) assertEquals(Publication.PERMISSION, failed(code).publication())
+        assertEquals(Publication.UNSUPPORTED, failed(ENOSYS).publication())
+        assertEquals(Publication.SWITCHED, finish(0) { throw ErrnoException("fsync", EACCES) }.publication())
         assertEquals(Result(State.REJECTED, Failure.IO, EIO), failed(-EIO))
         assertEquals(Result(State.UNKNOWN, Failure.IO, EIO), failed(EIO))
         assertEquals(Result(State.UNKNOWN, Failure.IO, EINTR), failed(EINTR))

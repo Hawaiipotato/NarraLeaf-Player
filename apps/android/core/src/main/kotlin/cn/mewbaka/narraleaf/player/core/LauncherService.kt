@@ -165,6 +165,11 @@ class LauncherService(
         state.recordLaunch(gameId, IsoTime.fromMillis(clock()))
     }
 
+    fun listSaveRecovery(gameId: String?): JsonObject {
+        if (gameId == null || library.get(gameId) == null) return fail("not_found", messages.t("errors.notInstalled"))
+        return guarded { ok(saves.get(gameId).recoveryDetails()) }
+    }
+
     fun listSaves(gameId: String?): JsonObject {
         if (gameId == null || library.get(gameId) == null) {
             return fail("not_found", messages.t("errors.notInstalled"))
@@ -335,6 +340,7 @@ class LauncherService(
     private fun saveFailure(error: SaveStoreException): JsonObject = fail(
         when (error.code) {
             SaveStoreErrorCode.CONFLICT -> "conflict"
+            SaveStoreErrorCode.PERMISSION -> "denied"
             SaveStoreErrorCode.UNSUPPORTED -> "unsupported"
             else -> "io_error"
         },

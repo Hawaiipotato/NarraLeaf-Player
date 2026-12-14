@@ -33,13 +33,16 @@ interface SavePlatform {
     fun publish(temporary: File, sealed: FileIdentity, target: File, original: FileIdentity?): Publication
 }
 
-enum class Publication { OCCUPIED, UNSUPPORTED, REJECTED, UNKNOWN, SWITCHED, DIRECTORY_SYNCED }
+enum class Publication { PERMISSION, OCCUPIED, UNSUPPORTED, REJECTED, UNKNOWN, SWITCHED, DIRECTORY_SYNCED }
 
 @Serializable
 data class FileIdentity(val device: Long, val inode: Long, val version: String)
 
 @Serializable
 internal data class Seal(val identity: FileIdentity, val bytes: String, val manifest: String)
+
+private val operationIdPattern = Regex("[A-Za-z0-9_.-]{1,128}")
+internal fun validOperationId(value: String) = operationIdPattern.matches(value)
 
 internal enum class Purpose { FIRST, IMPORT, EXPORT, BACKUP }
 internal enum class Phase { INTENT, WRITING, VERIFIED, PREPARED, UNKNOWN, SWITCHED, SYNCED, CHECKED, COMPLETE, RETAINED, ABORTED }
@@ -69,6 +72,8 @@ internal data class Operation(
     val refused: Boolean = false,
     val selection: FileIdentity? = null,
     val selectionBytes: String? = null,
+    val requestId: String? = null,
+    val refusal: Publication? = null,
 ) {
     val target get() = File(destination)
     val work get() = File(target.parentFile, temporary)
@@ -239,6 +244,10 @@ internal class Journal(
         }
     }
 
+    fun firstWrite(game: String, operationId: String): Operation? = records(game).singleOrNull {
+        it.purpose == Purpose.FIRST && (it.requestId == operationId || it.id == operationId)
+    }
+
     fun registered(name: String): Boolean = db.prepare("SELECT data FROM operations WHERE completed IS NULL").use {
         while (it.step()) {
             val op = Json.decodeFromString<Operation>(it.getText(0))
@@ -263,7 +272,11 @@ internal class Journal(
     fun record(op: Operation) = persist {
         val now = System.currentTimeMillis()
         if (op.phase == Phase.INTENT) {
-            db.execSQL("DELETE FROM operations WHERE completed < ${now - TimeUnit.DAYS.toMillis(7)}")
+            // Keep backup receipts while their import is still awaiting review.
+            db.execSQL("""
+                DELETE FROM operations WHERE completed < ${now - TimeUnit.DAYS.toMillis(7)}
+                AND game NOT IN (SELECT game FROM operations WHERE completed IS NULL)
+            """.trimIndent())
         }
         db.prepare("INSERT OR REPLACE INTO operations VALUES (?,?,?,?)").use {
             it.bindText(1, op.id)
