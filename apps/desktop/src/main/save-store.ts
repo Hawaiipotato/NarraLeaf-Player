@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import type { SaveEvidence, SaveFileState } from "@narraleaf/player-launcher-protocol";
 import type { PlayerSaveHeader, PlayerSaveRecord } from "@narraleaf/player-protocol";
@@ -25,7 +25,7 @@ import {
 } from "./save-format";
 import { SaveOperations, type SaveVersion, type SaveProof } from "./save-operations";
 import { t } from "./i18n";
-import { columns, extraColumns, tables, type Table } from "./save-schema";
+import { columns } from "./save-schema";
 import { inspectSave, saveManifest, currentIdentity, readSlot, readPersistence } from "./save-manifest";
 import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
 
@@ -44,6 +44,12 @@ export class SaveStoreError extends Error {
     constructor(readonly code: SaveStoreErrorCode, message: string, readonly details: string[] = []) {
         super(message);
         this.name = "SaveStoreError";
+    }
+}
+
+export class SaveImportUnavailableError extends SaveStoreError {
+    constructor(readonly reason: "save_import_atomic_create_unavailable" | "save_import_exclusive_replace_unavailable") {
+        super("unsupported", t("errors.importFailed"));
     }
 }
 
@@ -95,11 +101,6 @@ function outputProof(file: string, gameId: string, expected: string): SaveProof 
     if (manifest !== expected || directory !== objectKey(path.dirname(file), true)
         || identity !== objectKey(file) || sha256 !== fingerprint(file)) conflict();
     return { directory, identity, sha256, manifest };
-}
-
-function checkOutput(file: string, gameId: string, proof: SaveProof): void {
-    const actual = outputProof(file, gameId, proof.manifest);
-    if (actual.directory !== proof.directory || actual.identity !== proof.identity || actual.sha256 !== proof.sha256) conflict();
 }
 
 function openWriter(file: string, create: boolean) {
@@ -415,7 +416,7 @@ export class SaveStore {
         return proof;
     }
 
-    private createSnapshot(destination: string, version: SaveVersion, candidateId?: string) {
+    private createSnapshot(destination: string, version: SaveVersion): void {
         if (!version.fileId) throw new SaveStoreError("io", t("errors.saveMissing"));
         if (this.operations.pending().some(op => op.target === destination)) throw recoveryConflict([destination]);
         if (entry(destination) || hasCompanions(destination)) {
@@ -428,8 +429,7 @@ export class SaveStore {
             if (reader.pragma("journal_mode", { simple: true }) !== "delete") conflict();
             const manifest = checkedManifest(reader, this.gameId);
             const operation = this.operations.begin({
-                ...(candidateId ? { kind: "backup", candidateId } : { kind: "export" }),
-                version, parent, target: destination, sourceManifest: manifest,
+                kind: "export", version, parent, target: destination, sourceManifest: manifest,
             });
             operation.writing();
             if (fileId(this.filePath) !== version.fileId || entry(destination) || hasCompanions(destination)
@@ -449,76 +449,30 @@ export class SaveStore {
         operation.written(id, manifest);
         const proof = this.verifyOutput(destination, id, parent, manifest, operation);
         operation.checked(proof);
-        return { path: destination, proof };
     }
 
-    /** Inspect a private copy so that a legacy upgrade never writes to the selected source. */
-    private inspectCandidate(source: string, version: SaveVersion) {
-        const pending = this.operations.pending().filter(op => op.target === source
-            || (op.version.gameId === this.gameId && (op.kind === "candidate" || op.kind === "backup")));
-        const unresolved = [...pending.map(op => op.target), ...this.operations.interruptedCopies()];
-        if (unresolved.length) throw recoveryConflict(unresolved);
-        if (within(source, this.operations.directory) || /\.tmp$|\.nlsave\.old-|\.relocating$/i.test(source)) conflict();
-        const sourceKey = objectKey(source);
-        if (version.fileId === fileId(source)) conflict();
-        if (this.openElsewhere(fileId(source))) conflict();
-        validateSaveFile(source, this.gameId);
-        const sha256 = fingerprint(source);
-        const expected = fileManifest(source, this.gameId, "import");
-        const directory = this.operations.directory;
-        this.operations.initialize();
-        const temporary = path.join(directory, `.import-${randomUUID()}.tmp`);
-        const parent = objectKey(directory, true);
-        const operation = this.operations.begin({
-            kind: "candidate", target: temporary, parent, version, sourceManifest: expected,
-            source: { path: source, identity: sourceKey, sha256 },
-        });
-        operation.writing();
-        fs.copyFileSync(source, temporary, fs.constants.COPYFILE_EXCL);
-        const id = fileId(temporary);
-        operation.identify(id);
-        if (sourceKey !== objectKey(source) || sha256 !== fingerprint(temporary)
-            || fileManifest(temporary, this.gameId, "import") !== expected) conflict();
-        upgradeLegacyCopy(temporary, this.gameId, this.playerVersion);
-        const manifest = fileManifest(temporary, this.gameId);
-        operation.written(id, manifest);
-        const proof = this.verifyOutput(temporary, id, parent, manifest, operation);
-        operation.checked(proof);
-        return { path: temporary, proof, id: operation.id };
-    }
-
-    /** Backups are independently useful. Switching the main name requires continuous exclusion. */
-    importFrom(sourcePath: string): never {
+    /** Diagnose the selected file and recovery state before deciding which publication capability is required. */
+    importFrom(source: string): never {
+        this.state.selection++;
         try {
             if (this.state.running) conflict();
-            const request = ++this.state.selection;
             const version = this.version();
-            const candidate = this.inspectCandidate(sourcePath, version);
-            const checkVersion = () => {
-                if (request !== this.state.selection || JSON.stringify(version) !== JSON.stringify(this.version())) conflict();
-            };
-            checkVersion();
-            let backup;
-            if (version.fileId) {
-                if (!entry(this.backupsDir)) {
-                    fs.mkdirSync(this.backupsDir);
-                    if (process.platform !== "win32") syncPath(path.dirname(this.backupsDir));
-                }
-                checkBackupDirectory(this.backupsDir);
-                const name = `${path.basename(this.filePath, SAVE_FILE_EXTENSION)}-${timestampForFileName()}-${randomUUID().slice(0, 6)}.nlsave`;
-                backup = this.createSnapshot(path.join(this.backupsDir, name), version, candidate.id);
-            }
-            checkVersion();
-            this.close();
-            checkVersion();
-            checkOutput(candidate.path, this.gameId, candidate.proof);
-            if (backup) {
-                checkOutput(backup.path, this.gameId, backup.proof);
-                if (fileManifest(this.filePath, this.gameId) !== backup.proof.manifest) conflict();
-            }
-            checkVersion();
-            throw new SaveStoreError("unsupported", t("errors.importFailed"),
-                backup ? [candidate.path, backup.path] : [candidate.path]);
+            const pending = this.operations.pending().filter(op => op.target === source
+                || (op.version.gameId === this.gameId && (op.kind === "candidate" || op.kind === "backup")));
+            const unresolved = [...pending.map(op => op.target), ...this.operations.interruptedCopies()];
+            if (unresolved.length) throw recoveryConflict(unresolved);
+            if (within(source, this.operations.directory) || /\.tmp$|\.nlsave\.old-|\.relocating$/i.test(source)) conflict();
+            const sourceKey = objectKey(source);
+            const id = fileId(source);
+            if (version.fileId === id || this.openElsewhere(id)) conflict();
+            validateSaveFile(source, this.gameId);
+            if (sourceKey !== objectKey(source)) conflict();
+
+            // Node path operations cannot pin the directory and publish only if the main name is still free.
+            if (!version.fileId) throw new SaveImportUnavailableError("save_import_atomic_create_unavailable");
+            this.readExisting(undefined, db => requireComplete(inspectSave(db, this.gameId)));
+            // SQLite read locks end before a path switch and cannot exclude a replacement of the main name.
+            throw new SaveImportUnavailableError("save_import_exclusive_replace_unavailable");
         } catch (error) {
             throw storeError(error);
         }
@@ -590,7 +544,7 @@ export class SaveStore {
     }
 }
 
-function fileManifest(file: string, gameId: string, purpose: "snapshot" | "import" = "snapshot"): string {
+function fileManifest(file: string, gameId: string): string {
     const stat = entry(file);
     if (!stat?.isFile() || stat.nlink !== 1 || hasCompanions(file)) {
         throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
@@ -598,16 +552,16 @@ function fileManifest(file: string, gameId: string, purpose: "snapshot" | "impor
     checkJournalHeader(file);
     const database = new Database(file, { readonly: true, fileMustExist: true });
     try {
-        return database.transaction(() => checkedManifest(database, gameId, purpose))();
+        return database.transaction(() => checkedManifest(database, gameId))();
     } finally {
         database.close();
     }
 }
 
-function checkedManifest(database: Database.Database, gameId: string, purpose: "snapshot" | "import" = "snapshot"): string {
+function checkedManifest(database: Database.Database, gameId: string): string {
     try {
-        if (purpose !== "import") verifyDatabaseIdentity(database, gameId);
-        return saveManifest(database, gameId, purpose);
+        verifyDatabaseIdentity(database, gameId);
+        return saveManifest(database, gameId);
     } catch (error) {
         throw storeError(error);
     }
@@ -1068,37 +1022,6 @@ export function validateSaveFile(filePath: string, expectedGameId: string): Save
     return validateCurrent(filePath, expectedGameId, true);
 }
 
-/** Only an explicit v0 import may carry UNIQUE keys and omit persistence. Upgrade the private copy. */
-function upgradeLegacyCopy(file: string, gameId: string, playerVersion: string): void {
-    const db = new Database(file, { fileMustExist: true });
-    try {
-        if (db.pragma("user_version", { simple: true }) !== 0) return;
-        db.transaction(() => {
-            requireComplete(inspectSave(db, gameId, false, true));
-            for (const name of Object.keys(tables) as Table[]) {
-                const layout = columns(db, name);
-                if (!layout.length || layout.some(c => c.pk)) continue;
-                db.exec(`ALTER TABLE ${name} RENAME TO old_${name}`);
-                initializeSchema(db);
-                for (const col of extraColumns(layout, name)) {
-                    const fallback = col.dflt_value === null ? "" : ` DEFAULT ${col.dflt_value}`;
-                    db.exec(`ALTER TABLE ${name} ADD COLUMN "${col.name}" TEXT${col.notnull ? " NOT NULL" : ""}${fallback}`);
-                }
-                const names = layout.map(col => `"${col.name}"`).join(", ");
-                db.exec(`INSERT INTO ${name} (${names}) SELECT ${names} FROM old_${name}; DROP TABLE old_${name}`);
-            }
-            initializeSchema(db);
-            db.pragma(`user_version = ${SAVE_SCHEMA_VERSION}`);
-            writeMeta(db, "schemaVersion", String(SAVE_SCHEMA_VERSION));
-            db.prepare("INSERT OR IGNORE INTO meta (key,value) VALUES ('createdAt', ?)").run(new Date().toISOString());
-            writeMeta(db, "lastPlayerVersion", playerVersion);
-            requireComplete(inspectSave(db, gameId));
-        }).immediate();
-    } finally {
-        db.close();
-    }
-}
-
 // Automatic backups, date-only legacy backups and collision-renamed relocation backups.
 function backupStem(name: string): string | undefined {
     const match = /^(.+?)-(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d-\d{3}-[a-f0-9]{6}|(?:relocated|replaced)-\d{8}-\d{6}|\d{8})(?:-(?:[2-9]|[1-9]\d+))?\.nlsave$/.exec(name);
@@ -1158,8 +1081,4 @@ export function isBackupOfGame(file: string, gameId: string): boolean {
         if (error instanceof SaveStoreError) return false;
         throw error;
     }
-}
-
-function timestampForFileName(): string {
-    return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").replace("Z", "");
 }

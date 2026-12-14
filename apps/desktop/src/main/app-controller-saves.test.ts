@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppController } from "./app-controller";
 import { SaveStoreRegistry } from "./save-store";
 import { t } from "./i18n";
+import { createSave } from "./save-import-fixtures";
 
 vi.mock("electron", () => ({
     app: { getPath: () => os.tmpdir() },
@@ -59,16 +60,37 @@ it("rejects import after a complete game session during selection", async () => 
     expect(fs.existsSync(main)).toBe(false);
 });
 
-it("returns the prepared paths without reporting a switch", async () => {
+it("returns a cancellation without creating a main or operations directory", async () => {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    expect(await controller.importSave(game)).toEqual({ ok: true, value: null });
+    expect(fs.readdirSync(root, { recursive: true })).toEqual(["saves"]);
+});
+
+it("distinguishes unavailable atomic creation from replacement in the launcher result", async () => {
+    const file = createSave(root);
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [file] });
+    expect(await controller.importSave(game)).toEqual({ ok: false, error: {
+        code: "unsupported", reason: "save_import_atomic_create_unavailable", message: t("errors.importFailed"),
+    } });
+    expect(fs.existsSync(main)).toBe(false);
+    expect(fs.existsSync(path.join(root, "private"))).toBe(false);
+    expect(fs.existsSync(saves.backupsDirectory)).toBe(false);
+});
+
+it("reports unavailable exclusive replacement and leaves the current game usable", async () => {
     saves.get(game).setPersistence("level", 1);
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: copy });
     expect(await controller.exportSave(game)).toEqual({ ok: true, value: { path: copy } });
     saves.get(game).setPersistence("level", 2);
     vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [copy] });
     const result = await controller.importSave(game);
-    expect(result).toMatchObject({ ok: false, error: { code: "unsupported",
-        message: expect.stringContaining(saves.backupsDirectory) } });
+    expect(result).toEqual({ ok: false, error: {
+        code: "unsupported", reason: "save_import_exclusive_replace_unavailable", message: t("errors.importFailed"),
+    } });
+    expect(fs.existsSync(saves.backupsDirectory)).toBe(false);
     expect(saves.get(game).getPersistence("level")).toBe(2);
+    saves.get(game).setPersistence("level", 3);
+    expect(saves.get(game).getPersistence("level")).toBe(3);
 });
 
 it("shows progress in an old main and leaves an import with a journal untouched", () => {
