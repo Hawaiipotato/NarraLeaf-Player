@@ -17,7 +17,7 @@ const failures = {
     save_read_failed: ["io", "errors.saveReadFailed"],
     save_location_unavailable: ["io", "errors.saveLocationUnavailable"],
     save_move_failed: ["io", "errors.saveLocationMoveFailed"],
-    save_slot_missing: ["io", "errors.noSaves"],
+    save_slot_missing: ["io", "saves.recovery.slotMissing"],
     save_missing: ["io", "errors.saveMissing"],
     save_import_atomic_create_unavailable: ["unsupported", "errors.importFailed"],
     save_import_exclusive_replace_unavailable: ["unsupported", "errors.importFailed"],

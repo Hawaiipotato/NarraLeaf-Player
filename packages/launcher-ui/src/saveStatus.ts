@@ -23,6 +23,12 @@ export function canContinue(game: Pick<LibraryGame, "latestSaveId" | "saveStatus
     return !!game.latestSaveId && game.saveStatus?.restrictions?.continue === undefined;
 }
 
+export function continueDetail(game: Pick<LibraryGame, "latestSaveId" | "saveCount" | "saveStatus">) {
+    if (game.latestSaveId) return game.saveCount > 0 ? tn("launcher.tile.saveCount", game.saveCount) : t("saves.fileSlots");
+    if (game.saveCount > 0 || game.saveStatus?.fileState === "slots") return t("saves.checkRequired");
+    return t("launcher.menu.continueNone");
+}
+
 function pendingBackup(recovery?: SaveRecovery) {
     return recovery && recovery.phase !== "verified" && recovery.files.length > 0
         && recovery.files.every(file => file.role === "backup");
@@ -106,11 +112,11 @@ const states = {
     slots: "saves.fileSlots", persistence: "saves.persistenceFound", empty: "saves.fileEmpty",
 } as const;
 
-export function recoveryLines(recovery: SaveRecovery): string[] {
+export function recoveryLines(recovery: SaveRecovery, headlineReason?: SaveReason): string[] {
     const phase = recovery.phase === "unknown" && recovery.reason && Object.hasOwn(reasonKeys, recovery.reason)
         ? t("saves.recovery.undetermined") : t(phases[recovery.phase]);
     const lines = [[phase, recovery.gameId, recovery.operationId].filter(Boolean).join(" · ")];
-    if (recovery.reason) lines.push(localizedReason(recovery.reason));
+    if (recovery.reason && recovery.reason !== headlineReason) lines.push(localizedReason(recovery.reason));
     if (recovery.registryPath) lines.push(t("saves.recovery.registry"), recovery.registryPath);
     for (const file of recovery.files) {
         const state = file.status === "missing" ? t("saves.recovery.missing") : t(states[file.state]);
@@ -163,19 +169,27 @@ function backupLines(backup?: SaveBackup): string[] {
 export type SaveNotice = { kind: "error" | "success" | "info"; message: string; details: string[]; review?: boolean };
 
 export function saveError(error: LauncherError): SaveNotice {
-    const preflight = error.reason === "save_import_atomic_create_unavailable"
-        || error.reason === "save_import_exclusive_replace_unavailable";
+    const reason = error.reason ?? (error.recovery?.reason === "save_slot_missing" ? error.recovery.reason : undefined);
+    const preflight = reason === "save_import_atomic_create_unavailable"
+        || reason === "save_import_exclusive_replace_unavailable";
     const message = error.code === "busy" ? t("errors.saveBusy")
-        : error.reason && (!preflight || error.code === "unsupported") ? localizedReason(error.reason) : error.message;
+        : reason && (!preflight || error.code === "unsupported") ? localizedReason(reason) : error.message;
     const details = backupLines(error.backup);
     if (error.removed && error.savesDeleted === false) details.push(t("errors.saveCleanupIncomplete"));
     if (error.evidence) details.push(...evidenceLines(error.evidence));
     if (error.mainUnchanged) details.push(t("saves.mainUnchanged"));
-    if (error.recovery) details.push(...recoveryLines(error.recovery));
+    if (error.recovery) {
+        details.push(...recoveryLines(error.recovery, reason === "save_slot_missing" ? reason : undefined));
+    }
     for (const detail of error.details ?? []) {
         if (!details.includes(detail)) details.push(detail);
     }
-    if (error.message && message !== error.message && (error.code === "busy" || error.message.includes("\n"))) {
+    if (reason === "save_slot_missing") {
+        // The localized reason replaces the host headline. Older hosts may send paths only in the following lines.
+        for (const line of error.message.split(/\r?\n/).slice(1)) {
+            if (line && !details.includes(line)) details.push(line);
+        }
+    } else if (error.message && message !== error.message && (error.code === "busy" || error.message.includes("\n"))) {
         details.unshift(error.message);
     }
     const review = error.backup?.state === "pending"

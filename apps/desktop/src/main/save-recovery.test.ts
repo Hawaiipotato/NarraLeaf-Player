@@ -40,6 +40,7 @@ let main: string;
 let selected: string;
 let registry: SaveStoreRegistry;
 let api: LauncherApi;
+let controller: AppController;
 const recordLaunch = vi.fn();
 const mount = vi.fn();
 
@@ -59,7 +60,8 @@ beforeEach(() => {
     main = store.filePath;
     selected = path.join(root, "selected.nlsave");
     fs.copyFileSync(main, selected);
-    const controller = Object.assign(Object.create(AppController.prototype), {
+    controller = Object.assign(Object.create(AppController.prototype), {
+        hostApi: { capabilitiesFor: () => ({}) },
         library: { get: () => game, list: () => [game], iconFile: () => null }, libraryState: { get: () => ({}), recordLaunch },
         settingsStore: { get: () => ({ defaultLaunchMode: "start" }), getBoothSettings: () => ({}),
             hasBoothPin: () => false, getSavesDirectory: () => null },
@@ -160,11 +162,56 @@ it("reports a busy file without retrying the inspection during serialization", a
     } finally { db.close(); }
 });
 
+it.each(["zh-CN", "en", "ja"])("distinguishes a missing target from an empty save list in %s", async tag => {
+    initMainI18n([tag]);
+    const missing = t("saves.recovery.slotMissing");
+    const empty = t("errors.noSaves");
+    expect(missing).not.toBe(empty);
+    const expectMissing = async (saveId: string) => {
+        const result = await api.launchGame({ gameId, mode: "continue", saveId });
+        expect(result).toMatchObject({ ok: false, error: {
+            code: "io_error", reason: "save_slot_missing", message: `${missing}\n${main}`, details: [main],
+            recovery: { gameId, reason: "save_slot_missing", files: [{ path: main, role: "main" }] },
+        } });
+    };
+    await expectMissing("expired");
+    expect(await api.getSnapshot()).toMatchObject({ games: [{ saveCount: 3 }] });
+    expect(await api.deleteSave(gameId, "slot-1")).toEqual({ ok: true, value: { deleted: true } });
+    await expectMissing("slot-1");
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: true, fileState: "slots", value: expect.arrayContaining([
+        expect.objectContaining({ id: "slot-0" }), expect.objectContaining({ id: "slot-2" }),
+    ]) });
+    expect(await api.getSnapshot()).toMatchObject({ games: [{ saveCount: 2 }] });
+    for (const id of ["slot-0", "slot-2"]) {
+        expect(await api.deleteSave(gameId, id)).toEqual({ ok: true, value: { deleted: true } });
+    }
+    const store = registry.get(gameId);
+    store.removePersistence("progress");
+    store.removePersistence("seen");
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: true, fileState: "empty", value: [] });
+    await expectMissing("slot-1");
+    expect(await api.launchGame({ gameId, mode: "continue" })).toEqual({
+        ok: false, error: { code: "invalid_argument", message: empty },
+    });
+    expect(mount).not.toHaveBeenCalled();
+    expect(recordLaunch).not.toHaveBeenCalled();
+});
+
+it("continues the latest available save when no slot is specified", async () => {
+    const latestSaveId = (await api.getSnapshot()).games[0]?.latestSaveId;
+    expect(latestSaveId).toBeTruthy();
+    expect(await api.launchGame({ gameId, mode: "continue" })).toEqual({ ok: true, value: null });
+    expect(controller.bootConfigForWebContents(23)?.launchOptions).toEqual({ mode: "continue", saveId: latestSaveId });
+    expect(mount).toHaveBeenCalledWith(game);
+    expect(recordLaunch).toHaveBeenCalledTimes(1);
+});
+
 it("continues a verified slot and reports a healthy game summary", async () => {
     const result = await api.listSaves(gameId);
     expect(result).toMatchObject({ ok: true, fileState: "slots" });
     expect(await api.getSnapshot()).toMatchObject({ games: [{ saveCount: 3, saveStatus: { fileState: "slots" } }] });
     expect(await api.launchGame({ gameId, mode: "continue", saveId: "slot-1" })).toEqual({ ok: true, value: null });
+    expect(controller.bootConfigForWebContents(23)?.launchOptions).toEqual({ mode: "continue", saveId: "slot-1" });
     expect(mount).toHaveBeenCalledWith(game);
     expect(recordLaunch).toHaveBeenCalledTimes(1);
 });

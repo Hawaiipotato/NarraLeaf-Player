@@ -52,6 +52,40 @@ describe("save recovery surfaces", () => {
         expect(publicationNeedsReview({ ...done, target: { ...done.target, state: "changed" } })).toBe(true);
     });
 
+    it.each(["zh", "en", "ja"] as const)("keeps the requested slot and its diagnostics distinct in %s", async locale => {
+        vi.stubGlobal("navigator", { languages: [locale] });
+        vi.resetModules();
+        const { t, tn } = createTranslator(locale);
+        const { saveError, continueDetail } = await import("./saveStatus");
+        expect(continueDetail({ latestSaveId: "slot", saveCount: 3 })).toBe(tn("launcher.tile.saveCount", 3));
+        expect(continueDetail({ latestSaveId: "slot", saveCount: 0 })).toBe(t("saves.fileSlots"));
+        expect(continueDetail({ latestSaveId: null, saveCount: 0, saveStatus: { fileState: "slots" } }))
+            .toBe(t("saves.checkRequired"));
+        expect(continueDetail({ latestSaveId: null, saveCount: 2 })).toBe(t("saves.checkRequired"));
+        expect(continueDetail({ latestSaveId: null, saveCount: 0, saveStatus: { fileState: "empty" } }))
+            .toBe(t("launcher.menu.continueNone"));
+        const reason = "save_slot_missing";
+        const recovery: SaveRecovery = { gameId: "g", phase: "unknown", reason,
+            files: [{ path: "/main", role: "main", state: "slots", evidence }] };
+        const missing = t("saves.recovery.slotMissing");
+        for (const headline of [missing, t("errors.noSaves"), createTranslator("en").t("errors.noSaves")]) {
+            const notice = saveError({ code: "io_error", reason, message: `${headline}\n/main\n/extra`,
+                details: ["/main", "/other"], recovery });
+            expect(notice.message).toBe(missing);
+            expect(notice.details).not.toContain(missing);
+            expect(notice.details).toEqual(expect.arrayContaining(["/main", "/other", "/extra",
+                t("saves.slotResults", { readable: 13, payloadOnly: 0, damaged: 0 })]));
+            const toast = renderToStaticMarkup(<Toasts items={[{ id: 1, kind: "error",
+                message: [notice.message, ...notice.details].join("\n") }]} onDismiss={vi.fn()} />);
+            expect(toast).toContain(missing);
+            expect(toast).not.toContain(t("errors.noSaves"));
+            expect(toast).not.toContain(createTranslator("en").t("errors.noSaves"));
+        }
+        expect(saveError({ code: "io_error", recovery, message: `${t("errors.noSaves")}\n/main` }).message).toBe(missing);
+        expect(saveError({ code: "invalid_argument", message: t("errors.noSaves") }))
+            .toEqual({ kind: "error", message: t("errors.noSaves"), details: [] });
+    });
+
     it.each(["zh", "en", "ja"] as const)("separates journal state, evidence and restrictions in %s", async locale => {
         vi.stubGlobal("navigator", { languages: [locale] });
         vi.resetModules();

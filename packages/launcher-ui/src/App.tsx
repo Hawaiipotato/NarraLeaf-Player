@@ -28,7 +28,7 @@ import {
     type LaunchMode,
     type TileSize,
 } from "@narraleaf/player-launcher-protocol";
-import { canContinue, importMode, needsReview, removalNotice, reviewLabel, saveError, type SaveNotice } from "./saveStatus";
+import { canContinue, continueDetail, importMode, needsReview, removalNotice, reviewLabel, saveError, type SaveNotice } from "./saveStatus";
 import { getLauncher } from "./api";
 import { t, tn } from "./i18n";
 import { GameInfo } from "./components/GameInfo";
@@ -626,7 +626,7 @@ function buildMenuEntries(
             icon: <History className="h-4 w-4" />,
             disabled: !canContinue(game),
             hint: game.saveStatus?.restrictions?.continue ?? (game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined),
-            detail: game.saveStatus?.restrictions?.continue ?? actions.review ?? t("launcher.menu.continueNone"),
+            detail: game.saveStatus?.restrictions?.continue ?? actions.review ?? continueDetail(game),
             onSelect: () => void actions.launch(game, "continue"),
         },
     ];
