@@ -242,6 +242,13 @@ class LauncherService(
         if (library.get(gameId) == null) {
             return fail("not_found", messages.t("errors.notInstalled"))
         }
+        val cleanup = try {
+            if (deleteSaves) saves.prepareRemoval(gameId) else null
+        } catch (error: SaveStoreException) {
+            return saveFailure(error)
+        } catch (_: java.io.IOException) {
+            return fail("io_error", messages.t("errors.saveCleanupChanged"))
+        }
         val removed = try {
             library.remove(gameId)
         } catch (error: Exception) {
@@ -252,20 +259,18 @@ class LauncherService(
         }
         state.forget(gameId)
         persistLayout()
-        var savesDeleted = false
-        if (deleteSaves) {
-            saves.close(gameId)
-            val saveFile = saves.fileFor(gameId)
-            saveFile.delete()
-            saves.backupsFor(gameId).forEach { it.delete() }
-            savesDeleted = true
+        val retained = try {
+            cleanup?.invoke() ?: false
+        } catch (_: SaveStoreException) {
+            return fail("io_error", messages.t("errors.saveCleanupIncomplete"))
+        } catch (_: java.io.IOException) {
+            return fail("io_error", messages.t("errors.saveCleanupIncomplete"))
         }
-        return ok(
-            buildJsonObject {
-                put("removed", JsonPrimitive(true))
-                put("savesDeleted", JsonPrimitive(savesDeleted))
-            },
-        )
+        return ok(buildJsonObject {
+            put("removed", JsonPrimitive(true))
+            put("savesDeleted", JsonPrimitive(deleteSaves))
+            put("retained", JsonPrimitive(retained))
+        })
     }
 
     private fun describeGame(game: InstalledGame, current: LauncherSettings): JsonObject {

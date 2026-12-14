@@ -41,7 +41,7 @@ import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
 import { GameLibrary, gameStorageKey, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { LibraryStateStore, SettingsStore } from "./state";
-import { SaveStoreRegistry, SaveStoreError, isBackupOfGame } from "./save-store";
+import { SaveStoreRegistry, SaveStoreError } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
 import { ProgressStore } from "./progress-store";
@@ -356,7 +356,7 @@ export class AppController {
         return reports;
     }
 
-    async removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean }>> {
+    async removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean; retained?: boolean }>> {
         const game = this.library.get(gameId);
         if (!game) {
             return failure("not_found", t("errors.notInstalled"));
@@ -381,6 +381,12 @@ export class AppController {
         }
         const deleteSaves = response.response === 1;
         this.closeGameWindow(gameId);
+        let cleanup: (() => boolean) | undefined;
+        try {
+            if (deleteSaves) cleanup = this.saves.prepareRemoval(gameId);
+        } catch (error) {
+            return { ok: false, error: saveError(error) };
+        }
         try {
             this.library.remove(gameId);
         } catch (error) {
@@ -388,25 +394,14 @@ export class AppController {
         }
         this.libraryState.forget(gameId);
         this.persistLayout();
-        let savesDeleted = false;
-        if (deleteSaves) {
-            this.saves.close(gameId);
-            const savePath = this.saves.filePathFor(gameId);
-            fs.rmSync(savePath, { force: true });
-            try {
-                for (const entry of fs.readdirSync(this.saves.backupsDirectory)) {
-                    const backup = path.join(this.saves.backupsDirectory, entry);
-                    if (isBackupOfGame(backup, gameId)) {
-                        fs.rmSync(backup, { force: true });
-                    }
-                }
-            } catch {
-                // No backups directory yet.
-            }
-            savesDeleted = true;
+        try {
+            const retained = cleanup?.() ?? false;
+            return { ok: true, value: { removed: true, savesDeleted: deleteSaves, retained } };
+        } catch {
+            return failure("io_error", t("errors.saveCleanupIncomplete"));
+        } finally {
+            this.notifyLibraryChanged(true);
         }
-        this.notifyLibraryChanged(true);
-        return { ok: true, value: { removed: true, savesDeleted } };
     }
 
     async launchGame(request: LaunchRequest): Promise<Result<null>> {

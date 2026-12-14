@@ -225,6 +225,82 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `cleanup reports and retains same-owner temporary and unrecognized copies`() {
+        val id = "@mewbaka/game"
+        install(TestPackages.manifest())
+        writeSave(id, "slot", "a")
+        saves.close(id)
+        val source = saves.fileFor(id)
+        val original = source.readBytes()
+        val backup = source.copyTo(File(saves.backupsDirectory, "mewbaka__game-replaced-20260228-135959-2.nlsave"))
+        val copies = listOf(backup.name + ".tmp", backup.name + ".pending.nlsave", "copy.nlsave", "mewbaka__game-20260229.nlsave")
+            .map { source.copyTo(File(saves.backupsDirectory, it)) }
+        assertEquals(listOf(backup), saves.backupsFor(id))
+        val deleted = service.removeGame(id, deleteSaves = true)["value"]!!.jsonObject
+        assertTrue(deleted["retained"]!!.jsonPrimitive.boolean)
+        assertTrue(deleted["savesDeleted"]!!.jsonPrimitive.boolean)
+        assertFalse(backup.exists())
+        assertFalse(source.exists())
+        copies.forEach { assertTrue(it.readBytes().contentEquals(original)) }
+    }
+
+    @Test
+    fun `replacement and changes to the backup set invalidate the removal decision`() {
+        val id = "@mewbaka/game"
+        writeSave(id, "slot", "a")
+        saves.close(id)
+        val source = saves.fileFor(id)
+        val backup = source.copyTo(File(saves.backupsDirectory, "mewbaka__game-20240101.nlsave"))
+        val remove = saves.prepareRemoval(id)
+        assertTrue(backup.renameTo(File(backup.path + ".tmp")))
+        source.copyTo(backup)
+        org.junit.jupiter.api.Assertions.assertThrows(SaveStoreException::class.java) {
+            remove()
+            Unit
+        }
+        val next = saves.prepareRemoval(id)
+        source.copyTo(File(saves.backupsDirectory, "mewbaka__game-20240102.nlsave"))
+        org.junit.jupiter.api.Assertions.assertThrows(SaveStoreException::class.java) {
+            next()
+            Unit
+        }
+        assertTrue(backup.readBytes().contentEquals(source.readBytes()))
+    }
+
+    @Test
+    fun `invalid formal backups leave the installation and save intact`() {
+        val id = "@mewbaka/game"
+        install(TestPackages.manifest())
+        writeSave(id, "slot", "a")
+        writeSave("@mewbaka/other", "slot", "b")
+        saves.closeAll()
+        val source = saves.fileFor(id)
+        val backup = saves.fileFor("@mewbaka/other").copyTo(File(saves.backupsDirectory, "mewbaka__game-20240101.nlsave"))
+        fun checkBlocked() {
+            val bytes = backup.readBytes()
+            assertTrue(saves.backupsFor(id).isEmpty())
+            assertFalse(service.removeGame(id, deleteSaves = true)["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(library.get(id) != null)
+            assertTrue(source.exists())
+            assertTrue(bytes.contentEquals(backup.readBytes()))
+        }
+        checkBlocked()
+        backup.writeText("damaged")
+        checkBlocked()
+        source.copyTo(backup, overwrite = true)
+        val remove = saves.prepareRemoval(id)
+        java.nio.file.Files.createLink(File(backup.path + ".link").toPath(), backup.toPath())
+        org.junit.jupiter.api.Assertions.assertThrows(SaveStoreException::class.java) {
+            remove()
+            Unit
+        }
+        checkBlocked()
+        source.copyTo(backup, overwrite = true)
+        File(backup.path + "-journal").writeText("pending")
+        checkBlocked()
+    }
+
+    @Test
     fun `removes a game, keeping or deleting its saves and backups`() {
         install(TestPackages.manifest())
         install(TestPackages.manifest(gameId = "@mewbaka/other"))

@@ -428,6 +428,8 @@ class SaveStore(
         }
     }
 
+    internal fun hasManagedSource(): Boolean = hasSource()
+
     private fun hasSource(pending: File? = null): Boolean {
         val stat = entry(file)
         val directory = file.parentFile!!
@@ -496,6 +498,22 @@ class SaveStore(
     }
 }
 
+// Automatic backups, date-only legacy backups and collision-renamed relocation backups.
+private val backupName = Regex("""(.+?)-(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d-\d{3}-[a-f0-9]{6}|(?:relocated|replaced)-\d{8}-\d{6}|\d{8})(?:-(?:[2-9]|[1-9]\d+))?\.nlsave""")
+
+private fun backupStem(name: String): String? {
+    val (stem, raw) = backupName.matchEntire(name)?.destructured ?: return null
+    val stamp = raw.removePrefix("replaced-").removePrefix("relocated-").replace("-", "").replace("_", "")
+    val date = "${stamp.take(4)}-${stamp.substring(4, 6)}-${stamp.substring(6, 8)}"
+    val time = if (stamp.length == 8) "00:00:00" else "${stamp.substring(8, 10)}:${stamp.substring(10, 12)}:${stamp.substring(12, 14)}"
+    return try {
+        java.time.LocalDateTime.parse("${date}T$time")
+        stem
+    } catch (_: java.time.format.DateTimeParseException) {
+        null
+    }
+}
+
 /** Every game's store under one directory; Android keeps it in app-private storage. */
 class SaveStoreRegistry(
     val directory: File,
@@ -507,13 +525,96 @@ class SaveStoreRegistry(
 
     val backupsDirectory: File get() = File(directory, "backups")
 
-    /** The backups that belong to [gameId], by the gameId each file records rather than by its name. */
-    fun backupsFor(gameId: String): List<File> =
-        backupsDirectory.listFiles()?.filter { SaveFiles.isBackupOf(it, gameId, driver) } ?: emptyList()
-
     fun fileFor(gameId: String): File = File(directory, SaveStore.fileNameFor(gameId))
 
     fun hasFile(gameId: String): Boolean = fileFor(gameId).exists()
+
+    private fun changed(): Nothing = throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveCleanupChanged"))
+
+    private fun objectKey(file: File, folder: Boolean = false): Map<String, Any> {
+        val attrs = entry(file) ?: changed()
+        if (folder) {
+            if (!attrs.isDirectory) changed()
+        } else if (!attrs.isRegularFile || hasCompanions(file)) changed()
+        val fields = if (folder) "dev,ino" else "dev,ino,nlink,size,ctime,lastModifiedTime"
+        val key = try {
+            Files.readAttributes(file.toPath(), "unix:$fields", LinkOption.NOFOLLOW_LINKS)
+        } catch (_: UnsupportedOperationException) {
+            changed()
+        } catch (_: IllegalArgumentException) {
+            changed()
+        }
+        if ((key["ino"] as? Number)?.toLong().let { it == null || it == 0L } ||
+            (!folder && (key["nlink"] as? Number)?.toLong() != 1L)
+        ) changed()
+        return key
+    }
+
+    private fun checkedObject(file: File, gameId: String): Map<String, Any> {
+        val key = objectKey(file)
+        SaveFiles.validate(file, gameId, driver, messages, allowLegacy = true)
+        if (key != objectKey(file)) changed()
+        return key
+    }
+
+    private fun entries(): List<File> {
+        if (entry(backupsDirectory) == null) return emptyList()
+        objectKey(backupsDirectory, folder = true)
+        return backupsDirectory.listFiles()?.toList() ?: changed()
+    }
+
+    fun backupsFor(gameId: String): List<File> = entries().filter { file ->
+        if (backupStem(file.name) != fileFor(gameId).nameWithoutExtension) return@filter false
+        try {
+            checkedObject(file, gameId)
+            true
+        } catch (_: SaveStoreException) {
+            false
+        }
+    }
+
+    /** The returned operation reports unrecognized entries kept in the backup directory. */
+    @Synchronized
+    internal fun prepareRemoval(gameId: String): () -> Boolean {
+        close(gameId)
+        val main = fileFor(gameId)
+        fun directoryKey(file: File) = entry(file)?.let { objectKey(file, folder = true) }
+        val root = directoryKey(directory)
+        val backups = directoryKey(backupsDirectory)
+        fun checkDirectories() {
+            if (root != directoryKey(directory) || backups != directoryKey(backupsDirectory) ||
+                stores[gameId]?.isOpen() == true
+            ) changed()
+        }
+        fun enumerate(): Pair<Map<File, Map<String, Any>>, Boolean> {
+            checkDirectories()
+            val files = linkedMapOf<File, Map<String, Any>>()
+            var retained = false
+            for (file in entries()) {
+                val stem = backupStem(file.name)
+                if (stem == null) retained = true
+                if (stem == main.nameWithoutExtension) files[file] = checkedObject(file, gameId)
+            }
+            if (get(gameId).hasManagedSource()) files[main] = checkedObject(main, gameId)
+            return files to retained
+        }
+        val plan = enumerate().first
+        return {
+            synchronized(this) {
+                val (current, retained) = enumerate()
+                if (plan != current) changed()
+                for ((file, key) in plan) {
+                    checkDirectories()
+                    if (file == main && !get(gameId).hasManagedSource()) changed()
+                    if (checkedObject(file, gameId) != key) changed()
+                    Files.delete(file.toPath())
+                }
+                val remaining = enumerate()
+                if (remaining.first.isNotEmpty()) changed()
+                retained || remaining.second
+            }
+        }
+    }
 
     @Synchronized
     fun get(gameId: String): SaveStore {
@@ -543,22 +644,6 @@ class SaveStoreRegistry(
 
 /** Checks on a candidate `.nlsave` that do not change it. */
 object SaveFiles {
-    /**
-     * Whether a file in the backups directory is a backup of [gameId]'s saves.
-     *
-     * Backup names start with the save file's stem, and game ids are not delimited inside that stem,
-     * so `@a/b` and `@a/b-extra` share the prefix `a__b-`. Reading the `gameId` the backup itself
-     * records keeps a game from deleting another game's backups along with its own.
-     */
-    fun isBackupOf(candidate: File, gameId: String, driver: BundledSQLiteDriver): Boolean {
-        if (entry(candidate)?.isRegularFile != true) {
-            return false
-        }
-        return runCatching {
-            driver.open(sqlitePath(candidate), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { database -> readView(database) { currentIdentity(database).first == gameId } }
-        }.getOrDefault(false)
-    }
-
     fun validate(candidate: File, expectedGameId: String, driver: BundledSQLiteDriver, messages: Translator, allowLegacy: Boolean = false): SaveSummary {
         if (entry(candidate)?.isRegularFile != true) {
             throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveNotSave"))

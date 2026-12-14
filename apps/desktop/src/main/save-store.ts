@@ -378,6 +378,10 @@ export class SaveStore {
         }
     }
 
+    hasManagedSource(): boolean {
+        return this.hasSource();
+    }
+
     private hasSource(pending?: string): boolean {
         const stat = entry(this.filePath);
         const name = path.basename(this.filePath);
@@ -555,6 +559,50 @@ export class SaveStoreRegistry {
         return this.get(gameId).summary();
     }
 
+    /** Bind the removal decision before uninstall. Validate the entire set again before the first unlink. */
+    prepareRemoval(gameId: string): () => boolean {
+        this.close(gameId);
+        const main = this.filePathFor(gameId);
+        const backups = this.backupsDirectory;
+        const rootKey = objectKey(this.directory, true);
+        const backupKey = () => entry(backups) ? objectKey(backups, true) : undefined;
+        const original = backupKey();
+        const stem = path.parse(main).name;
+        const checkDirectories = () => {
+            if (main !== this.filePathFor(gameId) || rootKey !== objectKey(this.directory, true)
+                || original !== backupKey() || this.stores.get(gameId)?.isOpen()) changed();
+        };
+        const enumerate = () => {
+            checkDirectories();
+            const files = new Map<string, string>();
+            let retained = false;
+            for (const name of original ? fs.readdirSync(backups) : []) {
+                const ownerStem = backupStem(name);
+                if (!ownerStem) retained = true;
+                if (ownerStem !== stem) continue;
+                const file = path.join(backups, name);
+                files.set(file, checkedObject(file, gameId));
+            }
+            if (this.get(gameId).hasManagedSource()) files.set(main, checkedObject(main, gameId));
+            return { files, retained };
+        };
+        const plan = enumerate();
+        return () => {
+            const current = enumerate();
+            if (plan.files.size !== current.files.size) changed();
+            for (const [file, key] of plan.files) if (current.files.get(file) !== key) changed();
+            for (const [file, key] of plan.files) {
+                checkDirectories();
+                if (file === main && !this.get(gameId).hasManagedSource()) changed();
+                if (checkedObject(file, gameId) !== key) changed();
+                fs.unlinkSync(file);
+            }
+            const remaining = enumerate();
+            if (remaining.files.size) changed();
+            return current.retained || remaining.retained;
+        };
+    }
+
     close(gameId: string): void {
         this.stores.get(gameId)?.close();
         this.stores.delete(gameId);
@@ -676,31 +724,45 @@ function upgradeLegacyCopy(file: string, gameId: string, playerVersion: string):
     }
 }
 
-/**
- * Whether a file in the backups directory is a backup of `gameId`'s saves.
- *
- * Backup names start with the save file's stem, and game ids are not delimited inside that stem, so
- * `@a/b` and `@a/b-extra` share the prefix `a__b-`. Reading the `gameId` the backup itself records
- * keeps a game from deleting another game's backups along with its own.
- */
-export function isBackupOfGame(filePath: string, gameId: string): boolean {
-    return readSaveGameId(filePath) === gameId;
+// Automatic backups, date-only legacy backups and collision-renamed relocation backups.
+function backupStem(name: string): string | undefined {
+    const match = /^(.+?)-(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d-\d{3}-[a-f0-9]{6}|(?:relocated|replaced)-\d{8}-\d{6}|\d{8})(?:-(?:[2-9]|[1-9]\d+))?\.nlsave$/.exec(name);
+    if (!match || match[0] !== name) return;
+    const stamp = match[2]!.replace(/^(?:relocated|replaced)-/, "").replace(/[-_]/g, "");
+    const date = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
+    const time = stamp.length === 8 ? "00:00:00" : `${stamp.slice(8, 10)}:${stamp.slice(10, 12)}:${stamp.slice(12, 14)}`;
+    const iso = `${date}T${time}.000Z`;
+    const parsed = new Date(iso);
+    if (Number.isFinite(parsed.getTime()) && parsed.toISOString() === iso) return match[1];
 }
 
-/** The gameId a `.nlsave` records, or `null` when the file is not a readable save. */
-export function readSaveGameId(filePath: string): string | null {
-    let database: Database.Database;
+function changed(): never {
+    throw new SaveStoreError("conflict", t("errors.saveCleanupChanged"));
+}
+
+function objectKey(file: string, directory = false): string {
+    const s = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!s || !s.ino) changed();
+    if (directory) return s.isDirectory() ? `${s.dev}:${s.ino}` : changed();
+    if (!s.isFile() || s.nlink !== 1n || hasCompanions(file)) changed();
+    return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+}
+
+function checkedObject(file: string, gameId: string): string {
+    const key = objectKey(file);
+    validateCurrent(file, gameId, true);
+    return objectKey(file) === key ? key : changed();
+}
+
+export function isBackupOfGame(file: string, gameId: string): boolean {
+    if (backupStem(path.basename(file)) !== path.parse(SaveStore.fileNameFor(gameId)).name) return false;
     try {
-        database = new Database(filePath, { readonly: true, fileMustExist: true });
-    } catch {
-        return null;
-    }
-    try {
-        return database.transaction(() => currentIdentity(database).owner)();
-    } catch {
-        return null;
-    } finally {
-        database.close();
+        objectKey(path.dirname(file), true);
+        checkedObject(file, gameId);
+        return true;
+    } catch (error) {
+        if (error instanceof SaveStoreError) return false;
+        throw error;
     }
 }
 

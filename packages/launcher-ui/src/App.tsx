@@ -329,7 +329,8 @@ export function App() {
         if (!result.ok) {
             notify("error", result.error.message);
         } else if (result.value.removed) {
-            notify("success", t("launcher.remove.removed", { title: game.title }));
+            if (result.value.retained) notify("info", t("errors.saveCleanupRetained"));
+            else notify("success", t("launcher.remove.removed", { title: game.title }));
         }
         await refresh();
     };

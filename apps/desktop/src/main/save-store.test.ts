@@ -463,7 +463,8 @@ describe("exportTo", () => {
         store.setPersistence("unlock", true);
         expect(() => store.exportTo(destination)).toThrow(SaveStoreError);
         expect(fs.readFileSync(destination)).toEqual(before);
-        expect(isBackupOfGame(destination, "@a/b")).toBe(true);
+        expect(validateSaveFile(destination, "@a/b").count).toBe(1);
+        expect(isBackupOfGame(destination, "@a/b")).toBe(false);
         store.close();
     });
 
@@ -755,5 +756,57 @@ describe("save health in a pinned read view", () => {
         expect(listing.evidence!.validPersistence).toBeLessThan(121);
         expect(() => store.setPersistence("probe", 41)).toThrow(SaveStoreError);
         expect(fs.readFileSync(store.filePath).equals(bytes)).toBe(true);
+    });
+});
+
+describe("managed save removal", () => {
+    function setup() {
+        writeSave(gameId);
+        const registry = new SaveStoreRegistry(root, "1");
+        const source = registry.filePathFor(gameId);
+        const backup = path.join(backupsDir, "a__b-20240101.nlsave");
+        fs.copyFileSync(source, backup);
+        return { registry, source, backup };
+    }
+
+    it("removes official backups and keeps same-owner temporary files and copies", () => {
+        const { registry, source, backup } = setup();
+        const moved = path.join(backupsDir, "a__b-relocated-20260228-135959-2.nlsave");
+        fs.copyFileSync(source, moved);
+        const copies = [backup + ".tmp", backup + ".pending.nlsave", path.join(backupsDir, "a__b-20260229.nlsave"),
+            path.join(backupsDir, "copy.nlsave")];
+        for (const file of copies) {
+            fs.copyFileSync(source, file);
+            expect(isBackupOfGame(file, gameId)).toBe(false);
+        }
+        expect(isBackupOfGame(moved, gameId)).toBe(true);
+        expect(registry.prepareRemoval(gameId)()).toBe(true);
+        for (const file of [source, backup, moved]) expect(fs.existsSync(file)).toBe(false);
+        for (const file of copies) expect(validateSaveFile(file, gameId).count).toBe(1);
+    });
+
+    it.each(["replace", "corrupt", "companion", "other", "linked", "added"])("preserves the set on %s", (change) => {
+        const { registry, source, backup } = setup();
+        const remove = registry.prepareRemoval(gameId);
+        if (change === "replace") {
+            fs.renameSync(backup, backup + ".tmp");
+            fs.copyFileSync(source, backup);
+        }
+        if (change === "corrupt") fs.writeFileSync(backup, "broken");
+        if (change === "companion") fs.writeFileSync(backup + "-journal", "pending");
+        if (change === "other") {
+            writeSave("@a/other");
+            fs.copyFileSync(registry.filePathFor("@a/other"), backup);
+        }
+        if (change === "linked") fs.linkSync(backup, backup + ".link");
+        if (change === "added") fs.copyFileSync(source, path.join(backupsDir, "a__b-20240102.nlsave"));
+        const before = fs.readFileSync(backup);
+        expect(remove).toThrow();
+        if (change !== "replace" && change !== "added") {
+            expect(isBackupOfGame(backup, gameId)).toBe(false);
+            expect(() => registry.prepareRemoval(gameId)).toThrow();
+        }
+        expect(fs.readFileSync(backup)).toEqual(before);
+        expect(validateSaveFile(source, gameId).count).toBe(1);
     });
 });

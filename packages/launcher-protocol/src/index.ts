@@ -356,7 +356,7 @@ export interface LauncherApi {
     getSnapshot(): Promise<LauncherSnapshot>;
     installFromDialog(): Promise<InstallReport[]>;
     installPaths(paths: string[]): Promise<InstallReport[]>;
-    removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean }>>;
+    removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean; retained?: boolean }>>;
     launchGame(request: LaunchRequest): Promise<Result<null>>;
     setGameLaunchMode(gameId: string, mode: DefaultLaunchMode | null): Promise<Result<null>>;
     setSettings(patch: Partial<LauncherSettings>): Promise<Result<LauncherSettings>>;
