@@ -37,6 +37,22 @@ function writeSave(gameId: string): void {
 }
 
 const gameId = "@a/b";
+
+/** Exercise the verified upgrade on a disposable copy while the live name stays unchanged. */
+function preparedCopy(store: SaveStore, source: string): SaveStore {
+    store.close();
+    const before = fs.readFileSync(store.filePath);
+    const original = fs.readFileSync(source);
+    expect(() => store.importFrom(source)).toThrowError(expect.objectContaining({ code: "unsupported" }));
+    expect(fs.readFileSync(store.filePath).equals(before)).toBe(true);
+    expect(fs.readFileSync(source).equals(original)).toBe(true);
+    const directory = path.join(root, ".save-operations");
+    const copies = fs.readdirSync(directory).filter(name => name.endsWith(".tmp"));
+    expect(copies).toHaveLength(1);
+    const file = path.join(root, "prepared.nlsave");
+    fs.copyFileSync(path.join(directory, copies[0]!), file);
+    return new SaveStore(store.gameId, file, backupsDir, "test");
+}
 const metaSchema = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
 const slotColumns = [
     "id TEXT PRIMARY KEY",
@@ -122,13 +138,13 @@ describe("save import validation", () => {
         expect(() => validateSaveFile(candidate, gameId)).toThrowError(expect.objectContaining({ code: "corrupt" }));
     });
 
-    it("imports a save whose extra column carries a default, and writes to it", () => {
+    it("preserves a writable column default in the prepared save", () => {
         const candidate = createSave({
             slots: `CREATE TABLE slots (${slotColumns.join(", ")}, extra TEXT NOT NULL DEFAULT 'x')`,
         });
-        const store = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "0.0.0-test");
-        store.open();
-        expect(store.importFrom(candidate).count).toBe(0);
+        const live = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "0.0.0-test").open();
+        const store = preparedCopy(live, candidate);
+        expect(store.summary().count).toBe(0);
         store.write({
             id: "slot-1",
             savedGame: { meta: { lastSentence: "Hello" } },
@@ -199,9 +215,11 @@ describe("save import validation", () => {
         new SaveStore(gameId, candidate, backupsDir, "first").open().close();
         const store = new SaveStore(gameId, path.join(root, "live.nlsave"), backupsDir, "version");
         try {
-            store.importFrom(candidate);
+            expect(() => store.importFrom(candidate)).toThrowError(expect.objectContaining({ code: "unsupported" }));
+            expect(fs.existsSync(store.filePath)).toBe(false);
             expect(fs.readdirSync(backupsDir)).toEqual([]);
-            store.importFrom(candidate);
+            store.open();
+            expect(() => store.importFrom(candidate)).toThrowError(expect.objectContaining({ code: "unsupported" }));
             const backups = fs.readdirSync(backupsDir);
             expect(backups).toHaveLength(1);
             expect(validateSaveFile(path.join(backupsDir, backups[0]!), gameId).count).toBe(0);
@@ -320,17 +338,18 @@ describe("save import validation", () => {
         }
     });
 
-    it("imports an older save and creates its missing persistence table", () => {
+    it("creates a missing persistence table on a private copy of an older save", () => {
         const candidate = createSave({
             version: 0,
             meta: "CREATE TABLE meta (key TEXT UNIQUE, value TEXT NOT NULL)",
             slots: `CREATE TABLE slots (${slotColumns.join(", ").replace("id TEXT PRIMARY KEY", "id TEXT UNIQUE")}, legacy TEXT, "check" TEXT)`,
             persistence: null,
         });
-        const store = new SaveStore(gameId, path.join(root, SaveStore.fileNameFor(gameId)), backupsDir, "0.0.0-test").open();
+        const live = new SaveStore(gameId, path.join(root, SaveStore.fileNameFor(gameId)), backupsDir, "0.0.0-test").open();
+        const store = preparedCopy(live, candidate);
         try {
             expect(validateSaveFile(candidate, gameId).count).toBe(0);
-            expect(store.importFrom(candidate).count).toBe(0);
+            expect(store.summary().count).toBe(0);
             store.write({
                 id: "slot-1",
                 savedGame: { chapter: 3 },
@@ -347,17 +366,18 @@ describe("save import validation", () => {
         }
     });
 
-    it("imports the desktop Player fixture with its slots and persistence", () => {
+    it("prepares the desktop Player fixture with its slots and persistence", () => {
         const fixtureGameId = "@narraleaf/fixture";
         const candidate = fileURLToPath(new URL("../../../../fixtures/saves/desktop.nlsave", import.meta.url));
-        const store = new SaveStore(
+        const live = new SaveStore(
             fixtureGameId,
             path.join(root, SaveStore.fileNameFor(fixtureGameId)),
             backupsDir,
             "0.0.0-test",
         ).open();
+        const store = preparedCopy(live, candidate);
         try {
-            expect(store.importFrom(candidate)).toMatchObject({
+            expect(store.summary()).toMatchObject({
                 count: 2,
                 latestSaveId: "@autosave.0",
                 latestLine: "Autosaved line",
