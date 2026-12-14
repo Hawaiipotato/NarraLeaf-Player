@@ -176,7 +176,7 @@ export const zh = {
         reveal: "定位存档文件",
         fileAbsent: "尚未创建存档文件",
         persistenceFound: "存档文件含持久数据，暂无存档槽位",
-        incomplete: "部分槽位信息无法读取，仅显示可读条目",
+        incomplete: "部分存档数据无法读取，仅显示可读槽位",
         runningNotice: "游戏正在运行，导入和删除存档不可用",
         empty: {
             title: "没有存档",

@@ -192,7 +192,7 @@ export const en = {
         reveal: "Show save file",
         fileAbsent: "No save file yet",
         persistenceFound: "The file contains persistent data and no save slots",
-        incomplete: "Some slot information could not be read. Only readable entries are shown.",
+        incomplete: "Some save data could not be read. Only readable slots are shown.",
         runningNotice: "The game is running. Importing and deleting saves are unavailable.",
         empty: {
             title: "No saves",

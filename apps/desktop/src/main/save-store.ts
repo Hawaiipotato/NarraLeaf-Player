@@ -6,6 +6,7 @@ import type { SaveFileState } from "@narraleaf/player-launcher-protocol";
 import type { PlayerSaveHeader, PlayerSaveRecord } from "@narraleaf/player-protocol";
 import {
     buildStoredRecord,
+    MAX_PERSISTENCE_VALUE_BYTES,
     MAX_SAVED_GAME_JSON_BYTES,
     captureToDataUrl,
     headerToPublic,
@@ -209,11 +210,27 @@ export class SaveStore {
                         incomplete = true;
                     }
                 }
-                if (incomplete || headers.length) {
-                    return { headers, fileState: incomplete ? "incomplete" : "slots" };
+                const persistence = database.prepare(`
+                    SELECT CAST(key AS BLOB) AS name, CAST(value_json AS BLOB) AS value,
+                        typeof(key) = 'text' AND typeof(value_json) = 'text' AS textFields
+                    FROM persistence NOT INDEXED
+                `).iterate() as Iterable<{ name: Buffer; value: Buffer; textFields: number }>;
+                let hasPersistence = false;
+                for (const row of persistence) {
+                    try {
+                        if (!row.textFields || row.value.length > MAX_PERSISTENCE_VALUE_BYTES) {
+                            incomplete = true;
+                            continue;
+                        }
+                        requirePersistenceKey(decoder.decode(row.name));
+                        JSON.parse(decoder.decode(row.value));
+                        hasPersistence = true;
+                    } catch {
+                        incomplete = true;
+                    }
                 }
-                const persistence = database.prepare("SELECT 1 FROM persistence NOT INDEXED LIMIT 1").get();
-                return { headers, fileState: persistence ? "persistence" : "empty" };
+                const fileState = incomplete ? "incomplete" : headers.length ? "slots" : hasPersistence ? "persistence" : "empty";
+                return { headers, fileState };
             },
         );
     }
@@ -379,7 +396,7 @@ export class SaveStore {
 
     setPersistence(key: string, value: unknown): void {
         const safeKey = requirePersistenceKey(key);
-        const normalized = normalizeJsonValue(value, "persistence value", 5 * 1024 * 1024);
+        const normalized = normalizeJsonValue(value, "persistence value", MAX_PERSISTENCE_VALUE_BYTES);
         this.mutate((database) => {
             database.prepare(`
                 INSERT INTO persistence (key, value_json) VALUES (?, ?)

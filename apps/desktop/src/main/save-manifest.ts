@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import { MAX_SAVED_GAME_JSON_BYTES, normalizeSaveId, normalizeUserMetadata, parseStoredHeader, SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from "./save-format";
+import { MAX_PERSISTENCE_VALUE_BYTES, MAX_SAVED_GAME_JSON_BYTES, normalizeSaveId, normalizeUserMetadata, parseStoredHeader, SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from "./save-format";
 
 const tables = {
     meta: ["key", "value"],
@@ -83,7 +83,7 @@ export function saveManifest(database: Database.Database, gameId: string, purpos
                     check(bytes(3, "blob").length <= 8 * 1024 * 1024 && ["image/png", "image/jpeg", "image/webp"].includes(text(4)));
                 }
             } else {
-                check(key.length >= 1 && key.length <= 512 && bytes(1, "text").length <= 5 * 1024 * 1024);
+                check(key.length >= 1 && key.length <= 512 && bytes(1, "text").length <= MAX_PERSISTENCE_VALUE_BYTES);
                 JSON.parse(text(1));
             }
             for (let i = 0; i < row.length; i += 2) {

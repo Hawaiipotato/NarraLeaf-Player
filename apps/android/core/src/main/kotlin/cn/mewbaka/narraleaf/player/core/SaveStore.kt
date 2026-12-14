@@ -155,10 +155,32 @@ class SaveStore(
                     if (header == null || header.id != statement.getText(0)) incomplete = true else headers += header
                 }
             }
+            var hasPersistence = false
+            database.prepare(
+                """SELECT CAST(key AS BLOB), CAST(value_json AS BLOB),
+                          typeof(key) = 'text' AND typeof(value_json) = 'text'
+                   FROM persistence NOT INDEXED""",
+            ).use { statement ->
+                while (statement.step()) {
+                    if (statement.getLong(2) != 1L) {
+                        incomplete = true
+                        continue
+                    }
+                    val key = JsonValues.decodeUtf8(statement.getBlob(0))
+                    val value = statement.getBlob(1)
+                    if (key == null || key.length !in 1..512 || value.size > SaveFormat.MAX_PERSISTENCE_VALUE_BYTES ||
+                        JsonValues.parseUtf8(value) == null
+                    ) {
+                        incomplete = true
+                    } else {
+                        hasPersistence = true
+                    }
+                }
+            }
             val state = when {
                 incomplete -> "incomplete"
                 headers.isNotEmpty() -> "slots"
-                database.prepare("SELECT 1 FROM persistence NOT INDEXED LIMIT 1").use { it.step() } -> "persistence"
+                hasPersistence -> "persistence"
                 else -> "empty"
             }
             SaveListing(headers, state)

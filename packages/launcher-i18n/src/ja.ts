@@ -176,7 +176,7 @@ export const ja = {
         reveal: "セーブファイルを表示",
         fileAbsent: "セーブファイル未作成",
         persistenceFound: "永続データあり、セーブスロットなし",
-        incomplete: "一部のスロット情報を読み取れないため、読み取れた項目のみ表示",
+        incomplete: "一部のセーブデータを読み取れないため、読み取れたスロットのみ表示",
         runningNotice: "ゲームを実行中。セーブのインポートと削除はできない",
         empty: {
             title: "セーブがない",

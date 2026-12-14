@@ -240,6 +240,20 @@ class SaveStoreTest {
     }
 
     @Test
+    fun `marks damaged persistence with and without a readable slot`() {
+        val store = registry.get(gameId)
+        store.setPersistence("good", JsonPrimitive(true))
+        store.setPersistence("bad", JsonPrimitive(false))
+        store.writeSlot("slot", "{}", 1)
+        store.close()
+        driver.open(store.file.path).use { it.execSQL("UPDATE persistence SET value_json='{' WHERE key='bad'") }
+        assertEquals("incomplete", store.listForLauncher().fileState)
+        assertEquals(listOf("slot"), store.listForLauncher().headers.map { it.id })
+        driver.open(store.file.path).use { it.execSQL("DELETE FROM slots") }
+        assertEquals("incomplete", store.listForLauncher().fileState)
+    }
+
+    @Test
     fun `rejects corrupt older slots and invalid persistence before export`() {
         val store = registry.get(gameId)
         store.writeSlot("old", "{}", 1)

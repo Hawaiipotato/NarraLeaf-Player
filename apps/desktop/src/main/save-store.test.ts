@@ -238,6 +238,19 @@ describe("save import validation", () => {
         expect(store.listHeaders().map(header => header.id)).toEqual(["a", "slot-1"]);
     });
 
+    it.each([true, false])("marks damaged persistence even with slots present (%s)", (withSlot) => {
+        if (withSlot) writeSave(gameId);
+        const store = new SaveStoreRegistry(root, "test").get(gameId);
+        store.setPersistence("good", null);
+        store.setPersistence("bad", 1);
+        store.close();
+        new Database(store.filePath).exec("UPDATE persistence SET value_json='{' WHERE key='bad'").close();
+        const listing = store.listForLauncher();
+        expect(listing.fileState).toBe("incomplete");
+        expect(listing.headers.map(header => header.id)).toEqual(withSlot ? ["slot-1"] : []);
+        expect(store.getAllPersistence()).toEqual({ good: null });
+    });
+
     it("offers only readable slots when a neighbouring payload is damaged", () => {
         writeSave(gameId);
         const file = path.join(root, SaveStore.fileNameFor(gameId));
