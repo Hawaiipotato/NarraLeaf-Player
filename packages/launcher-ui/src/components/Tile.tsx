@@ -105,7 +105,7 @@ export function Tile(props: {
                 {/* A hover wash over whichever face is up. Media, so it stays white on any theme. */}
                 <span className="pointer-events-none absolute inset-0 bg-white/0 transition-colors duration-150 group-hover:bg-white/[0.06]" />
                 {props.review && (
-                    <span className={cn("absolute left-1 rounded bg-black/80 p-1 text-white", running && !small ? "top-8" : "top-1")}
+                    <span className={cn("absolute left-1 rounded-sm bg-surface-raised p-1 text-warning", running && !small ? "top-8" : "top-1")}
                         data-tip={props.review}>
                         <AlertTriangle className="h-4 w-4" />
                     </span>
