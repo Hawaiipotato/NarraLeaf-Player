@@ -246,6 +246,50 @@ class SavePublicationTest {
         assertEquals(1, calls)
     }
 
+    private fun interruptBeforeCreation(): Operation {
+        val interrupted = object : JvmSavePlatform(root) {
+            override fun createExclusive(file: File) {
+                if (file.name.startsWith(".save-first-")) throw Error("interrupted")
+                super.createExclusive(file)
+            }
+        }
+        assertThrows<Error> { registry(interrupted).get(game).setPersistence("lost", JsonPrimitive(1)) }
+        return operations().single().also { assertEquals(Phase.INTENT, it.phase) }
+    }
+
+    @Test fun `empty first intent retires once and a new write survives restarts`() {
+        val intent = interruptBeforeCreation()
+        repeat(2) {
+            assertTrue(registry().recover().isEmpty())
+            assertEquals(intent.copy(phase = Phase.ABORTED, recoveredFrom = Phase.INTENT), operations().single())
+            assertTrue(registry().get(game).listHeaders().isEmpty())
+            assertFalse(intent.target.exists() || intent.work.exists())
+        }
+        registry().get(game).setPersistence("new", JsonPrimitive(2))
+        assertEquals(setOf("new"), registry().get(game).getAllPersistence().keys)
+        assertEquals(1, calls)
+    }
+
+    @Test fun `import lazily retires an empty first intent with no backup or replay`() {
+        interruptBeforeCreation()
+        val source = SaveStoreRegistry(File(root, "other"), "test", driver, messages, JvmSavePlatform(root, "otherState"))
+        source.get(game).setPersistence("imported", JsonPrimitive(3))
+        registry().get(game).importFrom(source.fileFor(game))
+        assertEquals(setOf("imported"), registry().get(game).getAllPersistence().keys)
+        assertEquals(listOf(Phase.ABORTED, Phase.COMPLETE), operations().map { it.phase })
+    }
+
+    @Test fun `a companion or changed revision keeps the intent pending`() {
+        val op = interruptBeforeCreation()
+        val sidecar = File(op.work.path + "-journal").apply { createNewFile() }
+        assertTrue(registry().recover().isNotEmpty())
+        assertEquals(op, operations().single())
+        assertTrue(sidecar.renameTo(File(root, "saved-journal")))
+        SaveCoordinator(platform, driver, messages).exclusive { it.advance(game) }
+        assertThrows<SaveStoreException> { registry().get(game).open() }
+        assertEquals(op, operations().single())
+    }
+
     @Test fun `an interruption between exclusive creation and recording identity leaves the empty file`() {
         val interrupted = object : JvmSavePlatform(root) {
             override fun syncDirectory(directory: File) {

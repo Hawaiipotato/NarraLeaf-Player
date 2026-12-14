@@ -217,6 +217,32 @@ internal class SavePublication(
         return expected.identity.sameObject(actual.identity) && expected.bytes == actual.bytes && expected.manifest == actual.manifest
     }
 
+    // INTENT precedes exclusive creation. The owner lock spans the entire first write, so a
+    // later holder can close this exact registration only while both file groups are absent.
+    private fun retireEmptyFirst(journal: Journal, op: Operation, records: List<Operation>): Boolean {
+        if (op.phase != Phase.INTENT || op.purpose != Purpose.FIRST) return false
+        journal.checkLock()
+        checkParents(op)
+        val expected = Operation(
+            op.id, op.owner, game, Purpose.FIRST, op.root, op.root, main.absolutePath,
+            temporaryName(Purpose.FIRST, op.id), journal.generation(game), null, null, null,
+        )
+        if (op != expected || !GameId.isValid(game) || main.name != SaveStore.fileNameFor(game) ||
+            listOf(op.id, op.owner).any { runCatching { UUID.fromString(it).toString() }.getOrNull() != it } ||
+            records.any { it.pending && it.id != op.id && it.purpose != Purpose.EXPORT } ||
+            entry(main) != null || hasCompanions(main) || entry(op.work) != null || hasCompanions(op.work)
+        ) return false
+        val files = root.listFiles() ?: fail("saveReadFailed")
+        if (files.any {
+                it.name.startsWith("${main.name}.old-") || it.name.startsWith(".import-") ||
+                    it.name.startsWith(".save-") && !journal.registered(it.name.substringBefore(".tmp") + ".tmp")
+            }
+        ) return false
+        checkParents(op)
+        journal.record(op.copy(phase = Phase.ABORTED, recoveredFrom = Phase.INTENT))
+        return true
+    }
+
     /** Recovery only completes verification. An old record can never invoke publish. */
     fun reconcile(journal: Journal, purpose: Purpose? = null, writing: Boolean = false, destination: File? = null) {
         val records = journal.records(game)
@@ -224,6 +250,7 @@ internal class SavePublication(
             if (purpose == null && op.purpose !in setOf(Purpose.FIRST, Purpose.IMPORT)) continue
             if (purpose != null && op.purpose != purpose) continue
             if (destination != null && op.target != destination.absoluteFile) continue
+            if (retireEmptyFirst(journal, op, records)) continue
             if (op.phase == Phase.RETAINED) {
                 if (op.purpose == Purpose.BACKUP && op.refused) continue
                 if (op.purpose == Purpose.IMPORT && op.original != null && entry(main) != null &&
