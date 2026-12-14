@@ -223,7 +223,7 @@ function registerPlayerIconProtocol(active: AppController): void {
     });
 }
 
-function registerIpc(active: AppController): void {
+export function registerIpc(active: AppController): void {
     ipcMain.on(GAME_CHANNEL.boot, (event: IpcMainEvent) => {
         event.returnValue = active.bootConfigForWebContents(event.sender.id);
     });

@@ -41,7 +41,8 @@ import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
 import { GameLibrary, gameStorageKey, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { LibraryStateStore, SettingsStore } from "./state";
-import { SaveImportUnavailableError, SaveStoreRegistry, SaveStoreError } from "./save-store";
+import { restrictedStatus } from "./save-errors";
+import { SaveStoreRegistry, SaveStoreError } from "./save-store";
 import { GameContentServer } from "./game-server";
 import { HostApi, type GameContext } from "./host-api";
 import { ProgressStore } from "./progress-store";
@@ -283,7 +284,7 @@ export class AppController {
             games,
             layout: this.currentLayout(),
             runningGameIds: [...this.running.keys()],
-            features: { revealInFileManager: true, dragAndDrop: true, boothMode: true },
+            features: { ...{ saveImport: "check" as const }, revealInFileManager: true, dragAndDrop: true, boothMode: true },
         };
     }
 
@@ -390,7 +391,7 @@ export class AppController {
             this.closeGameWindow(gameId);
             if (deleteSaves) cleanup = this.saves.prepareRemoval(gameId);
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error, gameId) };
         }
         try {
             this.library.remove(gameId);
@@ -403,8 +404,10 @@ export class AppController {
         try {
             const retained = cleanup?.() ?? false;
             return { ok: true, value: { removed: true, savesDeleted: deleteSaves, retained } };
-        } catch {
-            return failure("io_error", t("errors.saveCleanupIncomplete"));
+        } catch (error) {
+            const detail = this.saves.launcherError(error, gameId);
+            return { ok: false, error: Object.assign(detail, { removed: true, savesDeleted: false,
+                message: [t("errors.saveCleanupIncomplete"), detail.message].join("\n") }) };
         } finally {
             this.notifyLibraryChanged(true);
         }
@@ -422,7 +425,7 @@ export class AppController {
             return failure("unsupported", t("errors.newerPlayer"));
         }
         if (!this.running.has(request.gameId) && !this.saves.isAvailable()) {
-            return failure("io_error", t("errors.saveLocationUnavailable"));
+            return { ok: false, error: this.saves.launcherError(new SaveStoreError("save_location_unavailable", [this.saves.directory])) };
         }
         const existing = this.running.get(request.gameId);
         if (existing) {
@@ -440,7 +443,7 @@ export class AppController {
             }
             this.openGameWindow(game, mode.mode, mode.saveId);
         } catch (error) {
-            return { ok: false, error: toLauncherError(error, t("launcher.errors.launchFailed")) };
+            return { ok: false, error: toLauncherError(error, t("launcher.errors.launchFailed"), this.saves, game.gameId) };
         }
         this.libraryState.recordLaunch(game.gameId, new Date().toISOString());
         this.notifyLibraryChanged(true);
@@ -537,7 +540,7 @@ export class AppController {
             return failure("invalid_argument", t("booth.errors.pinRequired"));
         }
         if (!this.saves.isAvailable()) {
-            return failure("io_error", t("errors.saveLocationUnavailable"));
+            return { ok: false, error: this.saves.launcherError(new SaveStoreError("save_location_unavailable", [this.saves.directory])) };
         }
         const settings = this.settingsStore.getBoothSettings();
         const state = this.libraryState.get(game.gameId);
@@ -561,7 +564,7 @@ export class AppController {
         } catch (error) {
             this.booth = null;
             session.dispose();
-            return { ok: false, error: toLauncherError(error, t("launcher.errors.launchFailed")) };
+            return { ok: false, error: toLauncherError(error, t("launcher.errors.launchFailed"), this.saves, game.gameId) };
         }
         session.start();
         if (settings.keepScreenAwake) {
@@ -622,10 +625,10 @@ export class AppController {
             return failure("not_found", t("errors.notInstalled"));
         }
         try {
-            const { headers, fileState, evidence } = this.saves.listForLauncher(gameId);
-            return { ok: true, fileState, ...(evidence ? { evidence } : {}), value: headers.map(toSlotSummary) };
+            const { headers, ...status } = this.saves.listForLauncher(gameId);
+            return { ok: true, ...status, value: headers.map(toSlotSummary) };
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error, gameId) };
         }
     }
 
@@ -634,7 +637,7 @@ export class AppController {
         try {
             return { ok: true, value: this.saves.get(gameId).readPreviewDataUrl(id) };
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error, gameId) };
         }
     }
 
@@ -646,7 +649,7 @@ export class AppController {
         try {
             return { ok: true, value: { deleted: this.saves.get(gameId).delete(id) } };
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error, gameId) };
         }
     }
 
@@ -672,7 +675,7 @@ export class AppController {
             consume().exportTo(result.filePath);
             return { ok: true, value: { path: result.filePath } };
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error, gameId) };
         }
     }
 
@@ -702,7 +705,7 @@ export class AppController {
             }
             return consume().importFrom(result.filePaths[0]);
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error, gameId) };
         }
     }
 
@@ -719,7 +722,7 @@ export class AppController {
 
     revealSaveLocation(): Result<null> {
         if (!this.saves.isAvailable()) {
-            return failure("io_error", t("errors.saveLocationUnavailable"));
+            return { ok: false, error: this.saves.launcherError(new SaveStoreError("save_location_unavailable", [this.saves.directory])) };
         }
         void shell.openPath(this.saves.directory);
         return { ok: true, value: null };
@@ -731,7 +734,7 @@ export class AppController {
         }
         let recheck;
         try { recheck = this.saves.locationDecision(); }
-        catch (error) { return { ok: false, error: saveError(error) }; }
+        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
         const options: OpenDialogOptions = {
             title: t("settings.saveLocationDialog"),
             properties: ["openDirectory", "createDirectory"],
@@ -745,7 +748,7 @@ export class AppController {
             return { ok: true, value: null };
         }
         try { recheck(); }
-        catch (error) { return { ok: false, error: saveError(error) }; }
+        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
         const normalized = path.normalize(target);
         return this.moveSavesTo(normalized, sameDirectory(normalized, this.paths.savesDir) ? null : normalized);
     }
@@ -755,9 +758,11 @@ export class AppController {
             return failure("conflict", t("errors.saveLocationGameRunning"));
         }
         try {
+            this.saves.checkRelocation(this.paths.savesDir);
             fs.mkdirSync(this.paths.savesDir, { recursive: true });
         } catch (error) {
-            return { ok: false, error: toLauncherError(error, t("errors.saveLocationMoveFailed")) };
+            return { ok: false, error: this.saves.launcherError(error instanceof SaveStoreError ? error
+                : new SaveStoreError("save_move_failed", [this.paths.savesDir])) };
         }
         return this.moveSavesTo(this.paths.savesDir, null);
     }
@@ -893,6 +898,8 @@ export class AppController {
             return failure("conflict", t("errors.saveLocationGameRunning"));
         }
         const current = this.saves.directory;
+        try { this.saves.checkRelocation(target); }
+        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
         if (sameDirectory(current, target)) {
             this.settingsStore.setSavesDirectory(custom);
             this.notifyLibraryChanged(true);
@@ -906,9 +913,8 @@ export class AppController {
         let recheck;
         try {
             recheck = this.saves.locationDecision();
-            this.saves.checkRelocation(target);
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error) };
         }
         let plan: RelocationPlan | null = null;
         let policy: ConflictPolicy = "keepTarget";
@@ -916,7 +922,7 @@ export class AppController {
             try {
                 plan = planRelocation(current, target);
             } catch (error) {
-                return { ok: false, error: saveError(error) };
+                return { ok: false, error: this.saves.launcherError(error) };
             }
             if (plan.conflicts.length > 0) {
                 const response = await this.showMessage({
@@ -958,7 +964,7 @@ export class AppController {
             recheck();
             this.saves.checkRelocation(target);
         } catch (error) {
-            return { ok: false, error: saveError(error) };
+            return { ok: false, error: this.saves.launcherError(error) };
         }
         this.saves.closeAll();
         let moved = 0;
@@ -967,12 +973,12 @@ export class AppController {
             try {
                 ({ moved, conflicts } = relocateSaves(plan, policy, timeStamp()));
             } catch (error) {
-                return failure("io_error", t("errors.saveLocationMoveFailedDetail", {
-                    reason: error instanceof Error ? error.message : String(error),
-                }));
+                return { ok: false, error: this.saves.launcherError(error instanceof SaveStoreError ? error
+                    : new SaveStoreError("save_move_failed", [current, target])) };
             }
         }
-        this.saves.setDirectory(target);
+        try { this.saves.setDirectory(target); }
+        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
         this.settingsStore.setSavesDirectory(custom);
         this.notifyLibraryChanged(true);
         return { ok: true, value: { path: target, moved, conflicts } };
@@ -982,6 +988,7 @@ export class AppController {
         const state = this.libraryState.get(game.gameId);
         const override = state.launchModeOverride ?? null;
         const effective = this.effectiveLaunchModeFor(game, state.launchModeOverride ?? settings.defaultLaunchMode);
+        let saveStatus;
         let saveCount = 0;
         let latestSaveAt: string | null = null;
         let latestSaveId: string | null = null;
@@ -989,13 +996,14 @@ export class AppController {
         let latestSpeaker: string | null = null;
         try {
             const summary = this.saves.peek(game.gameId);
+            saveStatus = summary.saveStatus;
             saveCount = summary.count;
             latestSaveAt = summary.latestUpdatedAt;
             latestSaveId = summary.latestSaveId;
             latestLine = summary.latestLine;
             latestSpeaker = summary.latestSpeaker;
-        } catch {
-            // A damaged save file must not hide the game from the launcher.
+        } catch (error) {
+            saveStatus = restrictedStatus(this.saves.launcherError(error, game.gameId));
         }
         const version = encodeURIComponent(game.current.installedAt);
         const icon = (variant: "tile" | "wide" | "large"): string | undefined =>
@@ -1016,6 +1024,7 @@ export class AppController {
             installedAt: game.current.installedAt,
             installDir: game.installDir,
             saveFilePath: this.saves.filePathFor(game.gameId),
+            ...{ saveStatus },
             lastPlayedAt: state.lastPlayedAt ?? null,
             launchCount: state.launchCount,
             launchModeOverride: override,
@@ -1040,10 +1049,11 @@ export class AppController {
         saveId: string | undefined,
     ): { mode: LaunchMode; saveId?: string } | null {
         if (requested === "continue") {
-            const { headers, fileState } = this.saves.get(game.gameId).listForLauncher();
+            const store = this.saves.get(game.gameId);
+            const { headers, fileState, evidence, reason } = store.listForLauncher();
             const target = saveId === undefined ? headers[0] : headers.find(header => header.id === saveId);
             if (!target && (fileState === "incomplete" || saveId !== undefined)) {
-                throw new SaveStoreError("corrupt", t("errors.saveReadFailed"));
+                throw new SaveStoreError(reason ?? "save_slot_missing", [store.filePath], evidence);
             }
             return target ? { mode: "continue", saveId: target.id } : null;
         }
@@ -1067,7 +1077,7 @@ export class AppController {
         saveId?: string,
         booth: BoothSession | null = null,
     ): void {
-        this.saves.get(game.gameId).hasManagedSource();
+        this.saves.get(game.gameId).checkLaunch();
         this.server.mount(game);
         const boothActive = booth !== null;
         const launchOptions: PlayerLaunchOptions = {
@@ -1574,27 +1584,6 @@ function toSlotSummary(header: PlayerSaveHeader): SaveSlotSummary {
         reserved: header.id.startsWith("@"),
         autoSaveIndex: autoMatch?.[1] !== undefined ? Number(autoMatch[1]) : null,
     };
-}
-
-function saveError(error: unknown): {
-    code: "io_error" | "conflict" | "unsupported" | "internal";
-    message: string;
-    reason?: SaveImportUnavailableError["reason"];
-} {
-    if (error instanceof SaveImportUnavailableError) {
-        return { code: "unsupported", message: error.message, reason: error.reason };
-    }
-    if (error instanceof SaveStoreError) {
-        const message = [error.message, ...error.details].join("\n");
-        if (error.code === "conflict") {
-            return { code: "conflict", message };
-        }
-        if (error.code === "unsupported") {
-            return { code: "unsupported", message };
-        }
-        return { code: "io_error", message };
-    }
-    return { code: "io_error", message: error instanceof Error ? error.message : t("errors.saveReadFailed") };
 }
 
 function failure(code: "invalid_argument" | "not_found" | "conflict" | "io_error" | "unsupported" | "internal", message: string) {
