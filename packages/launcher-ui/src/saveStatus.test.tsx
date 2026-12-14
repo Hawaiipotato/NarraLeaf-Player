@@ -89,7 +89,15 @@ describe("publication results", () => {
             ["save_import_exclusive_replace_unavailable", "errors.importExclusiveReplaceUnavailable"],
         ] as const) {
             const notice = importNotice(structuredClone({ ok: false, error: { code: "unsupported", reason, message: "generic" } } as const));
-            expect(notice).toEqual({ kind: "error", message: tr.t(key), details: [] });
+            expect(notice).toEqual({ kind: "error", message: tr.t(key), reason, details: ["generic"] });
+            const diagnostic = localized.saveError({ code: "unsupported", reason, message: "generic", details: ["generic", "/source"],
+                mainUnchanged: true, recovery: backup.recovery, evidence });
+            expect(diagnostic.reason).toBe(reason);
+            expect(diagnostic.message).toBe(tr.t(key));
+            expect(diagnostic.details.filter(line => line === "generic")).toEqual(["generic"]);
+            for (const text of ["/source", "/backup", "write-8", tr.t("saves.mainUnchanged"), tr.t("saves.ownerUnknown")]) {
+                expect(diagnostic.details.join("\n")).toContain(text);
+            }
             expect(notice?.message).not.toBe(key);
         }
     });

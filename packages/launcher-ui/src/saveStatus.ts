@@ -166,7 +166,7 @@ function backupLines(backup?: SaveBackup): string[] {
     }
 }
 
-export type SaveNotice = { kind: "error" | "success" | "info"; message: string; details: string[]; review?: boolean };
+export type SaveNotice = { kind: "error" | "success" | "info"; message: string; details: string[]; reason?: SaveReason; review?: boolean };
 
 export function saveError(error: LauncherError): SaveNotice {
     const reason = error.reason ?? (error.recovery?.reason === "save_slot_missing" ? error.recovery.reason : undefined);
@@ -189,12 +189,13 @@ export function saveError(error: LauncherError): SaveNotice {
         for (const line of error.message.split(/\r?\n/).slice(1)) {
             if (line && !details.includes(line)) details.push(line);
         }
-    } else if (error.message && message !== error.message && (error.code === "busy" || error.message.includes("\n"))) {
+    } else if (error.message && message !== error.message
+        && (preflight ? !details.includes(error.message) : error.code === "busy" || error.message.includes("\n"))) {
         details.unshift(error.message);
     }
     const review = error.backup?.state === "pending"
         || (!error.reason && !!error.recovery && error.recovery.phase !== "verified" && error.recovery.phase !== "busy");
-    return { kind: "error", message, details, ...(review ? { review } : {}) };
+    return { kind: "error", message, details, ...(preflight ? { reason } : {}), ...(review ? { review } : {}) };
 }
 
 export function unknownOutcome(): SaveNotice {
