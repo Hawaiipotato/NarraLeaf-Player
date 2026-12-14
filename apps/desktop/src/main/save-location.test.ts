@@ -7,8 +7,21 @@ import {
     isWithin,
     planRelocation,
     relocateSaves,
-    removeStaleTemporaries,
 } from "./save-location";
+
+import { SaveStore, SaveStoreError } from "./save-store";
+
+function backup(file: string, marker?: string): unknown {
+    if (marker) fs.mkdirSync(path.dirname(file), { recursive: true });
+    const game = path.basename(file).startsWith("b__two") ? "@b/two" : "@a/one";
+    const store = new SaveStore(game, file, path.dirname(file), "test");
+    try {
+        if (marker) store.setPersistence("marker", marker);
+        return store.getPersistence("marker");
+    } finally {
+        store.close();
+    }
+}
 
 let root: string;
 let from: string;
@@ -56,15 +69,16 @@ describe("planRelocation", () => {
         write(path.join(from, "a__one.nlsave"), "1");
         write(path.join(from, "b__two.nlsave"), "2");
         write(path.join(from, "notes.txt"), "x");
+        write(path.join(from, "a__one.tmp.nlsave"), "pending");
         write(path.join(from, ".hidden.nlsave"), "h");
-        write(path.join(from, "backups", "a__one-20261201.nlsave"), "old");
+        backup(path.join(from, "backups", "a__one-20261201.nlsave"), "old");
         write(path.join(to, "b__two.nlsave"), "elsewhere");
         expect(planRelocation(from, to)).toEqual({
             from,
             to,
             files: ["a__one.nlsave", "b__two.nlsave"],
             conflicts: ["b__two.nlsave"],
-            backups: ["a__one-20261201.nlsave"],
+            backups: [{ name: "a__one-20261201.nlsave", identity: expect.any(String) }],
         });
     });
 
@@ -78,10 +92,10 @@ describe("planRelocation", () => {
 describe("relocateSaves", () => {
     it("moves saves and backups and empties the source", () => {
         write(path.join(from, "a__one.nlsave"), "1");
-        write(path.join(from, "backups", "a__one-x.nlsave"), "b");
+        backup(path.join(from, "backups", "a__one-20261201.nlsave"), "b");
         expect(relocateSaves(planRelocation(from, to), "keepTarget", "T")).toEqual({ moved: 1, conflicts: 0 });
         expect(read(path.join(to, "a__one.nlsave"))).toBe("1");
-        expect(read(path.join(to, "backups", "a__one-x.nlsave"))).toBe("b");
+        expect(backup(path.join(to, "backups", "a__one-20261201.nlsave"))).toBe("b");
         expect(list(from)).toEqual([]);
     });
 
@@ -102,11 +116,11 @@ describe("relocateSaves", () => {
     });
 
     it("never overwrites a backup with the same name", () => {
-        write(path.join(from, "backups", "a__one-x.nlsave"), "from");
-        write(path.join(to, "backups", "a__one-x.nlsave"), "to");
+        backup(path.join(from, "backups", "a__one-20261201.nlsave"), "from");
+        backup(path.join(to, "backups", "a__one-20261201.nlsave"), "to");
         relocateSaves(planRelocation(from, to), "keepTarget", "T");
-        expect(read(path.join(to, "backups", "a__one-x.nlsave"))).toBe("to");
-        expect(read(path.join(to, "backups", "a__one-x-2.nlsave"))).toBe("from");
+        expect(backup(path.join(to, "backups", "a__one-20261201.nlsave"))).toBe("to");
+        expect(backup(path.join(to, "backups", "a__one-20261201-2.nlsave"))).toBe("from");
     });
 
     it("leaves both directories untouched when a copy fails", () => {
@@ -129,10 +143,10 @@ describe("relocateSaves", () => {
     it("rolls back committed saves and backups when a later rename fails", () => {
         write(path.join(from, "a__one.nlsave"), "old a");
         write(path.join(from, "b__two.nlsave"), "old b");
-        write(path.join(from, "backups", "a-old.nlsave"), "old backup a");
-        write(path.join(from, "backups", "b-old.nlsave"), "old backup b");
+        backup(path.join(from, "backups", "a__one-20261201.nlsave"), "old backup a");
+        backup(path.join(from, "backups", "b__two-20261201.nlsave"), "old backup b");
         write(path.join(to, "a__one.nlsave"), "target a");
-        write(path.join(to, "backups", "a-old.nlsave"), "target backup a");
+        backup(path.join(to, "backups", "a__one-20261201.nlsave"), "target backup a");
         write(path.join(to, "notes.txt"), "unrelated");
         const originalFrom = snapshot(from);
         const originalTo = snapshot(to);
@@ -154,7 +168,7 @@ describe("relocateSaves", () => {
     it("restores replaced target saves and removes a newly created backups directory when a rename fails", () => {
         write(path.join(from, "a__one.nlsave"), "old a");
         write(path.join(from, "b__two.nlsave"), "old b");
-        write(path.join(from, "backups", "a-old.nlsave"), "old backup");
+        backup(path.join(from, "backups", "a__one-20261201.nlsave"), "old backup");
         write(path.join(to, "a__one.nlsave"), "target a");
         write(path.join(to, "b__two.nlsave"), "target b");
         const originalFrom = snapshot(from);
@@ -300,13 +314,45 @@ describe("checkSaveDirectory", () => {
     });
 });
 
-describe("removeStaleTemporaries", () => {
-    it("removes only leftovers of an interrupted move", () => {
+describe("backup ownership during relocation", () => {
+    it.each(["a__one-20261201.nlsave.tmp", ".x.nlsave.00000000.relocating", "unknown.nlsave"])("retains unresolved %s", name => {
         write(path.join(from, ".a__one.nlsave.ab12cd34.relocating"), "partial");
-        write(path.join(from, "backups", ".x.nlsave.00000000.relocating"), "partial");
-        write(path.join(from, "a__one.nlsave"), "1");
-        removeStaleTemporaries(from);
-        expect(list(from)).toEqual(["a__one.nlsave", "backups"]);
-        expect(list(path.join(from, "backups"))).toEqual([]);
+        backup(path.join(from, "backups", name), "private");
+        const before = snapshot(from);
+        expect(() => planRelocation(from, to)).toThrow(SaveStoreError);
+        expect(snapshot(from)).toEqual(before);
+        expect(list(to)).toEqual([]);
+    });
+
+    it("retains a replacement backup after planning", () => {
+        const file = path.join(from, "backups", "a__one-20261201.nlsave");
+        backup(file, "first");
+        const plan = planRelocation(from, to);
+        const other = path.join(root, "second");
+        backup(other, "second");
+        fs.renameSync(other, file);
+        expect(() => relocateSaves(plan, "keepTarget", "T")).toThrow(SaveStoreError);
+        expect(backup(file)).toBe("second");
+        expect(list(to)).toEqual([]);
+    });
+
+    it("retains a swapped copy when another rename triggers rollback", () => {
+        const name = "a__one-20261201.nlsave";
+        const first = path.join(to, "backups", name);
+        backup(path.join(from, "backups", name), "first");
+        backup(path.join(from, "backups", "b__two-20261201.nlsave"), "second");
+        const other = path.join(root, "replacement");
+        backup(other, "replacement");
+        const rename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((source, destination) => {
+            if (String(destination).endsWith("b__two-20261201.nlsave")) {
+                rename(other, first);
+                throw new Error("rename failed");
+            }
+            rename(source, destination);
+        });
+        expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T")).toThrow(/rename failed.*safely restore/);
+        expect(backup(first)).toBe("replacement");
+        expect(backup(path.join(from, "backups", name))).toBe("first");
     });
 });

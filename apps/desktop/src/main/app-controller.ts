@@ -53,7 +53,6 @@ import {
     checkSaveDirectory,
     planRelocation,
     relocateSaves,
-    removeStaleTemporaries,
     sameDirectory,
     type ConflictPolicy,
     type DirectoryProblem,
@@ -158,9 +157,6 @@ export class AppController {
         await this.server.start();
         this.library.cleanupOldVersions();
         this.persistLayout();
-        if (this.saves.isAvailable()) {
-            removeStaleTemporaries(this.saves.directory);
-        }
     }
 
     createLauncherWindow(): BrowserWindow {
@@ -899,7 +895,11 @@ export class AppController {
         let plan: RelocationPlan | null = null;
         let policy: ConflictPolicy = "keepTarget";
         if (this.saves.isAvailable()) {
-            plan = planRelocation(current, target);
+            try {
+                plan = planRelocation(current, target);
+            } catch (error) {
+                return { ok: false, error: saveError(error) };
+            }
             if (plan.conflicts.length > 0) {
                 const response = await this.showMessage({
                     type: "question",

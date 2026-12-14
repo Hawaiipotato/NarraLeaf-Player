@@ -26,7 +26,7 @@ import {
 import { t } from "./i18n";
 import { columns, extraColumns, tables, type Table } from "./save-schema";
 import { inspectSave, saveManifest, currentIdentity, readSlot, readPersistence } from "./save-manifest";
-import { backupsDirFor, isDirectoryAvailable } from "./save-location";
+import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
 
 /**
  * One `.nlsave` file: saves, screenshots and persistence for one gameId.
@@ -752,6 +752,25 @@ function checkedObject(file: string, gameId: string): string {
     const key = objectKey(file);
     validateCurrent(file, gameId, true);
     return objectKey(file) === key ? key : changed();
+}
+
+export function checkBackupDirectory(directory: string): boolean {
+    if (!entry(directory)) return false;
+    objectKey(directory, true);
+    return true;
+}
+
+export function backupIdentity(file: string): string {
+    const directory = objectKey(path.dirname(file), true);
+    const stem = backupStem(path.basename(file));
+    if (!stem) changed();
+    const gameId = `@${stem.replace("__", "/")}`;
+    if (path.parse(SaveStore.fileNameFor(gameId)).name !== stem) changed();
+    return `${directory}:${checkedObject(file, gameId)}`;
+}
+
+export function verifyBackup(file: string, identity: string): void {
+    if (backupIdentity(file) !== identity) changed();
 }
 
 export function isBackupOfGame(file: string, gameId: string): boolean {
