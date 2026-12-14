@@ -9,12 +9,13 @@ import {
     relocateSaves,
 } from "./save-location";
 
+import { SaveOperations } from "./save-operations";
 import { SaveStore, SaveStoreError } from "./save-store";
 
 function backup(file: string, marker?: string): unknown {
     if (marker) fs.mkdirSync(path.dirname(file), { recursive: true });
     const game = path.basename(file).startsWith("b__two") ? "@b/two" : "@a/one";
-    const store = new SaveStore(game, file, path.dirname(file), "test");
+    const store = new SaveStore(game, file, path.dirname(file), "test", new SaveOperations(path.join(root, "operations")));
     try {
         if (marker) store.setPersistence("marker", marker);
         return store.getPersistence("marker");

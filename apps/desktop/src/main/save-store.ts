@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import type { SaveEvidence, SaveFileState } from "@narraleaf/player-launcher-protocol";
 import type { PlayerSaveHeader, PlayerSaveRecord } from "@narraleaf/player-protocol";
@@ -23,6 +23,7 @@ import {
     SaveInputError,
     type StoredSaveHeader,
 } from "./save-format";
+import { SaveOperations, type SaveVersion, type SaveProof } from "./save-operations";
 import { t } from "./i18n";
 import { columns, extraColumns, tables, type Table } from "./save-schema";
 import { inspectSave, saveManifest, currentIdentity, readSlot, readPersistence } from "./save-manifest";
@@ -40,7 +41,7 @@ import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
 export type SaveStoreErrorCode = "busy" | "corrupt" | "unsupported" | "io" | "conflict";
 
 export class SaveStoreError extends Error {
-    constructor(readonly code: SaveStoreErrorCode, message: string) {
+    constructor(readonly code: SaveStoreErrorCode, message: string, readonly details: string[] = []) {
         super(message);
         this.name = "SaveStoreError";
     }
@@ -55,7 +56,68 @@ export type SaveSummary = {
     latestSpeaker: string | null;
 };
 
+type GameState = { commits: number; lifecycle: number; selection: number; running?: boolean };
+
+function conflict(): never {
+    throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+}
+
+function fileId(file: string): string {
+    const stat = fs.lstatSync(file, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) conflict();
+    return `${stat.dev}:${stat.ino}`;
+}
+
+function syncPath(file: string): void {
+    const fd = fs.openSync(file, process.platform === "win32" ? "r+" : "r");
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+/** Only for closed output files. Live SQLite connections own their file locks. */
+function fingerprint(file: string): string {
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const fd = fs.openSync(file, "r");
+    try {
+        for (;;) {
+            const length = fs.readSync(fd, buffer);
+            if (!length) return hash.digest("hex");
+            hash.update(buffer.subarray(0, length));
+        }
+    } finally { fs.closeSync(fd); }
+}
+
+function outputProof(file: string, gameId: string, expected: string): SaveProof {
+    const directory = objectKey(path.dirname(file), true);
+    const identity = objectKey(file);
+    const sha256 = fingerprint(file);
+    const manifest = fileManifest(file, gameId);
+    if (manifest !== expected || directory !== objectKey(path.dirname(file), true)
+        || identity !== objectKey(file) || sha256 !== fingerprint(file)) conflict();
+    return { directory, identity, sha256, manifest };
+}
+
+function checkOutput(file: string, gameId: string, proof: SaveProof): void {
+    const actual = outputProof(file, gameId, proof.manifest);
+    if (actual.directory !== proof.directory || actual.identity !== proof.identity || actual.sha256 !== proof.sha256) conflict();
+}
+
+function openWriter(file: string, create: boolean) {
+    const db = new Database(file, { fileMustExist: !create });
+    try {
+        if (create) db.pragma("journal_mode = DELETE");
+        db.pragma("synchronous = FULL");
+        db.pragma("foreign_keys = ON");
+        return db;
+    } catch (error) {
+        db.close();
+        throw error;
+    }
+}
+
 export class SaveStore {
+    private boundId: string | null = null;
+    private readonly rootId: string;
     private database: Database.Database | null = null;
 
     constructor(
@@ -63,7 +125,48 @@ export class SaveStore {
         readonly filePath: string,
         private readonly backupsDir: string,
         private readonly playerVersion: string,
-    ) {}
+        private readonly operations = new SaveOperations(path.join(path.dirname(filePath), ".save-operations")),
+        private readonly state: GameState = { commits: 0, lifecycle: 0, selection: 0 },
+        private readonly installation: () => string | null = () => null,
+        private readonly generation: () => number = () => 0,
+        private readonly committed: () => void = () => {},
+        private readonly openElsewhere: (id: string) => boolean = () => false,
+    ) {
+        this.rootId = objectKey(path.dirname(filePath), true);
+        this.rootGeneration = generation();
+        this.lifecycle = state.lifecycle;
+        this.installedVersion = installation();
+    }
+
+    private readonly rootGeneration: number;
+    private readonly lifecycle: number;
+    private readonly installedVersion: string | null;
+
+    private version(): SaveVersion {
+        const present = this.hasSource();
+        return {
+            gameId: this.gameId, installation: this.installation(), lifecycle: this.state.lifecycle,
+            root: path.dirname(this.filePath), rootId: this.rootId, rootGeneration: this.rootGeneration,
+            main: this.filePath, fileId: present ? fileId(this.filePath) : null, commits: this.state.commits,
+        };
+    }
+
+    /** Consume a dialog result once, even if the final checks fail. */
+    select(purpose: "export" | "import") {
+        if (purpose === "import" && this.state.running) conflict();
+        const version = this.version();
+        const request = ++this.state.selection;
+        const previous = version.fileId && objectKey(this.filePath);
+        return () => {
+            if (request !== this.state.selection) conflict();
+            this.state.selection++;
+            const current = this.version();
+            if (purpose === "export") version.commits = current.commits;
+            if (JSON.stringify(current) !== JSON.stringify(version)
+                || (purpose !== "export" && previous && previous !== objectKey(this.filePath))) conflict();
+            return this;
+        };
+    }
 
     static fileNameFor(gameId: string): string {
         const [publisher = "", game = ""] = gameId.replace(/^@/, "").split("/");
@@ -80,13 +183,18 @@ export class SaveStore {
         if (isNew && !allowCreate) throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
         let database = this.database;
         try {
+            const operation = isNew ? this.operations.begin({
+                kind: "create", target: this.filePath, parent: this.rootId, version: this.version(),
+            }) : undefined;
+            operation?.writing();
             if (!database) {
                 if (!isNew) validateCurrent(this.filePath, this.gameId);
-                database = new Database(this.filePath, { fileMustExist: !isNew });
-                if (isNew) database.pragma("journal_mode = DELETE");
-                database.pragma("synchronous = FULL");
-                database.pragma("foreign_keys = ON");
+                if (isNew && (entry(this.filePath) || hasCompanions(this.filePath))) conflict();
+                database = openWriter(this.filePath, isNew);
             }
+            const identity = fileId(this.filePath);
+            operation?.identify(identity);
+            let expected = "";
             const db = database;
             const result = db.transaction(() => {
                 if (db.pragma("synchronous", { simple: true }) !== 2 || db.pragma("foreign_keys", { simple: true }) !== 1) {
@@ -105,9 +213,23 @@ export class SaveStore {
                 if (!this.database) writeMeta(db, "lastPlayerVersion", this.playerVersion);
                 const value = write(db);
                 requireComplete(inspectSave(db, this.gameId));
+                if (operation) expected = checkedManifest(db, this.gameId);
+                if (identity !== fileId(this.filePath)) conflict();
                 return value;
             }).immediate();
-            this.database = db;
+            this.state.commits++;
+            this.committed();
+            if (operation) {
+                db.close();
+                database = null;
+                operation.written(identity, expected);
+                const proof = this.verifyOutput(this.filePath, identity, this.rootId, expected, operation);
+                database = openWriter(this.filePath, false);
+                if (objectKey(this.filePath) !== proof.identity) conflict();
+                operation.checked(proof);
+            }
+            this.boundId = identity;
+            this.database = database;
             return result;
         } catch (error) {
             if (database !== this.database) database?.close();
@@ -118,6 +240,7 @@ export class SaveStore {
     close(): void {
         this.database?.close();
         this.database = null;
+        this.boundId = null;
     }
 
     isOpen(): boolean {
@@ -272,109 +395,132 @@ export class SaveStore {
         if (reserved || relative.split(path.sep)[0] === "backups" || /[:. ]$/.test(name) || name.includes(":")) {
             throw new SaveStoreError("conflict", t("errors.saveChooseNew"));
         }
-        this.copySnapshot(destination);
-    }
-
-    private copySnapshot(destination: string, pending?: string): string {
         try {
-            return this.createSnapshot(destination, pending);
+            const privateDir = this.operations.directory;
+            if (entry(privateDir) && within(parent, fs.realpathSync(privateDir))) conflict();
+            this.createSnapshot(destination, this.version());
         } catch (error) {
             throw storeError(error);
         }
     }
 
-    private createSnapshot(destination: string, pending?: string): string {
-        if (!this.hasSource(pending)) {
-            throw new SaveStoreError("io", t("errors.saveMissing"));
-        }
+    private verifyOutput(file: string, id: string, parent: string, expected: string,
+        operation: ReturnType<SaveOperations["begin"]>): SaveProof {
+        if (parent !== objectKey(path.dirname(file), true) || id !== fileId(file) || hasCompanions(file)) conflict();
+        syncPath(file);
+        if (process.platform !== "win32") syncPath(path.dirname(file));
+        operation.synced();
+        const proof = outputProof(file, this.gameId, expected);
+        if (proof.directory !== parent || id !== fileId(file)) conflict();
+        return proof;
+    }
+
+    private createSnapshot(destination: string, version: SaveVersion, candidateId?: string) {
+        if (!version.fileId) throw new SaveStoreError("io", t("errors.saveMissing"));
+        if (this.operations.pending().some(op => op.target === destination)) throw recoveryConflict([destination]);
         if (entry(destination) || hasCompanions(destination)) {
             throw new SaveStoreError("conflict", t("errors.saveChooseNew"));
         }
-        let expected: string;
+        const parent = objectKey(path.dirname(destination), true);
         const reader = new Database(this.filePath, { readonly: true, fileMustExist: true });
-        try {
-            expected = reader.transaction(() => {
-                if (reader.pragma("journal_mode", { simple: true }) !== "delete") {
-                    throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
-                }
-                const manifest = checkedManifest(reader, this.gameId);
-                const database = new Database(this.filePath, { readonly: true, fileMustExist: true });
-                try {
-                    verifyDatabaseIdentity(database, this.gameId);
-                    const literal = destination.replace(/'/g, "''");
-                    database.exec(`VACUUM INTO '${literal}'`);
-                } finally {
-                    database.close();
-                }
-                return manifest;
-            })();
-        } finally {
-            reader.close();
-        }
-        validateSaveFile(destination, this.gameId);
-        if (fileManifest(destination, this.gameId) !== expected) {
-            throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
-        }
-        return expected;
+        const take = reader.transaction(() => {
+            // DELETE mode holds the read view across both the manifest scan and the copier's read.
+            if (reader.pragma("journal_mode", { simple: true }) !== "delete") conflict();
+            const manifest = checkedManifest(reader, this.gameId);
+            const operation = this.operations.begin({
+                ...(candidateId ? { kind: "backup", candidateId } : { kind: "export" }),
+                version, parent, target: destination, sourceManifest: manifest,
+            });
+            operation.writing();
+            if (fileId(this.filePath) !== version.fileId || entry(destination) || hasCompanions(destination)
+                || objectKey(path.dirname(destination), true) !== parent) conflict();
+            const copier = new Database(this.filePath, { readonly: true, fileMustExist: true });
+            try {
+                verifyDatabaseIdentity(copier, this.gameId);
+                copier.prepare("VACUUM INTO ?").run(destination);
+                if (fileId(this.filePath) !== version.fileId) conflict();
+            } finally { copier.close(); }
+            return { manifest, operation, id: fileId(destination) };
+        });
+        const result = (() => {
+            try { return take(); } finally { reader.close(); }
+        })();
+        const { manifest, operation, id } = result;
+        operation.written(id, manifest);
+        const proof = this.verifyOutput(destination, id, parent, manifest, operation);
+        operation.checked(proof);
+        return { path: destination, proof };
     }
 
-    /**
-     * Replace this game's save file with an imported one.
-     *
-     * Validation happens on a copy, never on the file the user picked. The live file is backed up
-     * with `VACUUM INTO` before it is closed and replaced.
-     */
-    importFrom(sourcePath: string): SaveSummary {
-        const temporary = path.join(path.dirname(this.filePath), `.import-${randomUUID()}.tmp`);
-        const hadOld = this.hasSource();
-        if (!entry(sourcePath)?.isFile() || hasCompanions(sourcePath)) throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
-        fs.copyFileSync(sourcePath, temporary, fs.constants.COPYFILE_EXCL);
+    /** Inspect a private copy so that a legacy upgrade never writes to the selected source. */
+    private inspectCandidate(source: string, version: SaveVersion) {
+        const pending = this.operations.pending().filter(op => op.target === source
+            || (op.version.gameId === this.gameId && (op.kind === "candidate" || op.kind === "backup")));
+        const unresolved = [...pending.map(op => op.target), ...this.operations.interruptedCopies()];
+        if (unresolved.length) throw recoveryConflict(unresolved);
+        if (within(source, this.operations.directory) || /\.tmp$|\.nlsave\.old-|\.relocating$/i.test(source)) conflict();
+        const sourceKey = objectKey(source);
+        if (version.fileId === fileId(source)) conflict();
+        if (this.openElsewhere(fileId(source))) conflict();
+        validateSaveFile(source, this.gameId);
+        const sha256 = fingerprint(source);
+        const expected = fileManifest(source, this.gameId, "import");
+        const directory = this.operations.directory;
+        this.operations.initialize();
+        const temporary = path.join(directory, `.import-${randomUUID()}.tmp`);
+        const parent = objectKey(directory, true);
+        const operation = this.operations.begin({
+            kind: "candidate", target: temporary, parent, version, sourceManifest: expected,
+            source: { path: source, identity: sourceKey, sha256 },
+        });
+        operation.writing();
+        fs.copyFileSync(source, temporary, fs.constants.COPYFILE_EXCL);
+        const id = fileId(temporary);
+        operation.identify(id);
+        if (sourceKey !== objectKey(source) || sha256 !== fingerprint(temporary)
+            || fileManifest(temporary, this.gameId, "import") !== expected) conflict();
+        upgradeLegacyCopy(temporary, this.gameId, this.playerVersion);
+        const manifest = fileManifest(temporary, this.gameId);
+        operation.written(id, manifest);
+        const proof = this.verifyOutput(temporary, id, parent, manifest, operation);
+        operation.checked(proof);
+        return { path: temporary, proof, id: operation.id };
+    }
+
+    /** Backups are independently useful. Switching the main name requires continuous exclusion. */
+    importFrom(sourcePath: string): never {
         try {
-            validateSaveFile(temporary, this.gameId);
-            upgradeLegacyCopy(temporary, this.gameId, this.playerVersion);
-            const candidate = fileManifest(temporary, this.gameId);
-            let backedUp: { path: string; digest: string } | undefined;
-            if (hadOld) {
-                fs.mkdirSync(this.backupsDir, { recursive: true });
-                if (!entry(this.backupsDir)?.isDirectory()) {
-                    throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+            if (this.state.running) conflict();
+            const request = ++this.state.selection;
+            const version = this.version();
+            const candidate = this.inspectCandidate(sourcePath, version);
+            const checkVersion = () => {
+                if (request !== this.state.selection || JSON.stringify(version) !== JSON.stringify(this.version())) conflict();
+            };
+            checkVersion();
+            let backup;
+            if (version.fileId) {
+                if (!entry(this.backupsDir)) {
+                    fs.mkdirSync(this.backupsDir);
+                    if (process.platform !== "win32") syncPath(path.dirname(this.backupsDir));
                 }
-                const backup = path.join(
-                    this.backupsDir,
-                    `${path.basename(this.filePath, SAVE_FILE_EXTENSION)}-${timestampForFileName()}-${randomUUID().slice(0, 6)}.nlsave`,
-                );
-                backedUp = { path: backup, digest: this.copySnapshot(backup, temporary) };
+                checkBackupDirectory(this.backupsDir);
+                const name = `${path.basename(this.filePath, SAVE_FILE_EXTENSION)}-${timestampForFileName()}-${randomUUID().slice(0, 6)}.nlsave`;
+                backup = this.createSnapshot(path.join(this.backupsDir, name), version, candidate.id);
             }
+            checkVersion();
             this.close();
-            const oldPath = `${this.filePath}.old-${randomUUID()}`;
-            if (this.hasSource(temporary) !== hadOld) {
-                throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+            checkVersion();
+            checkOutput(candidate.path, this.gameId, candidate.proof);
+            if (backup) {
+                checkOutput(backup.path, this.gameId, backup.proof);
+                if (fileManifest(this.filePath, this.gameId) !== backup.proof.manifest) conflict();
             }
-            if (fileManifest(temporary, this.gameId) !== candidate) {
-                throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
-            }
-            if (backedUp) {
-                if (fileManifest(backedUp.path, this.gameId) !== backedUp.digest
-                    || fileManifest(this.filePath, this.gameId) !== backedUp.digest) {
-                    throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
-                }
-                fs.renameSync(this.filePath, oldPath);
-            }
-            try {
-                fs.renameSync(temporary, this.filePath);
-            } catch (error) {
-                if (hadOld) {
-                    fs.renameSync(oldPath, this.filePath);
-                }
-                throw error;
-            }
-            if (hadOld) {
-                fs.rmSync(oldPath, { force: true });
-            }
-            this.open();
-            return this.summary();
-        } finally {
-            fs.rmSync(temporary, { force: true });
+            checkVersion();
+            throw new SaveStoreError("unsupported", t("errors.importFailed"),
+                backup ? [candidate.path, backup.path] : [candidate.path]);
+        } catch (error) {
+            throw storeError(error);
         }
     }
 
@@ -382,18 +528,41 @@ export class SaveStore {
         return this.hasSource();
     }
 
-    private hasSource(pending?: string): boolean {
+    private hasSource(): boolean {
+        if (this.generation() !== this.rootGeneration || this.state.lifecycle !== this.lifecycle
+            || this.installation() !== this.installedVersion) conflict();
         const stat = entry(this.filePath);
-        const name = path.basename(this.filePath);
         const directory = path.dirname(this.filePath);
-        const unresolved = fs.readdirSync(directory).some((item) =>
-            item.startsWith(`${name}.old-`) || (item.startsWith(".import-") && item.endsWith(".tmp")
-                && path.join(directory, item) !== pending));
-        if (unresolved || hasCompanions(this.filePath) || (stat && (!stat.isFile() || stat.nlink !== 1 || !stat.size))
-            || (!stat && this.database)) {
-            throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+        if (this.rootId !== objectKey(directory, true)) conflict();
+        const leftovers = legacyFiles(directory, path.basename(this.filePath));
+        let pending;
+        try {
+            pending = this.operations.pending().filter(op => op.target === this.filePath
+                || (!stat && (op.kind === "backup" || op.kind === "candidate") && op.version.main === this.filePath));
+        } catch {
+            throw recoveryConflict([this.filePath, this.operations.directory,
+                ...leftovers.map(name => path.join(directory, name))]);
         }
-        if (stat && !this.database) checkJournalHeader(this.filePath);
+        if (!stat && entry(this.backupsDir)?.isDirectory()) {
+            const stem = path.parse(this.filePath).name;
+            const backups = fs.readdirSync(this.backupsDir).filter(name => backupStem(name) === stem)
+                .map(name => path.join(this.backupsDir, name));
+            if (backups.length) {
+                const copies = this.operations.candidatesFor(this.filePath, backups);
+                if (copies.length) throw recoveryConflict([this.filePath, ...backups, ...copies,
+                    ...pending.map(op => op.target), ...leftovers.map(name => path.join(directory, name))]);
+            }
+        }
+        if (pending.length || leftovers.length || hasCompanions(this.filePath)) {
+            throw recoveryConflict([this.filePath, ...companions(this.filePath), ...pending.map(op => op.target),
+                ...leftovers.map(name => path.join(directory, name))]);
+        }
+        if ((stat && (!stat.isFile() || stat.nlink !== 1 || !stat.size))
+            || (this.database && (!stat || this.boundId !== fileId(this.filePath)))) throw recoveryConflict([this.filePath]);
+        if (stat && !this.database) {
+            try { checkJournalHeader(this.filePath); }
+            catch { throw recoveryConflict([this.filePath]); }
+        }
         return !!stat;
     }
 
@@ -437,7 +606,7 @@ function fileManifest(file: string, gameId: string, purpose: "snapshot" | "impor
 
 function checkedManifest(database: Database.Database, gameId: string, purpose: "snapshot" | "import" = "snapshot"): string {
     try {
-        verifyDatabaseIdentity(database, gameId);
+        if (purpose !== "import") verifyDatabaseIdentity(database, gameId);
         return saveManifest(database, gameId, purpose);
     } catch (error) {
         throw storeError(error);
@@ -469,6 +638,37 @@ function requireComplete(result: ReturnType<typeof inspectSave>): void {
     if (issues.length) throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
 }
 
+function recoveryConflict(files: string[]): SaveStoreError {
+    return new SaveStoreError("conflict", t("saves.checkRequired"), [...new Set(files)]);
+}
+
+function recoveryFiles(root: string): string[] {
+    objectKey(root, true);
+    const paths = legacyFiles(root).map(name => path.join(root, name));
+    for (const directory of [root, backupsDirFor(root)]) {
+        if (!checkBackupDirectory(directory)) continue;
+        for (const name of fs.readdirSync(directory)) {
+            const file = path.join(directory, name);
+            if (/\.nlsave-(journal|wal|shm)$|\.relocating$|\.tmp$/.test(name)) paths.push(file);
+            if (name.endsWith(SAVE_FILE_EXTENSION)) {
+                const stat = entry(file);
+                if (!stat?.isFile() || stat.nlink !== 1 || !stat.size) paths.push(file);
+            }
+        }
+    }
+    return paths;
+}
+
+function within(file: string, directory: string): boolean {
+    const relative = path.relative(directory, file);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
+}
+
+function legacyFiles(directory: string, name?: string): string[] {
+    return fs.readdirSync(directory).filter(item => (name && (item === `${name}.old` || item.startsWith(`${name}.old-`)))
+        || (!name && /\.nlsave\.old(?:-|$)/.test(item)) || /^\.import-.*\.tmp(?:-journal|-wal|-shm)?$/.test(item));
+}
+
 function entry(file: string): fs.Stats | undefined {
     return fs.lstatSync(file, { throwIfNoEntry: false });
 }
@@ -490,6 +690,10 @@ function checkJournalHeader(file: string): void {
     }
 }
 
+function companions(file: string): string[] {
+    return ["-wal", "-journal", "-shm"].map(suffix => file + suffix).filter(name => entry(name));
+}
+
 function hasCompanions(file: string): boolean {
     return ["-wal", "-journal", "-shm"].some((suffix) => !!entry(file + suffix));
 }
@@ -497,12 +701,173 @@ function hasCompanions(file: string): boolean {
 export class SaveStoreRegistry {
     private readonly stores = new Map<string, SaveStore>();
     private savesDir: string;
+    private readonly states = new Map<string, GameState>();
+    private readonly operations: SaveOperations;
+    private rootGeneration = 0;
+    private activity = 0;
+    private interrupted: string[] = [];
+    private readonly active = new Set<string>();
 
     constructor(
         savesDir: string,
         private readonly playerVersion: string,
+        operationDirectory = path.join(savesDir, ".save-operations"),
+        private readonly installed: (gameId: string) => string | null = () => null,
     ) {
         this.savesDir = savesDir;
+        this.operations = new SaveOperations(operationDirectory);
+        this.scanRecovery();
+    }
+
+    private state(gameId: string): GameState {
+        let state = this.states.get(gameId);
+        if (!state) {
+            state = { commits: 0, lifecycle: 0, selection: 0 };
+            this.states.set(gameId, state);
+        }
+        return state;
+    }
+
+    lifecycleChanged(gameId: string): void {
+        this.activity++;
+        this.state(gameId).lifecycle++;
+        this.close(gameId);
+    }
+
+    setRunning(gameId: string, running: boolean): void {
+        this.state(gameId).running = running;
+        if (running) this.active.add(gameId);
+        else this.active.delete(gameId);
+        this.lifecycleChanged(gameId);
+    }
+
+    /** Capture the decision before showing the uninstall prompt, including keep-save uninstalls. */
+    removalDecision(gameId: string) {
+        const state = this.state(gameId);
+        const generation = this.rootGeneration;
+        const lifecycle = state.lifecycle;
+        const installation = this.installed(gameId);
+        const commits = state.commits;
+        const selection = ++state.selection;
+        const observe = () => {
+            const main = this.filePathFor(gameId);
+            const backups = this.backupsDirectory;
+            const stem = path.parse(main).name;
+            const files = checkBackupDirectory(backups)
+                ? fs.readdirSync(backups).filter(name => backupStem(name) === stem).sort()
+                    .map(name => [name, objectKey(path.join(backups, name))]) : [];
+            return JSON.stringify([objectKey(this.directory, true), entry(main) && objectKey(main),
+                entry(backups) && objectKey(backups, true), files]);
+        };
+        // A missing or inaccessible root still permits keeping all saves.
+        let original: string | undefined;
+        try { original = observe(); } catch { original = undefined; }
+        return (deleteSaves: boolean) => {
+            if (selection !== state.selection) conflict();
+            state.selection++;
+            if (lifecycle !== state.lifecycle || installation !== this.installed(gameId)
+                || (deleteSaves && (generation !== this.rootGeneration || commits !== state.commits
+                    || !original || original !== observe()))) conflict();
+        };
+    }
+
+    locationDecision() {
+        const activity = this.activity;
+        const root = this.directory;
+        const identity = this.isAvailable() ? objectKey(root, true) : null;
+        return () => {
+            if (this.active.size || activity !== this.activity || root !== this.directory
+                || identity !== (this.isAvailable() ? objectKey(root, true) : null)) conflict();
+        };
+    }
+
+    private scanRecovery(): void {
+        this.interrupted = [];
+        try {
+            this.interrupted.push(...this.operations.pending().map(op => op.target));
+            this.interrupted.push(...this.operations.interruptedCopies());
+        } catch {
+            this.interrupted.push(this.operations.directory);
+        }
+        try {
+            if (this.isAvailable()) this.interrupted.push(...recoveryFiles(this.directory));
+        } catch {
+            this.interrupted.push(this.directory);
+        }
+    }
+
+    /** Revisit interrupted saves on each explicit launcher listing. Keep diagnostics out of the game API. */
+    listForLauncher(gameId: string): SaveListing {
+        const store = this.get(gameId);
+        try {
+            return store.listForLauncher();
+        } catch (error) {
+            if (!(error instanceof SaveStoreError && error.details.length)) throw error;
+            const files = new Set(error.details);
+            const backups = this.backupsDirectory;
+            try {
+                if (checkBackupDirectory(backups)) {
+                    for (const name of fs.readdirSync(backups)) {
+                        if (backupStem(name) === path.parse(store.filePath).name) files.add(path.join(backups, name));
+                    }
+                }
+            } catch { files.add(backups); }
+            const details: string[] = [];
+            for (const file of files) {
+                details.push(file);
+                try {
+                    if (/-journal$|-wal$|-shm$/.test(file)) continue;
+                    if (!entry(file)) {
+                        details.push(t("errors.saveReadFailed"));
+                        continue;
+                    }
+                    const group = companions(file);
+                    if (group.length) {
+                        for (const sidecar of group) files.add(sidecar);
+                        continue;
+                    }
+                    const identity = objectKey(file);
+                    if ([...this.stores.values()].some(s => s.isOpen() && fileId(s.filePath) === fileId(file))) continue;
+                    checkJournalHeader(file);
+                    const db = new Database(file, { readonly: true, fileMustExist: true });
+                    try {
+                        const { evidence: e } = db.transaction(() => inspectSave(db, gameId, false, true))();
+                        if (identity !== objectKey(file)) changed();
+                        details.push(e.owner ? JSON.stringify(e.owner) : t("saves.ownerUnknown"),
+                            t(e.slotsComplete ? "saves.slotResults" : "saves.partialSlots",
+                                { readable: e.readable, payloadOnly: e.payloadOnly, damaged: e.damaged }),
+                            t(e.persistenceComplete ? "saves.keyResults" : "saves.partialKeys",
+                                { validPersistence: e.validPersistence, invalidPersistence: e.invalidPersistence }));
+                        if (e.issues.length) details.push(t("saves.incomplete"));
+                    } finally { db.close(); }
+                } catch { details.push(t("errors.saveReadFailed")); }
+            }
+            throw new SaveStoreError("conflict", error.message, details);
+        }
+    }
+
+    /** Recheck both roots before migration. Orphans remain at their original paths. */
+    checkRelocation(target: string): void {
+        this.scanRecovery();
+        if (this.interrupted.includes(this.operations.directory)) throw recoveryConflict(this.interrupted);
+        const paths = this.interrupted.filter(file => within(file, this.directory) || within(file, target));
+        if (paths.length) throw recoveryConflict(paths);
+        if (within(target, this.operations.directory)) conflict();
+        const unresolvedCopies = this.operations.pending().filter(op => op.kind === "candidate"
+            && (within(op.version.main, this.directory) || within(op.version.main, target)));
+        if (unresolvedCopies.length) throw recoveryConflict(unresolvedCopies.map(op => op.target));
+        if (entry(target)) {
+            const unresolved = recoveryFiles(target);
+            if (unresolved.length) throw recoveryConflict(unresolved);
+        }
+    }
+
+    private checkPending(gameId: string): void {
+        const main = this.filePathFor(gameId);
+        const pending = this.operations.pending().filter(op => op.target === main ||
+            (op.kind === "candidate" && op.version.main === main) ||
+            (op.kind === "backup" && op.version.gameId === gameId && within(op.target, this.backupsDirectory)));
+        if (pending.length) throw recoveryConflict(pending.map(op => op.target));
     }
 
     get directory(): string {
@@ -525,7 +890,10 @@ export class SaveStoreRegistry {
     /** Points at another directory. Closes every open file first; callers move the files. */
     setDirectory(savesDir: string): void {
         this.closeAll();
+        this.activity++;
+        this.rootGeneration++;
         this.savesDir = savesDir;
+        this.scanRecovery();
     }
 
     filePathFor(gameId: string): string {
@@ -549,6 +917,12 @@ export class SaveStoreRegistry {
             this.filePathFor(gameId),
             this.backupsDirectory,
             this.playerVersion,
+            this.operations,
+            this.state(gameId),
+            () => this.installed(gameId),
+            () => this.rootGeneration,
+            () => { this.activity++; },
+            id => Array.from(this.stores.values()).some(store => store.isOpen() && fileId(store.filePath) === id),
         );
         this.stores.set(gameId, store);
         return store;
@@ -569,6 +943,7 @@ export class SaveStoreRegistry {
         const original = backupKey();
         const stem = path.parse(main).name;
         const checkDirectories = () => {
+            this.checkPending(gameId);
             if (main !== this.filePathFor(gameId) || rootKey !== objectKey(this.directory, true)
                 || original !== backupKey() || this.stores.get(gameId)?.isOpen()) changed();
         };

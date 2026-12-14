@@ -132,6 +132,12 @@ export class AppController {
         this.saves = new SaveStoreRegistry(
             this.settingsStore.getSavesDirectory() ?? this.paths.savesDir,
             playerVersion,
+            path.join(this.paths.dataDir, "save-operations"),
+            gameId => {
+                const game = this.library.get(gameId);
+                return game ? JSON.stringify([game.installDir, game.current.installId,
+                    game.current.installedAt, game.current.version]) : null;
+            },
         );
         this.libraryState = new LibraryStateStore(this.paths.libraryStateFile);
         nativeTheme.themeSource = this.settingsStore.get().theme;
@@ -343,6 +349,7 @@ export class AppController {
                 confirmReplace: input => this.confirmReplace(input),
                 confirmPublisher: input => this.confirmPublisher(input),
             });
+            if (report.ok) this.saves.lifecycleChanged(report.gameId);
             reports.push(report);
         }
         if (reports.some(report => report.ok)) {
@@ -357,6 +364,7 @@ export class AppController {
         if (!game) {
             return failure("not_found", t("errors.notInstalled"));
         }
+        const consume = this.saves.removalDecision(gameId);
         const response = await this.showMessage({
             type: "warning",
             title: t("launcher.dialog.remove.title"),
@@ -376,15 +384,17 @@ export class AppController {
             return { ok: true, value: { removed: false, savesDeleted: false } };
         }
         const deleteSaves = response.response === 1;
-        this.closeGameWindow(gameId);
         let cleanup: (() => boolean) | undefined;
         try {
+            consume(deleteSaves);
+            this.closeGameWindow(gameId);
             if (deleteSaves) cleanup = this.saves.prepareRemoval(gameId);
         } catch (error) {
             return { ok: false, error: saveError(error) };
         }
         try {
             this.library.remove(gameId);
+            this.saves.lifecycleChanged(gameId);
         } catch (error) {
             return { ok: false, error: toLauncherError(error, t("errors.removeFailed")) };
         }
@@ -612,7 +622,7 @@ export class AppController {
             return failure("not_found", t("errors.notInstalled"));
         }
         try {
-            const { headers, fileState, evidence } = this.saves.get(gameId).listForLauncher();
+            const { headers, fileState, evidence } = this.saves.listForLauncher(gameId);
             return { ok: true, fileState, ...(evidence ? { evidence } : {}), value: headers.map(toSlotSummary) };
         } catch (error) {
             return { ok: false, error: saveError(error) };
@@ -620,6 +630,7 @@ export class AppController {
     }
 
     readSavePreview(gameId: string, id: string): Result<string | null> {
+        if (!this.library.get(gameId)) return failure("not_found", t("errors.notInstalled"));
         try {
             return { ok: true, value: this.saves.get(gameId).readPreviewDataUrl(id) };
         } catch (error) {
@@ -628,6 +639,7 @@ export class AppController {
     }
 
     deleteSave(gameId: string, id: string): Result<{ deleted: boolean }> {
+        if (!this.library.get(gameId)) return failure("not_found", t("errors.notInstalled"));
         if (this.running.has(gameId)) {
             return failure("conflict", t("errors.gameRunningDelete"));
         }
@@ -643,24 +655,21 @@ export class AppController {
         if (!game) {
             return failure("not_found", t("errors.notInstalled"));
         }
-        const directory = this.saves.directory;
         const defaultName = `${path.basename(this.saves.filePathFor(gameId), ".nlsave")}-${dateStamp()}-${randomUUID()}.nlsave`;
-        const options = {
-            title: t("saves.dialog.exportTitle"),
-            defaultPath: path.join(app.getPath("documents"), defaultName),
-            filters: [{ name: t("saves.dialog.exportFilter"), extensions: ["nlsave"] }],
-        };
-        const result = this.launcherWindow
-            ? await dialog.showSaveDialog(this.launcherWindow, options)
-            : await dialog.showSaveDialog(options);
-        if (result.canceled || !result.filePath) {
-            return { ok: true, value: null };
-        }
         try {
-            if (this.library.get(gameId)?.installDir !== game.installDir || this.saves.directory !== directory) {
-                return failure("conflict", t("errors.saveReadFailed"));
+            const consume = this.saves.get(gameId).select("export");
+            const options = {
+                title: t("saves.dialog.exportTitle"),
+                defaultPath: path.join(app.getPath("documents"), defaultName),
+                filters: [{ name: t("saves.dialog.exportFilter"), extensions: ["nlsave"] }],
+            };
+            const result = this.launcherWindow
+                ? await dialog.showSaveDialog(this.launcherWindow, options)
+                : await dialog.showSaveDialog(options);
+            if (result.canceled || !result.filePath) {
+                return { ok: true, value: null };
             }
-            this.saves.get(gameId).exportTo(result.filePath);
+            consume().exportTo(result.filePath);
             return { ok: true, value: { path: result.filePath } };
         } catch (error) {
             return { ok: false, error: saveError(error) };
@@ -668,7 +677,6 @@ export class AppController {
     }
 
     async importSave(gameId: string): Promise<Result<{ imported: true; slotCount: number } | null>> {
-        const directory = this.saves.directory;
         const game = this.library.get(gameId);
         if (!game) {
             return failure("not_found", t("errors.notInstalled"));
@@ -676,33 +684,30 @@ export class AppController {
         if (this.running.has(gameId)) {
             return failure("conflict", t("errors.gameRunningImport"));
         }
-        const options: OpenDialogOptions = {
-            title: t("saves.dialog.importTitle"),
-            properties: ["openFile"],
-            filters: [{ name: t("saves.dialog.exportFilter"), extensions: ["nlsave"] }],
-        };
-        const result = this.launcherWindow
-            ? await dialog.showOpenDialog(this.launcherWindow, options)
-            : await dialog.showOpenDialog(options);
-        if (result.canceled || result.filePaths[0] === undefined) {
-            return { ok: true, value: null };
-        }
         try {
+            const consume = this.saves.get(gameId).select("import");
+            const options: OpenDialogOptions = {
+                title: t("saves.dialog.importTitle"),
+                properties: ["openFile"],
+                filters: [{ name: t("saves.dialog.exportFilter"), extensions: ["nlsave"] }],
+            };
+            const result = this.launcherWindow
+                ? await dialog.showOpenDialog(this.launcherWindow, options)
+                : await dialog.showOpenDialog(options);
+            if (result.canceled || result.filePaths[0] === undefined) {
+                return { ok: true, value: null };
+            }
             if (this.running.has(gameId)) {
                 return failure("conflict", t("errors.gameRunningImport"));
             }
-            if (this.library.get(gameId)?.installDir !== game.installDir || this.saves.directory !== directory) {
-                return failure("conflict", t("errors.saveReadFailed"));
-            }
-            const summary = this.saves.get(gameId).importFrom(result.filePaths[0]);
-            this.notifyLibraryChanged(true);
-            return { ok: true, value: { imported: true, slotCount: summary.count } };
+            return consume().importFrom(result.filePaths[0]);
         } catch (error) {
             return { ok: false, error: saveError(error) };
         }
     }
 
     revealSave(gameId: string): Result<null> {
+        if (!this.library.get(gameId)) return failure("not_found", t("errors.notInstalled"));
         const savePath = this.saves.filePathFor(gameId);
         if (fs.existsSync(savePath)) {
             shell.showItemInFolder(savePath);
@@ -724,6 +729,9 @@ export class AppController {
         if (this.running.size > 0) {
             return failure("conflict", t("errors.saveLocationGameRunning"));
         }
+        let recheck;
+        try { recheck = this.saves.locationDecision(); }
+        catch (error) { return { ok: false, error: saveError(error) }; }
         const options: OpenDialogOptions = {
             title: t("settings.saveLocationDialog"),
             properties: ["openDirectory", "createDirectory"],
@@ -736,6 +744,8 @@ export class AppController {
         if (result.canceled || target === undefined) {
             return { ok: true, value: null };
         }
+        try { recheck(); }
+        catch (error) { return { ok: false, error: saveError(error) }; }
         const normalized = path.normalize(target);
         return this.moveSavesTo(normalized, sameDirectory(normalized, this.paths.savesDir) ? null : normalized);
     }
@@ -811,7 +821,8 @@ export class AppController {
             return { ok: false, error: { code: "invalid_argument", message: "Malformed request" } };
         }
         const response = await this.hostApi.dispatch(entry.context, payload.method, payload.params);
-        if (response.ok && (payload.method === "saves.write" || payload.method === "saves.delete")) {
+        if (response.ok && (payload.method === "saves.write" || payload.method === "saves.delete"
+            || payload.method === "persistence.setValue" || payload.method === "persistence.removeValue")) {
             this.notifyLibraryChanged(false);
         }
         return response;
@@ -892,6 +903,13 @@ export class AppController {
             return failure("invalid_argument", directoryProblemMessage(problem));
         }
 
+        let recheck;
+        try {
+            recheck = this.saves.locationDecision();
+            this.saves.checkRelocation(target);
+        } catch (error) {
+            return { ok: false, error: saveError(error) };
+        }
         let plan: RelocationPlan | null = null;
         let policy: ConflictPolicy = "keepTarget";
         if (this.saves.isAvailable()) {
@@ -936,6 +954,12 @@ export class AppController {
             }
         }
 
+        try {
+            recheck();
+            this.saves.checkRelocation(target);
+        } catch (error) {
+            return { ok: false, error: saveError(error) };
+        }
         this.saves.closeAll();
         let moved = 0;
         let conflicts = 0;
@@ -1043,6 +1067,7 @@ export class AppController {
         saveId?: string,
         booth: BoothSession | null = null,
     ): void {
+        this.saves.get(game.gameId).hasManagedSource();
         this.server.mount(game);
         const boothActive = booth !== null;
         const launchOptions: PlayerLaunchOptions = {
@@ -1090,6 +1115,7 @@ export class AppController {
             context,
             webContentsId: window.webContents.id,
         };
+        this.saves.setRunning(game.gameId, true);
         this.running.set(game.gameId, entry);
         this.runningByWebContents.set(entry.webContentsId, entry);
 
@@ -1442,7 +1468,7 @@ export class AppController {
         this.running.delete(entry.gameId);
         this.runningByWebContents.delete(entry.webContentsId);
         this.server.unmount(entry.gameId);
-        this.saves.close(entry.gameId);
+        this.saves.setRunning(entry.gameId, false);
         this.notifyGameState(entry.gameId, false, null);
         this.notifyLibraryChanged(true);
     }
@@ -1552,13 +1578,14 @@ function toSlotSummary(header: PlayerSaveHeader): SaveSlotSummary {
 
 function saveError(error: unknown): { code: "io_error" | "conflict" | "unsupported" | "internal"; message: string } {
     if (error instanceof SaveStoreError) {
+        const message = [error.message, ...error.details].join("\n");
         if (error.code === "conflict") {
-            return { code: "conflict", message: error.message };
+            return { code: "conflict", message };
         }
         if (error.code === "unsupported") {
-            return { code: "unsupported", message: error.message };
+            return { code: "unsupported", message };
         }
-        return { code: "io_error", message: error.message };
+        return { code: "io_error", message };
     }
     return { code: "io_error", message: error instanceof Error ? error.message : t("errors.saveReadFailed") };
 }

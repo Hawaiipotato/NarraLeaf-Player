@@ -1,0 +1,177 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { t } from "./i18n";
+
+export type SaveVersion = {
+    gameId: string;
+    installation: string | null;
+    lifecycle: number;
+    root: string;
+    rootId: string;
+    rootGeneration: number;
+    main: string;
+    fileId: string | null;
+    commits: number;
+};
+
+export type SaveProof = {
+    identity: string;
+    directory: string;
+    sha256: string;
+    manifest: string;
+};
+
+type Intent = {
+    kind: "create" | "candidate" | "backup" | "export";
+    target: string;
+    parent: string;
+    version: SaveVersion;
+    sourceManifest?: string;
+    source?: { path: string; identity: string; sha256: string };
+    outputManifest?: string;
+    candidateId?: string;
+};
+
+export type SaveOperation = Intent & {
+    id: string;
+    creator: string;
+    started: number;
+    phase: "registered" | "writing" | "written" | "synced" | "checked";
+    objectId?: string;
+    proof?: SaveProof;
+};
+
+function unavailable(): never {
+    throw Object.assign(new Error(t("errors.saveReadFailed")), { code: "EIO" });
+}
+
+/** Persistent observations of local writes. A receipt cannot authorize a later import. */
+export class SaveOperations {
+    private readonly creator = randomUUID();
+    private readonly file: string;
+    private identity: string | undefined;
+
+    constructor(readonly directory: string) {
+        this.file = path.join(directory, "operations.sqlite");
+    }
+
+    private syncDirectory(directory: string): void {
+        if (process.platform === "win32") return;
+        const fd = fs.openSync(directory, "r");
+        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    }
+
+    private access<T>(write: boolean, run: (database: Database.Database) => T): T {
+        const dir = fs.lstatSync(this.directory, { throwIfNoEntry: false });
+        if (!dir && write && !this.identity) fs.mkdirSync(this.directory, { mode: 0o700 });
+        else if (!dir?.isDirectory()) unavailable();
+        const creating = !dir;
+        if (["-wal", "-shm", "-journal"].some(suffix => fs.lstatSync(this.file + suffix, { throwIfNoEntry: false }))) {
+            unavailable();
+        }
+        const fileId = () => {
+            const stat = fs.lstatSync(this.file, { bigint: true });
+            if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) unavailable();
+            return `${stat.dev}:${stat.ino}`;
+        };
+        if (!creating && (this.identity ??= fileId()) !== fileId()) unavailable();
+        const db = new Database(this.file, { fileMustExist: !creating, readonly: !write, timeout: 5000 });
+        try {
+            if (write) db.pragma("synchronous = FULL");
+            if (creating) {
+                db.exec(`CREATE TABLE operations (
+                    id TEXT PRIMARY KEY, target TEXT NOT NULL, phase TEXT NOT NULL, record TEXT NOT NULL
+                ); CREATE UNIQUE INDEX unfinished ON operations(target) WHERE phase <> 'checked'`);
+                this.identity = fileId();
+                this.syncDirectory(this.directory);
+                this.syncDirectory(path.dirname(this.directory));
+            }
+            const result = run(db);
+            if (fileId() !== this.identity) unavailable();
+            return result;
+        } finally {
+            db.close();
+        }
+    }
+
+    initialize(): void {
+        this.access(true, () => undefined);
+    }
+
+    pending(): SaveOperation[] {
+        if (!this.identity && !fs.lstatSync(this.directory, { throwIfNoEntry: false })) return [];
+        return this.access(false, db => {
+            const rows = db.prepare("SELECT record FROM operations WHERE phase <> 'checked'").pluck().all() as string[];
+            return rows.map(row => JSON.parse(row) as SaveOperation);
+        });
+    }
+
+    /** A remaining automatic backup can explain an absent main even after verification completed. */
+    candidatesFor(main: string, backups: string[]): string[] {
+        if (!this.identity && !fs.lstatSync(this.directory, { throwIfNoEntry: false })) return [];
+        return this.access(false, db => {
+            const lookup = db.prepare(`SELECT record FROM operations
+                WHERE target = ? AND phase = 'checked' ORDER BY rowid DESC LIMIT 1`).pluck();
+            const associated = db.prepare("SELECT record FROM operations WHERE id = ?").pluck();
+            const copies: string[] = [];
+            for (const file of backups) {
+                const receipt = lookup.get(file);
+                if (typeof receipt !== "string") continue;
+                const backup = JSON.parse(receipt) as SaveOperation;
+                if (backup.kind !== "backup" || backup.version.main !== main || !backup.candidateId) continue;
+                const row = associated.get(backup.candidateId);
+                if (typeof row !== "string") continue;
+                const candidate = JSON.parse(row) as SaveOperation;
+                if (candidate.kind === "candidate" && candidate.version.main === main
+                    && path.dirname(candidate.target) === this.directory
+                    && /^\.import-[a-f0-9-]+\.tmp$/.test(path.basename(candidate.target))) copies.push(candidate.target);
+            }
+            return copies;
+        });
+    }
+
+    /** Include private copies with no matching completion record. Never adopt an orphan by name. */
+    interruptedCopies(): string[] {
+        if (!this.identity && !fs.lstatSync(this.directory, { throwIfNoEntry: false })) return [];
+        const files = fs.readdirSync(this.directory).filter(name => /\.tmp(?:-journal|-shm|-wal)?$/.test(name));
+        if (!files.length) return [];
+        return this.access(false, db => {
+            const receipt = db.prepare("SELECT record FROM operations WHERE target = ? AND phase = 'checked'").pluck();
+            return files.map(name => path.join(this.directory, name)).filter(file => {
+                const record = receipt.get(file) as string | undefined;
+                if (!record) return true;
+                const op = JSON.parse(record) as SaveOperation;
+                const stat = fs.lstatSync(file, { bigint: true });
+                return op.kind !== "candidate" || !stat.isFile() || stat.nlink !== 1n
+                    || op.proof?.identity !== `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+            });
+        });
+    }
+
+    begin(intent: Intent) {
+        let record: SaveOperation = { ...intent, id: randomUUID(), creator: this.creator, started: Date.now(), phase: "registered" };
+        this.access(true, db => {
+            db.prepare("INSERT INTO operations VALUES (?, ?, ?, ?)")
+                .run(record.id, record.target, record.phase, JSON.stringify(record));
+        });
+        const advance = (update: Partial<SaveOperation>) => {
+            const next = { ...record, ...update };
+            this.access(true, db => {
+                const result = db.prepare("UPDATE operations SET phase = ?, record = ? WHERE id = ? AND phase = ?")
+                    .run(next.phase, JSON.stringify(next), record.id, record.phase);
+                if (result.changes !== 1) unavailable();
+            });
+            record = next;
+        };
+        return {
+            id: record.id,
+            writing: () => advance({ phase: "writing" }),
+            identify: (objectId: string) => advance({ objectId }),
+            written: (objectId: string, outputManifest: string) => advance({ phase: "written", objectId, outputManifest }),
+            synced: () => advance({ phase: "synced" }),
+            checked: (proof: SaveProof) => advance({ phase: "checked", proof }),
+        };
+    }
+}
