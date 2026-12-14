@@ -204,13 +204,13 @@ class LauncherService(
     fun exportFileName(gameId: String): String =
         "${GameId.storageKey(gameId)}-${IsoTime.forFileName(clock())}${SaveFormat.FILE_EXTENSION}"
 
-    /** `VACUUM INTO` [destination], a scratch file the app then copies to the picked document. */
-    fun exportSave(gameId: String, destination: File): JsonObject {
+    /** Hand the verified private snapshot to the document writer through its pinned input. */
+    fun exportSave(gameId: String, destination: File, deliver: ((java.io.InputStream) -> Unit)? = null): JsonObject {
         if (library.get(gameId) == null) {
             return fail("not_found", messages.t("errors.notInstalled"))
         }
         return guarded {
-            saves.get(gameId).exportTo(destination)
+            saves.get(gameId).exportTo(destination, deliver)
             ok(JsonNull)
         }
     }
@@ -224,7 +224,7 @@ class LauncherService(
             return fail("conflict", messages.t("errors.gameRunningImport"))
         }
         return guarded {
-            val summary = saves.get(gameId).importFrom(source)
+            val summary = saves.get(gameId).importFrom(source) { library.get(gameId) != null && gameId !in runningGameIds() }
             ok(
                 buildJsonObject {
                     put("imported", JsonPrimitive(true))

@@ -2,13 +2,14 @@ package cn.mewbaka.narraleaf.player.core
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import androidx.sqlite.driver.bundled.SQLITE_OPEN_CREATE
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_NOFOLLOW
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READWRITE
 import androidx.sqlite.SQLiteException
 import androidx.sqlite.execSQL
 import java.io.File
+import java.io.InputStream
+import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -42,8 +43,7 @@ data class SaveSummary(
  *
  * Ordinary SQLite with a known `application_id`, so a wrong file is told apart from a damaged one.
  * Journal mode is DELETE, not WAL: a player who copies the `.nlsave` away must not leave the last few
- * autosaves behind in `-wal` sidecars. A connection is not thread-safe, so every method holds this
- * store's lock; the Host API already serializes one game's calls.
+ * autosaves behind in `-wal` sidecars. Connections are scoped to one coordinated operation.
  */
 class SaveStore(
     val gameId: String,
@@ -52,72 +52,109 @@ class SaveStore(
     private val playerVersion: String,
     private val driver: BundledSQLiteDriver,
     private val messages: Translator,
+    private val platform: SavePlatform,
 ) {
-    private var connection: SQLiteConnection? = null
+    private val coordinator = SaveCoordinator(platform, driver, messages)
+    private val publication = SavePublication(gameId, file, coordinator, driver, messages)
 
-    @Synchronized
     fun open(): SaveStore {
         mutate { }
         return this
     }
 
-    private fun <T> mutate(allowCreate: Boolean = true, write: (SQLiteConnection) -> T): T {
-        val isNew = !hasSource()
-        if (isNew && !allowCreate) throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
-        var opened = connection
-        try {
-            if (opened == null) {
-                if (isNew) file.parentFile?.mkdirs() else SaveFiles.validate(file, gameId, driver, messages)
-                val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW
-                opened = driver.open(sqlitePath(file), if (isNew) flags or SQLITE_OPEN_CREATE else flags)
-                if (isNew) opened.execSQL("PRAGMA journal_mode = DELETE")
-                opened.execSQL("PRAGMA synchronous = FULL")
-                opened.execSQL("PRAGMA foreign_keys = ON")
-            }
-            val db = opened
-            val result = transaction(db) {
-                if (pragmaLong(db, "synchronous") != 2L || pragmaLong(db, "foreign_keys") != 1L) {
-                    throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveReadFailed"))
+    fun close() = Unit
+    fun isOpen(): Boolean = false
+
+    private fun conflict(key: String = "saveChanged"): Nothing =
+        throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.$key"))
+
+    internal fun reconcile(journal: Journal, writing: Boolean = false) {
+        val parent = file.absoluteFile.parentFile!!
+        if (entry(parent) == null && journal.records(gameId).any { it.pending }) conflict("saveJournal")
+        platform.checkDirectory(parent)
+        publication.reconcile(journal, writing = writing)
+    }
+
+    private fun <T> mutate(
+        absent: (() -> T)? = null,
+        collides: ((SQLiteConnection) -> Boolean)? = null,
+        slot: SaveFormat.StoredRecord? = null,
+        persistence: Pair<String, String>? = null,
+        write: (SQLiteConnection) -> T,
+    ): T {
+        return coordinator.mutation(file) { journal, observedMissing ->
+            reconcile(journal, writing = true)
+            val isNew = !hasSource()
+            if (isNew && absent != null) return@mutation absent()
+            if (!isNew) SaveFiles.validate(file, gameId, driver, messages)
+            val payloadBytes = 3L * ((slot?.savedGameJson?.length ?: 0) + (persistence?.second?.length ?: 0)) +
+                (slot?.capture?.bytes?.size ?: 0)
+            publication.checkSpace(file.parentFile!!, payloadBytes)
+            val op = if (isNew) try {
+                publication.begin(journal, Purpose.FIRST, file)
+            } catch (_: NameOccupied) {
+                conflict()
+            } else null
+            val initial = if (isNew) mapOf(
+                "schemaVersion" to SaveFormat.SCHEMA_VERSION.toString(), "gameId" to gameId,
+                "createdAt" to IsoTime.now(), "lastPlayerVersion" to playerVersion,
+            ) else emptyMap()
+            val destination = op?.work ?: file
+            if (!isNew) journal.advance(gameId)
+            val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW
+            val result = driver.open(sqlitePath(destination), flags).use { db ->
+                if (isNew) db.execSQL("PRAGMA journal_mode = DELETE")
+                db.execSQL("PRAGMA synchronous = FULL")
+                db.execSQL("PRAGMA foreign_keys = ON")
+                transaction(db) {
+                    check(pragmaLong(db, "synchronous") == 2L && pragmaLong(db, "foreign_keys") == 1L)
+                    db.prepare("PRAGMA journal_mode").use { check(it.step() && it.getText(0) == "delete") }
+                    if (!isNew && observedMissing && collides?.invoke(db) == true) conflict()
+                    if (isNew) {
+                        db.execSQL("PRAGMA application_id = ${SaveFormat.APPLICATION_ID}")
+                        db.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
+                        initializeSchema(db)
+                        initial.forEach { (key, value) -> writeMeta(db, key, value) }
+                    } else {
+                        requireComplete(inspectSave(db, gameId), messages)
+                        writeMeta(db, "lastPlayerVersion", playerVersion)
+                    }
+                    val value = write(db)
+                    journal.checkLock()
+                    if (isNew) {
+                        checkInitialRows(db, initial, slot, persistence)
+                        value to checkedManifest(db).hex()
+                    } else {
+                        requireComplete(inspectSave(db, gameId), messages)
+                        value to ""
+                    }
                 }
-                if (isNew) {
-                    db.execSQL("PRAGMA application_id = ${SaveFormat.APPLICATION_ID}")
-                    db.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
-                    initializeSchema(db)
-                    writeMeta(db, "schemaVersion", SaveFormat.SCHEMA_VERSION.toString())
-                    writeMeta(db, "gameId", gameId)
-                    writeMeta(db, "createdAt", IsoTime.now())
-                } else {
-                    requireComplete(inspectSave(db, gameId), messages)
-                }
-                if (connection == null) writeMeta(db, "lastPlayerVersion", playerVersion)
-                write(db).also { requireComplete(inspectSave(db, gameId), messages) }
             }
-            connection = db
-            return result
-        } catch (error: Exception) {
-            if (opened !== connection) opened?.close()
-            throw storeError(error, messages)
+            if (op != null) {
+                val verified = publication.verify(journal, op, result.second)
+                try {
+                    publication.publish(journal, verified) { if (hasSource()) conflict() }
+                } catch (_: NameOccupied) {
+                    conflict()
+                }
+            }
+            result.first
         }
     }
 
-    @Synchronized
-    fun close() {
-        connection?.close()
-        connection = null
+    private fun contains(table: String, column: String, value: String): (SQLiteConnection) -> Boolean = { db ->
+        db.prepare("SELECT 1 FROM $table WHERE $column = ?").use {
+            it.bindText(1, value)
+            it.step()
+        }
     }
 
-    @Synchronized
-    fun isOpen(): Boolean = connection != null
-
-    @Synchronized
     fun summary(): SaveSummary = readExisting(SaveSummary.EMPTY) { db -> summarize(inspectSave(db, gameId)) }
 
-    @Synchronized
     fun listHeaders(): List<StoredSaveHeader> = readExisting(emptyList()) { db -> inspectSave(db, gameId).headers }
 
     internal data class SaveListing(val headers: List<StoredSaveHeader>, val fileState: String, val evidence: JsonObject? = null)
 
-    @Synchronized
     internal fun listForLauncher(): SaveListing = readExisting(SaveListing(emptyList(), "absent"), diagnostics = true) { db ->
         val result = inspectSave(db, gameId)
         val state = when {
@@ -129,7 +166,6 @@ class SaveStore(
         SaveListing(result.headers, state, result.evidence.takeIf { result.issues.isNotEmpty() })
     }
 
-    @Synchronized
     fun read(id: String): JsonObject? {
         val key = SaveFormat.normalizeSaveId(id)
         return readExisting(null) { db ->
@@ -137,14 +173,12 @@ class SaveStore(
         }
     }
 
-    @Synchronized
     fun readPreviewDataUrl(id: String): String? {
         val key = SaveFormat.normalizeSaveId(id)
         return readExisting(null) { db -> readSlot(db, key)?.capture?.let(SaveFormat::captureToDataUrl) }
     }
 
     /** Overwrite one slot, keeping its original `createdAt`. */
-    @Synchronized
     fun write(
         id: JsonElement?,
         savedGame: JsonElement?,
@@ -169,7 +203,7 @@ class SaveStore(
             nowMillis = nowMillis,
             previousCreatedAt = null,
         )
-        mutate { database ->
+        mutate(collides = contains("slots", "id", slotId), slot = record) { database ->
             val previousCreatedAt = database.prepare("SELECT header_json FROM slots WHERE id = ?").use { statement ->
                 statement.bindText(1, slotId)
                 if (statement.step()) SaveFormat.parseStoredHeader(statement.getText(0)).createdAt else null
@@ -204,11 +238,9 @@ class SaveStore(
         }
     }
 
-    @Synchronized
     fun delete(id: String): Boolean {
         val safeId = SaveFormat.normalizeSaveId(id)
-        if (!hasSource()) return false
-        return mutate(allowCreate = false) { database ->
+        return mutate(absent = { false }) { database ->
             database.prepare("DELETE FROM slots WHERE id = ?").use { statement ->
                 statement.bindText(1, safeId)
                 statement.step()
@@ -217,35 +249,31 @@ class SaveStore(
         }
     }
 
-    @Synchronized
     fun getAllPersistence(): JsonObject = readExisting(JsonObject(emptyMap())) { db -> readPersistence(db) }
 
-    @Synchronized
     fun getPersistence(key: String): JsonElement {
         val safeKey = requirePersistenceKey(key)
         return readExisting<JsonElement>(JsonNull) { db -> readPersistence(db, safeKey)[safeKey] ?: JsonNull }
     }
 
-    @Synchronized
     fun setPersistence(key: String, value: JsonElement?) {
         val safeKey = requirePersistenceKey(key)
         val normalized = SaveFormat.normalizeJsonValue(value, "persistence value", SaveFormat.MAX_PERSISTENCE_VALUE_BYTES)
-        mutate { database ->
+        val encoded = SaveFormat.encode(normalized)
+        mutate(collides = contains("persistence", "key", safeKey), persistence = safeKey to encoded) { database ->
             database.prepare(
                 "INSERT INTO persistence (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
             ).use { statement ->
                 statement.bindText(1, safeKey)
-                statement.bindText(2, SaveFormat.encode(normalized))
+                statement.bindText(2, encoded)
                 statement.step()
             }
         }
     }
 
-    @Synchronized
     fun removePersistence(key: String) {
         val safeKey = requirePersistenceKey(key)
-        if (!hasSource()) return
-        mutate(allowCreate = false) { database ->
+        mutate(absent = { Unit }) { database ->
             database.prepare("DELETE FROM persistence WHERE key = ?").use { statement ->
                 statement.bindText(1, safeKey)
                 statement.step()
@@ -253,35 +281,59 @@ class SaveStore(
         }
     }
 
-    /** A consistent copy of the whole file via `VACUUM INTO`, usable while the game is running. */
-    @Synchronized
-    fun exportTo(destination: File) {
-        val parent = destination.absoluteFile.parentFile?.canonicalFile ?: throw SaveStoreException(
-            SaveStoreErrorCode.CONFLICT, messages.t("errors.saveChooseNew"),
-        )
-        if (parent == file.absoluteFile.parentFile!!.canonicalFile ||
-            parent.startsWith(backupsDir.canonicalFile)
-        ) {
-            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveChooseNew"))
+    fun exportTo(destination: File, deliver: ((InputStream) -> Unit)? = null) {
+        val (completed, input) = coordinator.exclusive { journal ->
+            val parent = destination.absoluteFile.parentFile ?: conflict("saveChooseNew")
+            val real = parent.canonicalFile
+            if (real == file.absoluteFile.parentFile!!.canonicalFile || real.startsWith(backupsDir.canonicalFile)) {
+                conflict("saveChooseNew")
+            }
+            reconcile(journal)
+            if (!hasSource()) throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveMissing"))
+            val source = publication.seal(file)
+            // Only private deliveries may choose a different cache name on a definite collision.
+            repeat(if (deliver == null) 1 else 3) { attempt ->
+                val target = if (attempt == 0) destination else File(parent, "${UUID.randomUUID()}.nlsave")
+                publication.reconcile(journal, Purpose.EXPORT, writing = true, destination = target)
+                try {
+                    val work = publication.begin(journal, Purpose.EXPORT, target, source = source)
+                    val verified = publication.verify(journal, work, snapshot(work, source))
+                    val done = publication.publish(journal, verified, temporaryExport = deliver != null)
+                    return@exclusive done to if (deliver != null) publication.handoff(journal, done) else null
+                } catch (_: NameOccupied) {
+                    journal.checkLock()
+                }
+            }
+            conflict("saveChooseNew")
         }
-        copySnapshot(destination)
+        if (input != null && deliver != null) {
+            var received = false
+            try {
+                input.use {
+                    platform.notifyUser(messages.t("errors.saveSnapshot", mapOf("time" to completed.snapshotAt)))
+                    deliver(it)
+                }
+                received = true
+            } finally {
+                // A failed release leaves the durable cleanup flag set. Delivery has its own outcome.
+                try {
+                    coordinator.exclusive { publication.release(it, completed, received) }
+                } catch (_: SaveStoreException) {
+                    platform.notifyUser(messages.t("errors.saveRetained", mapOf("path" to completed.destination)))
+                }
+            }
+        }
     }
 
-    private fun copySnapshot(destination: File, pending: File? = null): ByteArray = try {
-        createSnapshot(destination, pending)
-    } catch (error: Exception) {
-        throw storeError(error, messages)
+    private fun snapshot(op: Operation, source: Seal): String {
+        publication.checkWork(op)
+        val expected = createSnapshot(op.work).hex()
+        if (expected != source.manifest || platform.identify(file) != source.identity || hasCompanions(file)) conflict()
+        return expected
     }
 
-    private fun createSnapshot(destination: File, pending: File?): ByteArray {
-        if (!hasSource(pending)) {
-            throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveMissing"))
-        }
-        destination.parentFile?.mkdirs()
-        if (entry(destination) != null || hasCompanions(destination)) {
-            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveChooseNew"))
-        }
-        val expected = driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { reader ->
+    private fun createSnapshot(destination: File): ByteArray {
+        return driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { reader ->
             reader.execSQL("BEGIN")
             try {
                 val manifest = checkedManifest(reader)
@@ -302,9 +354,6 @@ class SaveStore(
                 reader.execSQL("ROLLBACK")
             }
         }
-        SaveFiles.validate(destination, gameId, driver, messages)
-        compareSnapshot(destination, expected)
-        return expected
     }
 
     private fun checkedManifest(database: SQLiteConnection): ByteArray {
@@ -316,89 +365,98 @@ class SaveStore(
         }
     }
 
-    private fun compareSnapshot(candidate: File, expected: ByteArray) {
-        if (!fileManifest(candidate).contentEquals(expected)) {
-            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
-        }
-    }
-
-    private fun fileManifest(candidate: File): ByteArray {
-        if (entry(candidate)?.isRegularFile != true || hasCompanions(candidate)) {
-            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
-        }
-        checkJournalHeader(candidate, messages)
-        return driver.open(sqlitePath(candidate), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use {
-            it.execSQL("BEGIN")
+    private fun backup(journal: Journal, candidate: Operation, original: Seal): Operation {
+        repeat(3) {
+            val suffix = "${IsoTime.forFileName()}-${UUID.randomUUID().toString().take(6)}"
+            val target = File(backupsDir, "${file.nameWithoutExtension}-$suffix${SaveFormat.FILE_EXTENSION}")
             try {
-                checkedManifest(it)
-            } finally {
-                it.execSQL("ROLLBACK")
+                val work = publication.begin(journal, Purpose.BACKUP, target, source = original, related = candidate.id)
+                val verified = publication.verify(journal, work, snapshot(work, original))
+                return publication.publish(journal, verified) {
+                    if (publication.seal(file) != original) conflict()
+                }
+            } catch (_: NameOccupied) {
+                // Only a definitive name collision permits another fresh backup.
+            } catch (error: SaveStoreException) {
+                throw error
+            } catch (error: Exception) {
+                throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveBackupFailed"), error)
             }
         }
+        conflict("saveBackupFailed")
     }
 
-    /**
-     * Replace this game's save file with [source]. Validation happens on a private copy, never on the
-     * file the user picked; the live file is backed up with `VACUUM INTO` before it is replaced.
-     */
-    @Synchronized
-    fun importFrom(source: File): SaveSummary {
-        val temporary = File(file.parentFile, ".import-${UUID.randomUUID()}.tmp")
-        file.parentFile?.mkdirs()
-        val hadOld = hasSource()
-        if (entry(source)?.isRegularFile != true || hasCompanions(source)) {
-            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
+    fun importFrom(source: File, eligible: () -> Boolean = { true }): SaveSummary = coordinator.exclusive { journal ->
+        reconcile(journal, writing = true)
+        publication.reconcile(journal, Purpose.BACKUP, writing = true)
+        if (!eligible() || entry(source)?.isRegularFile != true || hasCompanions(source)) conflict("saveReadFailed")
+        val sourceId = platform.identify(source)
+        val selected = platform.readOnly(source, sourceId).use { it.digest() }
+        val original = if (hasSource()) publication.seal(file) else null
+        publication.checkSpace(file.parentFile!!, source.length() + if (original != null) file.length() else 0)
+        var candidate = try {
+            publication.begin(journal, Purpose.IMPORT, file, original = original)
+        } catch (_: NameOccupied) {
+            conflict()
         }
-        Files.copy(source.toPath(), temporary.toPath())
         try {
-            SaveFiles.validate(temporary, gameId, driver, messages, allowLegacy = true)
-            upgradeLegacyCopy(temporary)
-            val candidate = fileManifest(temporary)
-            val backedUp = if (hadOld) {
-                val backup = File(backupsDir, "${file.nameWithoutExtension}-${IsoTime.forFileName()}-${UUID.randomUUID().toString().take(6)}${SaveFormat.FILE_EXTENSION}")
-                try {
-                    if (entry(backupsDir)?.isDirectory == false) {
-                        throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
-                    }
-                    backup to copySnapshot(backup, temporary)
-                } catch (error: Exception) {
-                    if (error is SaveStoreException && error.code == SaveStoreErrorCode.BUSY) throw error
-                    throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveBackupFailed"), error)
+            val copy = candidate.work
+            platform.readOnly(source, sourceId).use { input ->
+                Files.newOutputStream(copy.toPath(), WRITE, LinkOption.NOFOLLOW_LINKS).use { input.copyTo(it) }
+            }
+            publication.checkWork(candidate)
+            if (platform.identify(source) != sourceId || hasCompanions(source) ||
+                platform.readOnly(copy, platform.identify(copy)).use { it.digest() } != selected
+            ) conflict()
+            candidate = candidate.copy(selection = sourceId, selectionBytes = selected)
+            journal.record(candidate)
+            val summary = SaveFiles.validate(copy, gameId, driver, messages, allowLegacy = true)
+            val expected = upgradeLegacyCopy(copy)
+            candidate = publication.verify(journal, candidate, expected)
+            val backup = original?.let { backup(journal, candidate, it) }
+            if (backup != null) {
+                candidate = candidate.copy(related = backup.id)
+                journal.record(candidate)
+            }
+            publication.publish(journal, candidate) {
+                if (!eligible() || hasSource() != (original != null)) conflict()
+                if (backup != null && (backup.related != candidate.id || backup.source != original ||
+                        backup.generation != candidate.generation || backup.owner != candidate.owner ||
+                        backup.parent != platform.identify(backupsDir, true) || backup.root != candidate.root ||
+                        journal.records(gameId).singleOrNull { it.id == backup.id } != backup ||
+                        backup.phase != Phase.COMPLETE || backup.published?.manifest != original.manifest ||
+                        backup.published != publication.seal(backup.target) || publication.seal(file) != original)
+                ) conflict("saveBackupChanged")
+                if (platform.identify(source) != sourceId || hasCompanions(source) ||
+                    platform.readOnly(source, sourceId).use { it.digest() } != selected
+                ) conflict()
+            }
+            summary
+        } catch (error: Exception) {
+            try {
+                val unresolved = journal.records(gameId).any {
+                    it.purpose == Purpose.BACKUP && it.related == candidate.id && it.pending && !it.refused
                 }
-            } else null
-            close()
-            val old = File(file.parentFile, "${file.name}.old-${UUID.randomUUID()}")
-            if (hasSource(temporary) != hadOld) {
-                throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
-            }
-            compareSnapshot(temporary, candidate)
-            if (backedUp != null) {
-                compareSnapshot(backedUp.first, backedUp.second)
-                compareSnapshot(file, backedUp.second)
-            }
-            if (hadOld && !file.renameTo(old)) {
-                throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
-            }
-            if (!temporary.renameTo(file)) {
-                if (hadOld) {
-                    old.renameTo(file)
+                if (unresolved && candidate.phase == Phase.VERIFIED) {
+                    // Keep both sides of the interrupted handoff. A later import needs a new backup.
+                    journal.record(candidate.copy(phase = Phase.RETAINED, recoveredFrom = candidate.phase))
+                } else {
+                    publication.abandonCopy(journal, candidate)
                 }
-                throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
+            } catch (cleanup: Exception) {
+                error.addSuppressed(cleanup)
             }
-            if (hadOld) {
-                old.delete()
-            }
-            open()
-            return summary()
-        } finally {
-            temporary.delete()
+            if (error is NameOccupied) conflict()
+            throw error
         }
     }
 
     /** Convert only a validated v0 import. The selected file and existing library stay untouched. */
-    private fun upgradeLegacyCopy(copy: File) {
-        driver.open(sqlitePath(copy), SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW).use { db ->
-            if (pragmaLong(db, "user_version") != 0L) return
+    private fun upgradeLegacyCopy(copy: File): String {
+        return driver.open(sqlitePath(copy), SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW).use { db ->
+            if (pragmaLong(db, "user_version") != 0L) return checkedManifest(db).hex()
+            db.execSQL("PRAGMA synchronous = FULL")
+            db.execSQL("PRAGMA foreign_keys = ON")
             transaction(db) {
                 requireComplete(inspectSave(db, gameId, allowLegacy = true), messages)
                 for ((table, required) in saveTables) {
@@ -423,46 +481,69 @@ class SaveStore(
                     it.step()
                 }
                 writeMeta(db, "lastPlayerVersion", playerVersion)
-                requireComplete(inspectSave(db, gameId), messages)
+                checkedManifest(db).hex()
             }
         }
     }
 
+    internal fun recover(journal: Journal, notices: MutableSet<String>) {
+        fun inspect(action: () -> Unit) {
+            try {
+                action()
+            } catch (error: Exception) {
+                notices.add(storeError(error, messages).message.orEmpty())
+            }
+        }
+        inspect { reconcile(journal, writing = true) }
+        inspect { checkBackups(journal) }
+        val exports = journal.records(gameId).filter { it.purpose == Purpose.EXPORT && it.pending }
+        for (op in exports) inspect { publication.reconcile(journal, Purpose.EXPORT, true, op.target) }
+        for (op in journal.records(gameId)) {
+            if (op.phase == Phase.RETAINED || op.phase == Phase.COMPLETE && op.cleanupPending) {
+                val path = if (op.phase == Phase.RETAINED) op.work else op.target
+                notices.add(messages.t("errors.saveRetained", mapOf("path" to path.path)))
+            }
+        }
+    }
+
+    internal fun checkBackups(journal: Journal) = publication.reconcile(journal, Purpose.BACKUP, writing = true)
+
     internal fun hasManagedSource(): Boolean = hasSource()
 
-    private fun hasSource(pending: File? = null): Boolean {
+    private fun hasSource(): Boolean {
         val stat = entry(file)
         val directory = file.parentFile!!
-        if (entry(directory) == null && connection == null) return false
+        if (entry(directory) == null) return false
         val unresolved = directory.listFiles()?.any {
             it.name.startsWith("${file.name}.old-") ||
-                (it.name.startsWith(".import-") && it.name.endsWith(".tmp") && it != pending)
+                (it.name.startsWith(".import-") && it.name.endsWith(".tmp"))
         }
-        if (unresolved != false || hasCompanions(file) || (stat == null && connection != null) ||
+        if (hasCompanions(file)) {
+            throw SaveStoreException(SaveStoreErrorCode.CONFLICT, companionNotice(file, messages))
+        }
+        if (unresolved != false ||
             (stat != null && (!stat.isRegularFile || stat.size() == 0L))
         ) {
             throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveReadFailed"))
         }
-        if (stat != null && connection == null) checkJournalHeader(file, messages)
+        if (stat != null) {
+            platform.identify(file)
+            checkJournalHeader(file, messages)
+        }
         return stat != null
     }
 
-    private fun <T> readExisting(empty: T, diagnostics: Boolean = false, read: (SQLiteConnection) -> T): T {
-        if (!hasSource()) return empty
-        try {
-            val db = connection ?: driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW)
-            try {
-                return readView(db) {
+    private fun <T> readExisting(empty: T, diagnostics: Boolean = false, read: (SQLiteConnection) -> T): T =
+        coordinator.exclusive { journal ->
+            reconcile(journal)
+            if (!hasSource()) return@exclusive empty
+            driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { db ->
+                readView(db) {
                     if (!diagnostics) verifyIdentity(db)
                     read(db)
                 }
-            } finally {
-                if (db !== connection) db.close()
             }
-        } catch (error: Exception) {
-            throw storeError(error, messages)
         }
-    }
 
     private fun verifyIdentity(database: SQLiteConnection) {
         if (pragmaLong(database, "application_id") != SaveFormat.APPLICATION_ID.toLong()) {
@@ -520,37 +601,49 @@ class SaveStoreRegistry(
     private val playerVersion: String,
     private val driver: BundledSQLiteDriver,
     private val messages: Translator,
+    private val platform: SavePlatform,
 ) {
+    private val coordinator = SaveCoordinator(platform, driver, messages)
     private val stores = HashMap<String, SaveStore>()
 
     val backupsDirectory: File get() = File(directory, "backups")
 
     fun fileFor(gameId: String): File = File(directory, SaveStore.fileNameFor(gameId))
 
-    fun hasFile(gameId: String): Boolean = fileFor(gameId).exists()
+    /** Reopen interrupted publications for verification only. Keep orphaned work in place. */
+    fun recover(): List<String> = coordinator.exclusive { journal ->
+        val notices = linkedSetOf<String>()
+        for (game in journal.pendingGames()) get(game).recover(journal, notices)
+        if (entry(directory) != null) {
+            objectKey(directory, folder = true)
+            for (item in (directory.listFiles()?.toList() ?: changed()) + entries()) {
+                val name = item.name
+                val main = name.substringBeforeLast(".nlsave-")
+                if (name != main && name.substringAfterLast(".nlsave-") in setOf("wal", "shm", "journal")) {
+                    notices.add(companionNotice(File(item.parentFile, "$main.nlsave"), messages))
+                }
+                if (name.startsWith(".import-") || name.contains(".nlsave.old-") ||
+                    name.startsWith(".save-") && !journal.registered(name.substringBefore(".tmp") + ".tmp")
+                ) notices.add(messages.t("errors.saveRetained", mapOf("path" to item.path)))
+            }
+        }
+        notices.toList()
+    }
+
+    fun hasFile(gameId: String): Boolean = coordinator.exclusive { journal ->
+        get(gameId).run { reconcile(journal); hasManagedSource() }
+    }
 
     private fun changed(): Nothing = throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.saveCleanupChanged"))
 
-    private fun objectKey(file: File, folder: Boolean = false): Map<String, Any> {
-        val attrs = entry(file) ?: changed()
-        if (folder) {
-            if (!attrs.isDirectory) changed()
-        } else if (!attrs.isRegularFile || hasCompanions(file)) changed()
-        val fields = if (folder) "dev,ino" else "dev,ino,nlink,size,ctime,lastModifiedTime"
-        val key = try {
-            Files.readAttributes(file.toPath(), "unix:$fields", LinkOption.NOFOLLOW_LINKS)
-        } catch (_: UnsupportedOperationException) {
-            changed()
-        } catch (_: IllegalArgumentException) {
-            changed()
-        }
-        if ((key["ino"] as? Number)?.toLong().let { it == null || it == 0L } ||
-            (!folder && (key["nlink"] as? Number)?.toLong() != 1L)
-        ) changed()
-        return key
+    private fun objectKey(file: File, folder: Boolean = false): FileIdentity = try {
+        if (!folder && hasCompanions(file)) changed()
+        platform.identify(file, folder)
+    } catch (_: Exception) {
+        changed()
     }
 
-    private fun checkedObject(file: File, gameId: String): Map<String, Any> {
+    private fun checkedObject(file: File, gameId: String): FileIdentity {
         val key = objectKey(file)
         SaveFiles.validate(file, gameId, driver, messages, allowLegacy = true)
         if (key != objectKey(file)) changed()
@@ -563,7 +656,13 @@ class SaveStoreRegistry(
         return backupsDirectory.listFiles()?.toList() ?: changed()
     }
 
-    fun backupsFor(gameId: String): List<File> = entries().filter { file ->
+    fun backupsFor(gameId: String): List<File> = coordinator.exclusive { journal ->
+        get(gameId).reconcile(journal)
+        val pending = journal.records(gameId).filter { it.pending && it.purpose == Purpose.BACKUP }.map { it.target }.toSet()
+        validBackups(gameId).filter { it.absoluteFile !in pending }
+    }
+
+    private fun validBackups(gameId: String) = entries().filter { file ->
         if (backupStem(file.name) != fileFor(gameId).nameWithoutExtension) return@filter false
         try {
             checkedObject(file, gameId)
@@ -574,58 +673,68 @@ class SaveStoreRegistry(
     }
 
     /** The returned operation reports unrecognized entries kept in the backup directory. */
-    @Synchronized
-    internal fun prepareRemoval(gameId: String): () -> Boolean {
-        close(gameId)
+    internal fun prepareRemoval(gameId: String): () -> Boolean = coordinator.exclusive { journal ->
+        val store = get(gameId)
+        fun prepare(state: Journal) {
+            store.reconcile(state, writing = true)
+            store.checkBackups(state)
+            if (state.records(gameId).any { it.pending && it.purpose != Purpose.EXPORT }) changed()
+        }
+        prepare(journal)
+        val revision = journal.generation(gameId)
         val main = fileFor(gameId)
         fun directoryKey(file: File) = entry(file)?.let { objectKey(file, folder = true) }
         val root = directoryKey(directory)
         val backups = directoryKey(backupsDirectory)
         fun checkDirectories() {
-            if (root != directoryKey(directory) || backups != directoryKey(backupsDirectory) ||
-                stores[gameId]?.isOpen() == true
+            if (root != directoryKey(directory) || backups != directoryKey(backupsDirectory)
             ) changed()
         }
-        fun enumerate(): Pair<Map<File, Map<String, Any>>, Boolean> {
+        fun enumerate(): Pair<Map<File, FileIdentity>, Boolean> {
             checkDirectories()
-            val files = linkedMapOf<File, Map<String, Any>>()
+            val files = linkedMapOf<File, FileIdentity>()
             var retained = false
             for (file in entries()) {
                 val stem = backupStem(file.name)
                 if (stem == null) retained = true
                 if (stem == main.nameWithoutExtension) files[file] = checkedObject(file, gameId)
             }
-            if (get(gameId).hasManagedSource()) files[main] = checkedObject(main, gameId)
+            if (store.hasManagedSource()) files[main] = checkedObject(main, gameId)
             return files to retained
         }
         val plan = enumerate().first
-        return {
-            synchronized(this) {
+        val remove = {
+            coordinator.exclusive { currentJournal ->
+                prepare(currentJournal)
+                if (currentJournal.generation(gameId) != revision) changed()
                 val (current, retained) = enumerate()
                 if (plan != current) changed()
+                currentJournal.advance(gameId)
                 for ((file, key) in plan) {
                     checkDirectories()
-                    if (file == main && !get(gameId).hasManagedSource()) changed()
+                    if (file == main && !store.hasManagedSource()) changed()
                     if (checkedObject(file, gameId) != key) changed()
+                    currentJournal.checkLock()
                     Files.delete(file.toPath())
+                    platform.syncDirectory(file.parentFile!!)
                 }
                 val remaining = enumerate()
                 if (remaining.first.isNotEmpty()) changed()
                 retained || remaining.second
             }
         }
+        remove
     }
 
     @Synchronized
     fun get(gameId: String): SaveStore {
         stores[gameId]?.let { return it }
-        val store = SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, messages)
+        val store = SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, messages, platform)
         stores[gameId] = store
         return store
     }
 
     /** A summary without creating a file for a game that has never saved. */
-    @Synchronized
     fun peek(gameId: String): SaveSummary {
         return get(gameId).summary()
     }
@@ -664,12 +773,12 @@ object SaveFiles {
     }
 }
 
-private fun summarize(result: SaveInspection): SaveSummary {
+internal fun summarize(result: SaveInspection): SaveSummary {
     val latest = result.headers.firstOrNull()
     return SaveSummary(result.headers.size, latest?.updatedAt, latest?.id, latest?.line, latest?.speaker)
 }
 
-private fun requireComplete(result: SaveInspection, messages: Translator) {
+internal fun requireComplete(result: SaveInspection, messages: Translator) {
     val issues = result.issues
     when {
         "format" in issues -> throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveNotSave"))
@@ -680,20 +789,23 @@ private fun requireComplete(result: SaveInspection, messages: Translator) {
     }
 }
 
-private fun storeError(error: Exception, messages: Translator): SaveStoreException {
+internal fun storeError(error: Exception, messages: Translator): SaveStoreException {
     if (error is SaveStoreException) return error
     // AndroidX exposes the bundled driver's result code only in the exception message.
     val reason = error.message.orEmpty()
     if (error is SQLiteException && Regex("SQLITE_(BUSY|LOCKED)|database (table |schema )?is (locked|busy)").containsMatchIn(reason)) {
         return SaveStoreException(SaveStoreErrorCode.BUSY, messages.t("errors.saveBusy"), error)
     }
-    if (error is java.io.IOException || error is SQLiteException && Regex("disk I/O|unable to open|readonly|disk is full").containsMatchIn(reason)) {
+    if (error !is SQLiteException && error !is SaveInputException) {
+        return SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveReadFailed"), error)
+    }
+    if (error is SQLiteException && Regex("disk I/O|unable to open|readonly|disk is full").containsMatchIn(reason)) {
         return SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveReadFailed"), error)
     }
     return SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"), error)
 }
 
-private inline fun <T> readView(db: SQLiteConnection, read: () -> T): T {
+internal inline fun <T> readView(db: SQLiteConnection, read: () -> T): T {
     db.execSQL("BEGIN")
     try {
         return read()
@@ -721,16 +833,16 @@ private fun initializeSchema(database: SQLiteConnection) {
 }
 
 // Resolve system aliases such as /tmp while leaving the final component to SQLite's NOFOLLOW.
-private fun sqlitePath(file: File): String = File(file.absoluteFile.parentFile!!.canonicalFile, file.name).path
+internal fun sqlitePath(file: File): String = File(file.absoluteFile.parentFile!!.canonicalFile, file.name).path
 
-private fun entry(file: File): BasicFileAttributes? = try {
+internal fun entry(file: File): BasicFileAttributes? = try {
     Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
 } catch (_: NoSuchFileException) {
     null
 }
 
 // Opening a WAL database read-only can still create sidecars.
-private fun checkJournalHeader(file: File, messages: Translator) {
+internal fun checkJournalHeader(file: File, messages: Translator) {
     try {
         java.io.RandomAccessFile(file, "r").use {
             it.seek(18)
@@ -743,7 +855,15 @@ private fun checkJournalHeader(file: File, messages: Translator) {
     }
 }
 
-private fun hasCompanions(file: File): Boolean =
+/** A zero-length rollback journal has no pages. Preserve even that group until its ownership is clear. */
+private fun companionNotice(file: File, messages: Translator): String {
+    val journal = entry(File(file.path + "-journal"))
+    val empty = journal?.isRegularFile == true && journal.size() == 0L &&
+        entry(File(file.path + "-wal")) == null && entry(File(file.path + "-shm")) == null
+    return messages.t(if (empty) "errors.saveEmptyJournal" else "errors.saveCompanions", mapOf("path" to file.path))
+}
+
+internal fun hasCompanions(file: File): Boolean =
     listOf("-wal", "-journal", "-shm").any { entry(File(file.path + it)) != null }
 
 internal fun pragmaLong(database: SQLiteConnection, name: String): Long =
@@ -760,14 +880,14 @@ private fun writeMeta(database: SQLiteConnection, key: String, value: String) {
     }
 }
 
-private inline fun <T> transaction(database: SQLiteConnection, block: () -> T): T {
+internal inline fun <T> transaction(database: SQLiteConnection, block: () -> T): T {
     database.execSQL("BEGIN IMMEDIATE")
     try {
         val result = block()
         database.execSQL("COMMIT")
         return result
     } catch (error: Throwable) {
-        runCatching { database.execSQL("ROLLBACK") }
+        runCatching { database.execSQL("ROLLBACK") }.onFailure(error::addSuppressed)
         throw error
     }
 }

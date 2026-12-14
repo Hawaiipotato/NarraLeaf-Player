@@ -1,0 +1,315 @@
+package cn.mewbaka.narraleaf.player.core
+
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_NOFOLLOW
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardOpenOption.WRITE
+import java.util.UUID
+
+internal class NameOccupied : Exception()
+
+/** All operations here require the coordinator's process and filesystem locks. */
+internal class SavePublication(
+    private val game: String,
+    private val main: File,
+    private val coordinator: SaveCoordinator,
+    private val driver: BundledSQLiteDriver,
+    private val messages: Translator,
+) {
+    private val root = main.absoluteFile.parentFile!!
+    private val platform = coordinator.platform
+
+    private fun fail(key: String, op: Operation? = null, cause: Exception? = null): Nothing =
+        throw SaveStoreException(
+            SaveStoreErrorCode.CONFLICT,
+            messages.t("errors.$key", mapOf("path" to op?.let { "${it.destination} (${it.work.name})" }, "id" to op?.id)), cause,
+        )
+
+    fun seal(file: File): Seal {
+        if (hasCompanions(file)) fail("saveReadFailed")
+        val id = platform.identify(file)
+        checkJournalHeader(file, messages)
+        val manifest = driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { db ->
+            readView(db) {
+                val result = inspectSave(db, game, manifest = true)
+                requireComplete(result, messages)
+                checkNotNull(result.digest).hex()
+            }
+        }
+        val bytes = platform.readOnly(file, id).use { it.digest() }
+        if (platform.identify(file) != id || hasCompanions(file)) fail("saveReadFailed")
+        return Seal(id, bytes, manifest)
+    }
+
+    private fun checkParents(op: Operation) {
+        val parent = op.target.parentFile!!
+        if (op.root != platform.identify(root, true) || op.parent != platform.identify(parent, true) ||
+            op.work.parentFile != parent || op.temporary != temporaryName(op.purpose, op.id)
+        ) fail("saveChanged", op)
+    }
+
+    private fun temporaryName(purpose: Purpose, id: String) = ".save-${purpose.name.lowercase()}-$id.tmp"
+
+    // Budget the output and rollback or staging space, leaving room for metadata and receipts.
+    fun checkSpace(directory: File, bytes: Long) {
+        val available = platform.availableBytes(directory)
+        val overhead = 1024L * 1024
+        val needed = bytes.coerceIn(0, (Long.MAX_VALUE - overhead) / 2) * 2 + overhead
+        if (available < needed) throw SaveStoreException(
+            SaveStoreErrorCode.IO,
+            messages.t("errors.saveSpace", mapOf("needed" to needed, "available" to available, "path" to directory.path)),
+        )
+    }
+
+    fun begin(
+        journal: Journal, purpose: Purpose, target: File, original: Seal? = null,
+        source: Seal? = null, related: String? = null,
+    ): Operation {
+        val parent = target.absoluteFile.parentFile!!
+        platform.checkDirectory(parent)
+        if (original == null && (entry(target) != null || hasCompanions(target))) throw NameOccupied()
+        if (source != null) checkSpace(parent, main.length())
+        repeat(3) {
+            val id = UUID.randomUUID().toString()
+            val op = Operation(
+                id, coordinator.owner, game, purpose, platform.identify(root, true), platform.identify(parent, true),
+                target.absolutePath, temporaryName(purpose, id), journal.generation(game), original, source, related,
+                snapshotAt = if (purpose == Purpose.EXPORT) IsoTime.now() else null,
+            )
+            if (hasCompanions(op.work)) return@repeat
+            journal.record(op)
+            checkParents(op)
+            try {
+                platform.createExclusive(op.work)
+            } catch (_: FileAlreadyExistsException) {
+                journal.record(op.copy(phase = Phase.ABORTED))
+                return@repeat
+            }
+            val created = platform.identify(op.work)
+            platform.syncDirectory(parent)
+            return op.copy(phase = Phase.WRITING, created = created).also {
+                journal.record(it)
+                checkWork(it)
+            }
+        }
+        fail("saveChooseNew")
+    }
+
+    fun checkWork(op: Operation) {
+        checkParents(op)
+        if (op.created?.sameObject(platform.identify(op.work)) != true || hasCompanions(op.work)) fail("saveChanged", op)
+    }
+
+    private fun sync(file: File) = FileChannel.open(file.toPath(), WRITE, NOFOLLOW_LINKS).use { it.force(true) }
+
+    fun verify(journal: Journal, op: Operation, expected: String): Operation {
+        checkWork(op)
+        sync(op.work)
+        val sealed = seal(op.work)
+        checkWork(op)
+        if (sealed.manifest != expected) fail("saveChanged", op)
+        return op.copy(phase = Phase.VERIFIED, sealed = sealed).also { journal.record(it) }
+    }
+
+    // Only an unconsumed copy can be discarded. Never discard potential first progress.
+    fun abandonCopy(journal: Journal, op: Operation) {
+        if (op.purpose == Purpose.FIRST || journal.records(game).singleOrNull { it.id == op.id } != op) return
+        if (op.phase != Phase.VERIFIED && op.phase != Phase.WRITING) return
+        journal.checkLock()
+        checkWork(op)
+        if (op.sealed != null) {
+            if (seal(op.work) != op.sealed) return
+        } else {
+            val expected = op.selectionBytes ?: return
+            if (platform.readOnly(op.work, platform.identify(op.work)).use { it.digest() } != expected) return
+        }
+        journal.checkLock()
+        checkWork(op)
+        Files.delete(op.work.toPath())
+        platform.syncDirectory(op.work.parentFile!!)
+        journal.record(op.copy(phase = Phase.ABORTED))
+    }
+
+    fun publish(journal: Journal, op: Operation, temporaryExport: Boolean = false, authorize: () -> Unit = {}): Operation {
+        check(op.phase == Phase.VERIFIED && op.owner == coordinator.owner && op.sealed != null)
+        check(journal.records(game).single { it.id == op.id } == op)
+        if (op.original == null && (entry(op.target) != null || hasCompanions(op.target))) {
+            journal.record(op.copy(phase = Phase.RETAINED, refused = true))
+            throw NameOccupied()
+        }
+        checkWork(op)
+        if (seal(op.work) != op.sealed) fail("saveChanged", op)
+        if (op.purpose != Purpose.EXPORT && journal.generation(game) != op.generation) fail("saveChanged", op)
+        authorize()
+        if (op.purpose == Purpose.FIRST || op.purpose == Purpose.IMPORT) journal.advance(game)
+        var current = op.copy(phase = Phase.PREPARED, cleanupPending = temporaryExport)
+        journal.record(current)
+        var attempted = false
+        var switched = false
+        try {
+            checkWork(current)
+            if (op.sealed.identity != platform.identify(op.work) || hasCompanions(op.target)) fail("saveChanged", op)
+            journal.checkLock()
+            attempted = true
+            val result = platform.publish(op.work, op.sealed.identity, op.target, op.original?.identity)
+            when (result) {
+                Publication.OCCUPIED, Publication.UNSUPPORTED, Publication.REJECTED -> {
+                    journal.record(op.copy(phase = Phase.RETAINED, refused = true))
+                    if (result == Publication.OCCUPIED) throw NameOccupied()
+                    fail(if (result == Publication.UNSUPPORTED) "saveUnsupported" else "saveChanged", op)
+                }
+                Publication.UNKNOWN -> {
+                    try {
+                        journal.record(current.copy(phase = Phase.UNKNOWN))
+                    } catch (error: Exception) {
+                        fail("saveUnknown", op, error)
+                    }
+                    fail("saveUnknown", op)
+                }
+                Publication.SWITCHED, Publication.DIRECTORY_SYNCED -> {
+                    switched = true
+                    current = current.copy(phase = if (result == Publication.SWITCHED) Phase.SWITCHED else Phase.SYNCED)
+                    journal.record(current)
+                    if (result == Publication.SWITCHED) fail("saveSwitched", op)
+                    return finish(journal, current)
+                }
+            }
+        } catch (e: NameOccupied) {
+            throw e
+        } catch (e: Exception) {
+            if (switched) fail("saveSwitched", op, e)
+            if (!attempted || e is SaveStoreException) throw e
+            fail("saveUnknown", op, e)
+        }
+    }
+
+    private fun finish(journal: Journal, op: Operation): Operation {
+        checkParents(op)
+        val expected = checkNotNull(op.sealed)
+        if (entry(op.work) != null || hasCompanions(op.work) || hasCompanions(op.target) ||
+            !platform.identify(op.target).sameObject(expected.identity)
+        ) fail("saveChanged", op)
+        if (op.phase != Phase.SYNCED) {
+            if (!matchesPublished(op)) fail("saveChanged", op)
+            sync(op.target)
+            platform.syncDirectory(op.target.parentFile!!)
+            journal.record(op.copy(phase = Phase.SYNCED))
+        }
+        val actual = seal(op.target)
+        if (!actual.identity.sameObject(expected.identity) || actual.bytes != expected.bytes ||
+            actual.manifest != expected.manifest || (op.published != null && actual != op.published)
+        ) fail("saveChanged", op)
+        val checked = op.copy(phase = Phase.CHECKED, published = actual)
+        journal.record(checked)
+        checkParents(checked)
+        if (platform.identify(op.target) != actual.identity || hasCompanions(op.target)) fail("saveChanged", op)
+        return checked.copy(phase = Phase.COMPLETE).also { journal.record(it) }
+    }
+
+    private fun matchesPublished(op: Operation): Boolean {
+        val actual = seal(op.target)
+        val expected = checkNotNull(op.sealed)
+        return expected.identity.sameObject(actual.identity) && expected.bytes == actual.bytes && expected.manifest == actual.manifest
+    }
+
+    /** Recovery only completes verification. An old record can never invoke publish. */
+    fun reconcile(journal: Journal, purpose: Purpose? = null, writing: Boolean = false, destination: File? = null) {
+        val records = journal.records(game)
+        for (op in records.filter { it.pending }) {
+            if (purpose == null && op.purpose !in setOf(Purpose.FIRST, Purpose.IMPORT)) continue
+            if (purpose != null && op.purpose != purpose) continue
+            if (destination != null && op.target != destination.absoluteFile) continue
+            if (op.phase == Phase.RETAINED) {
+                if (op.purpose == Purpose.BACKUP && op.refused) continue
+                if (op.purpose == Purpose.IMPORT && op.original != null && entry(main) != null &&
+                    (op.refused || op.recoveredFrom != null)
+                ) {
+                    checkParents(op)
+                    seal(main)
+                    continue
+                }
+            }
+            val known = op.phase in setOf(Phase.SWITCHED, Phase.SYNCED, Phase.CHECKED)
+            if (!known && op.phase !in setOf(Phase.PREPARED, Phase.UNKNOWN)) {
+                if (op.purpose == Purpose.IMPORT && op.original != null && entry(main) != null &&
+                    op.target == main.absoluteFile && seal(main) == op.original
+                ) {
+                    checkParents(op)
+                    // The old save is intact. Invalidate an interrupted handoff, keeping the candidate.
+                    if (op.sealed != null && seal(op.work) == op.sealed) {
+                        if (op.phase != Phase.RETAINED) {
+                            journal.record(op.copy(phase = Phase.RETAINED, recoveredFrom = op.phase))
+                            if (writing) fail("saveRetained", op)
+                        }
+                        continue
+                    }
+                    if (!writing) continue
+                }
+                fail("saveRetained", op)
+            }
+            try {
+                checkParents(op)
+                if (op.purpose in setOf(Purpose.FIRST, Purpose.IMPORT) &&
+                    (op.target != main.absoluteFile || journal.generation(game) != op.generation + 1)
+                ) fail("saveChanged", op)
+                if (!known && entry(op.work) != null && op.sealed == seal(op.work) &&
+                    (if (op.original == null) entry(op.target) == null && !hasCompanions(op.target) else seal(op.target) == op.original)
+                ) {
+                    journal.record(op.copy(phase = Phase.RETAINED, recoveredFrom = op.phase))
+                    fail("saveRetained", op)
+                }
+                finish(journal, op.copy(recoveredFrom = op.recoveredFrom ?: op.phase))
+            } catch (e: Exception) {
+                if (journal.records(game).any { it.id == op.id && it.phase == Phase.RETAINED }) throw e
+                fail(if (known) "saveSwitched" else "saveUnknown", op, e)
+            }
+            if (writing) fail("saveRecovered", op)
+        }
+        if (purpose == null) {
+            val registered = records.filter { it.pending }.map { it.temporary }.toSet()
+            val files = root.listFiles() ?: fail("saveReadFailed")
+            if (files.any { it.name.startsWith(".save-") && it.name.substringBefore(".tmp") + ".tmp" !in registered &&
+                    it.name.contains(".tmp") && !journal.registered(it.name.substringBefore(".tmp") + ".tmp") }
+            ) fail("saveJournal")
+        }
+    }
+
+    fun handoff(journal: Journal, op: Operation): java.io.FileInputStream {
+        check(op.phase == Phase.COMPLETE && op.owner == coordinator.owner && op.purpose == Purpose.EXPORT)
+        val expected = checkNotNull(op.published)
+        checkParents(op)
+        val input = platform.readOnly(op.target, expected.identity)
+        try {
+            if (input.digest() != expected.bytes || platform.identify(op.target) != expected.identity || hasCompanions(op.target)) {
+                fail("saveChanged", op)
+            }
+            input.channel.position(0)
+            checkParents(op)
+            check(journal.records(game).single { it.id == op.id } == op)
+            journal.checkLock()
+            return input
+        } catch (error: Throwable) {
+            input.close()
+            throw error
+        }
+    }
+
+    fun release(journal: Journal, op: Operation, received: Boolean) {
+        if (op.owner != coordinator.owner || op.purpose != Purpose.EXPORT || op.phase != Phase.COMPLETE ||
+            journal.records(game).singleOrNull { it.id == op.id } != op
+        ) fail("saveRetained", op)
+        val receipt = op.copy(delivered = received, cleanupPending = true)
+        journal.record(receipt)
+        checkParents(op)
+        if (entry(op.target) == null || seal(op.target) != op.published) fail("saveRetained", op)
+        journal.checkLock()
+        Files.delete(op.target.toPath())
+        platform.syncDirectory(op.target.parentFile!!)
+        journal.record(receipt.copy(cleanupPending = false))
+    }
+}

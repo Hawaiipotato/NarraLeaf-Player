@@ -62,6 +62,7 @@ class GameActivity : Activity() {
             !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
+            gameId?.let { app.launching.remove(it) }
             finish()
             return
         }
@@ -158,6 +159,10 @@ class GameActivity : Activity() {
         val params = request["params"]
         app.io.execute {
             val response = app.hostApi.dispatch(session, method, params)
+            if (method in setOf("saves.write", "saves.delete", "persistence.setValue", "persistence.removeValue")) {
+                val error = response["error"] as? JsonObject
+                app.showSaveNotice(error?.get("message").stringOrNull())
+            }
             app.main.post {
                 if (!isDestroyed) {
                     proxy.postMessage(buildJsonObject { put("id", JsonPrimitive(id)); put("response", response) }.toString())

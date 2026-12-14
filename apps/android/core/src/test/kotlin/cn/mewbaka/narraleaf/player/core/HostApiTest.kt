@@ -39,7 +39,7 @@ class HostApiTest {
     @BeforeEach
     fun setUp() {
         root = createTempDirectory("hostapi-kt-").toFile()
-        saves = SaveStoreRegistry(File(root, "saves"), "0.1.0", BundledSQLiteDriver()) { key, _ -> key }
+        saves = SaveStoreRegistry(File(root, "saves"), "0.1.0", BundledSQLiteDriver(), { key, _ -> key }, JvmSavePlatform(root))
         api = HostApi(saves, File(root, "logs"), "0.1.0")
         session = Session(manifest())
     }

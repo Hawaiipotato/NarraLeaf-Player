@@ -127,6 +127,29 @@ private fun metadata(db: SQLiteConnection, visit: ((Row) -> Unit)? = null): Pair
     return owner.takeIf { indexed } to values
 }
 
+/** Verify the first transaction against the request before taking its logical digest. */
+internal fun checkInitialRows(
+    db: SQLiteConnection, expected: Map<String, String>, slot: SaveFormat.StoredRecord?, persistence: Pair<String, String>?,
+) {
+    check(metadata(db).second == expected)
+    var slots = 0
+    rows(db, "slots") { row ->
+        check(slot != null && ++slots == 1)
+        check(row[0].text() == slot.header.id && row[1].text() == SaveFormat.encodeHeader(slot.header))
+        check(row[2].text() == slot.savedGameJson && row[5].bytes.decodeToString() == slot.updatedAtMillis.toString())
+        val image = slot.capture
+        if (image == null) check(row[3].type == "null" && row[4].type == "null")
+        else check(row[3].type == "blob" && row[3].bytes.contentEquals(image.bytes) && row[4].text() == image.mime)
+    }
+    check((slots == 0) == (slot == null))
+    var keys = 0
+    rows(db, "persistence") { row ->
+        check(persistence != null && ++keys == 1)
+        check(row[0].text() == persistence.first && row[1].text() == persistence.second)
+    }
+    check((keys == 0) == (persistence == null))
+}
+
 internal fun currentIdentity(db: SQLiteConnection) = metadata(db).let { it.first to it.second["schemaVersion"] }
 
 internal data class SaveInspection(

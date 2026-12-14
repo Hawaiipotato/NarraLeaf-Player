@@ -87,7 +87,7 @@ class SaveStoreTest {
     @BeforeEach
     fun setUp() {
         root = createTempDirectory("nlsave-kt-").toFile()
-        registry = SaveStoreRegistry(File(root, "saves"), "test", driver, messages)
+        registry = SaveStoreRegistry(File(root, "saves"), "test", driver, messages, JvmSavePlatform(root))
     }
 
     @AfterEach
@@ -186,7 +186,7 @@ class SaveStoreTest {
     @Test
     fun `skips backup for absence and includes a healthy empty file`() {
         val candidate = File(root, "candidate.nlsave")
-        val other = SaveStoreRegistry(File(root, "other"), "test", driver, messages)
+        val other = SaveStoreRegistry(File(root, "other"), "test", driver, messages, JvmSavePlatform(root))
         other.get(gameId).open().close()
         other.get(gameId).exportTo(candidate)
         val store = registry.get(gameId)
@@ -317,7 +317,7 @@ class SaveStoreTest {
 
     @Test
     fun `refuses to import another game's save, a non-save and a damaged save`() {
-        val other = SaveStoreRegistry(File(root, "other"), "test", driver, messages).get("@someone/else")
+        val other = SaveStoreRegistry(File(root, "other"), "test", driver, messages, JvmSavePlatform(root)).get("@someone/else")
         other.writeSlot("x", "{}", 1)
         val otherFile = File(root, "other.nlsave").also { other.exportTo(it) }
         other.close()
@@ -549,7 +549,7 @@ class SaveStoreTest {
             "INSERT INTO slots SELECT *, 'extra' FROM old", "DROP TABLE old")
         val copy = store.file.copyTo(File(root, "source.db"))
         val original = copy.readBytes()
-        val target = SaveStore(gameId, File(root, "target.db"), File(root, "other"), "test", driver, messages)
+        val target = SaveStore(gameId, File(root, "target.db"), File(root, "other"), "test", driver, messages, JvmSavePlatform(root))
         assertEquals(1, target.importFrom(copy).count)
         assertTrue(original.contentEquals(copy.readBytes()))
         assertEquals(json("{}"), target.read("slot-1")!!["savedGame"])

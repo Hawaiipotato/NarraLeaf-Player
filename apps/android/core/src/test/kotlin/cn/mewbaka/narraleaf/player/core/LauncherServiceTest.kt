@@ -40,7 +40,7 @@ class LauncherServiceTest {
     fun setUp() {
         root = createTempDirectory("launcher-kt-").toFile()
         library = GameLibrary(File(root, "games"), messages)
-        saves = SaveStoreRegistry(File(root, "saves"), "test", BundledSQLiteDriver(), messages)
+        saves = SaveStoreRegistry(File(root, "saves"), "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root))
         service = newService()
     }
 
@@ -200,6 +200,26 @@ class LauncherServiceTest {
         running.clear()
         assertTrue(service.deleteSave("@mewbaka/game", "slot-1")["value"]!!.jsonObject["deleted"]!!.jsonPrimitive.boolean)
         assertEquals("not_found", service.listSaves("@x/y").errorCode())
+    }
+
+    @Test
+    fun `document callback gets a stable snapshot and failures preserve the provider result`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        val scratch = File(root, "cache/exports/document.nlsave")
+        val selection = File(root, "selection.nlsave")
+        writeSave(id, "slot-1", "snapshot")
+        assertTrue(service.exportSave(id, scratch) { input ->
+            writeSave(id, "slot-1", "later")
+            selection.outputStream().use { input.copyTo(it) }
+        }.isOk())
+        assertFalse(scratch.exists())
+        assertEquals("later", saves.get(id).listHeaders().single().line)
+        assertTrue(service.importSave(id, selection).isOk())
+        assertEquals("snapshot", saves.get(id).listHeaders().single().line)
+        val failure = service.exportSave(id, scratch) { throw java.io.IOException("provider") }
+        assertEquals("io_error", failure.errorCode())
+        assertFalse(scratch.exists())
     }
 
     @Test
