@@ -1,0 +1,294 @@
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+type Identity = { dev: string; ino: string; size: string; mtimeNs: string };
+export type CustodyMarker = {
+    createdAt: number;
+    createdAtISO: string;
+    purpose: "transient" | "preserved";
+    reason: string;
+    entries: Record<string, Identity>;
+};
+
+export const CUSTODY_LIMITS = {
+    bytes: 128 * 1024 * 1024,
+    directories: 256,
+    transientDays: 30,
+    preservedDays: 180,
+} as const;
+
+export const CUSTODY_PREFIX = ".cleanup-";
+const MARKER = "marker.json";
+const DAY = 86_400_000;
+type RecordOnDisk = { directory: fs.BigIntStats; stamp: fs.BigIntStats; marker: CustodyMarker };
+const reminded = new Set<string>();
+const inUse = new Map<string, RecordOnDisk>();
+let notify: (detail: string) => void = () => {};
+
+export function onRetention(handler: (detail: string) => void): void {
+    notify = handler;
+}
+
+function stat(file: string): fs.BigIntStats {
+    return fs.lstatSync(file, { bigint: true });
+}
+
+function identity(s: fs.BigIntStats): Identity {
+    return { dev: String(s.dev), ino: String(s.ino), size: String(s.size), mtimeNs: String(s.mtimeNs) };
+}
+
+function matches(s: fs.BigIntStats, expected: Identity): boolean {
+    return s.isFile() && s.nlink === 1n && String(s.dev) === expected.dev && String(s.ino) === expected.ino &&
+        String(s.size) === expected.size && String(s.mtimeNs) === expected.mtimeNs;
+}
+
+function checkDirectory(dir: string, expected: fs.BigIntStats): void {
+    const s = stat(dir);
+    if (!s.isDirectory() || s.dev !== expected.dev || s.ino !== expected.ino) throw new Error(`Directory changed at ${dir}`);
+}
+
+function checkMarker(dir: string, record: RecordOnDisk): void {
+    checkDirectory(dir, record.directory);
+    if (!matches(stat(path.join(dir, MARKER)), identity(record.stamp))) throw new Error(`Marker changed at ${dir}`);
+}
+
+function describe(file: string): string {
+    try {
+        const { dev, ino, size, mtimeNs } = stat(file);
+        return `${path.resolve(file)} (dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs})`;
+    } catch (error) {
+        return `${path.resolve(file)} (${String(error)})`;
+    }
+}
+
+export function reportRetention(file: string, reason: string): string {
+    const names = [file];
+    try {
+        if (stat(file).isDirectory() && path.basename(file).startsWith(CUSTODY_PREFIX)) {
+            for (const name of fs.readdirSync(file)) names.push(path.join(file, name));
+        }
+    } catch (error) {
+        reason += ` (${String(error)})`;
+    }
+    const detail = [reason, ...names.map(describe)].join("\n");
+    try {
+        notify(detail);
+    } catch (error) {
+        console.error(detail, error);
+    }
+    return detail;
+}
+
+// Pin the marker before updating it. An interrupted write leaves an invalid marker, which
+// disqualifies the entire directory from automatic deletion.
+function writeMarker(dir: string, record: RecordOnDisk, create = false): void {
+    if (!create) checkMarker(dir, record);
+    const file = path.join(dir, MARKER);
+    const fd = fs.openSync(file, create ? "wx+" : "r+", 0o600);
+    try {
+        if (!create && !matches(fs.fstatSync(fd, { bigint: true }), identity(record.stamp))) {
+            throw new Error(`Marker changed at ${file}`);
+        }
+        const bytes = Buffer.from(`${JSON.stringify(record.marker)}\n`);
+        if (fs.writeSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error(`Short marker write at ${file}`);
+        fs.ftruncateSync(fd, bytes.length);
+        record.stamp = fs.fstatSync(fd, { bigint: true });
+        checkMarker(dir, record);
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+function readRecord(dir: string): RecordOnDisk {
+    const directory = stat(dir);
+    checkDirectory(dir, directory);
+    const file = path.join(dir, MARKER);
+    const stamp = stat(file);
+    if (!stamp.isFile() || stamp.nlink !== 1n) throw new Error(`Unexpected marker at ${file}`);
+    const marker: CustodyMarker = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!Number.isSafeInteger(marker.createdAt) || marker.createdAt < 0 ||
+        (marker.purpose !== "transient" && marker.purpose !== "preserved") || typeof marker.reason !== "string" ||
+        !marker.entries || typeof marker.entries !== "object" || Array.isArray(marker.entries)) {
+        throw new Error(`Incomplete marker at ${file}`);
+    }
+    const record = { directory, stamp, marker };
+    checkMarker(dir, record);
+    return record;
+}
+
+export function readMarker(dir: string): CustodyMarker | undefined {
+    try {
+        return readRecord(dir).marker;
+    } catch {
+        return undefined;
+    }
+}
+
+// Restrict enumeration while a publish is active. A process with the same account and
+// knowledge of a name can still reach it. Every destructive step also checks identity.
+export function createCustody(directory: string, reason: string): string {
+    const dir = fs.mkdtempSync(path.join(path.resolve(directory), CUSTODY_PREFIX));
+    const createdAt = Date.now();
+    const marker: CustodyMarker = {
+        createdAt, createdAtISO: new Date(createdAt).toISOString(), purpose: "transient", reason, entries: {},
+    };
+    const owner = stat(dir);
+    try {
+        if (process.platform !== "win32") fs.chmodSync(dir, 0o300);
+        const record = { directory: owner, stamp: owner, marker };
+        writeMarker(dir, record, true);
+        inUse.set(dir, record);
+        return dir;
+    } catch (error) {
+        checkDirectory(dir, owner);
+        if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+        throw new Error(reportRetention(dir, String(error)));
+    }
+}
+
+export function custodyName(dir: string, suffix: string): string {
+    return path.join(dir, `${randomUUID()}${suffix}`);
+}
+
+// Register only scratch data whose creating descriptor or verified source is known.
+// An interrupted capture of a shared file must always survive a sweep.
+// A predictable marker path must not reveal the private, unlistable names.
+function entryKey(name: string): string {
+    return createHash("sha256").update(name).digest("hex");
+}
+
+export function recordScratch(file: string, owner: fs.BigIntStats): void {
+    const dir = path.dirname(file);
+    const record = inUse.get(dir);
+    if (!record) throw new Error(`Inactive custody at ${dir}`);
+    record.marker.entries[entryKey(path.basename(file))] = identity(owner);
+    writeMarker(dir, record);
+}
+
+function finish(dir: string, record: RecordOnDisk): void {
+    checkMarker(dir, record);
+    fs.unlinkSync(path.join(dir, MARKER));
+    checkDirectory(dir, record.directory);
+    fs.rmdirSync(dir);
+}
+
+function preserve(dir: string, record: RecordOnDisk, reason: string): string {
+    try {
+        record.marker.purpose = "preserved";
+        record.marker.reason = reason;
+        writeMarker(dir, record);
+    } catch (error) {
+        reason += ` (${String(error)})`;
+    }
+    return reportRetention(dir, reason);
+}
+
+export function closeCustody(dir: string, reason: string): string | undefined {
+    const record = inUse.get(dir);
+    if (!record) throw new Error(`Inactive custody at ${dir}`);
+    try {
+        checkDirectory(dir, record.directory);
+        if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+        if (fs.readdirSync(dir).some(name => name !== MARKER)) return preserve(dir, record, reason);
+        finish(dir, record);
+        return undefined;
+    } catch (error) {
+        return reportRetention(dir, `${reason} (${String(error)})`);
+    } finally {
+        inUse.delete(dir);
+    }
+}
+
+export function reportInterrupted(dir: string, reason: string): string {
+    try {
+        const record = readRecord(dir);
+        if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+        return preserve(dir, record, reason);
+    } catch (error) {
+        return reportRetention(dir, `${reason} (${String(error)})`);
+    }
+}
+
+export function listCustody(directory: string): string[] {
+    try {
+        return fs.readdirSync(directory).filter(name => name.startsWith(CUSTODY_PREFIX))
+            .map(name => path.resolve(directory, name))
+            .filter(dir => !inUse.has(dir) && fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+    }
+}
+
+function entries(dir: string, record: RecordOnDisk): string[] {
+    checkMarker(dir, record);
+    const files = fs.readdirSync(dir).filter(name => name !== MARKER);
+    for (const name of files) checkEntry(dir, record, name);
+    return files;
+}
+
+function checkEntry(dir: string, record: RecordOnDisk, name: string): void {
+    const expected = record.marker.entries[entryKey(name)];
+    const file = path.join(dir, name);
+    if (!expected || !matches(stat(file), expected)) throw new Error(`Unrecognized file at ${file}`);
+}
+
+/** Called under the single-instance lock, after resolving the active settings file. */
+export function sweepCustody(directory: string, now = Date.now()): { removed: string[]; preserved: string[] } {
+    const removed: string[] = [];
+    const preserved: string[] = [];
+    const candidates: { dir: string; record: RecordOnDisk; size: number }[] = [];
+    const unreadable: { dir: string; time: number; reason: string }[] = [];
+    for (const dir of listCustody(directory)) {
+        let record: RecordOnDisk | undefined;
+        try {
+            record = readRecord(dir);
+            if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+            const { marker } = record;
+            if (marker.purpose === "preserved") {
+                preserved.push(dir);
+                if (now - marker.createdAt >= CUSTODY_LIMITS.preservedDays * DAY && !reminded.has(dir)) {
+                    reportRetention(dir, marker.reason);
+                    reminded.add(dir);
+                }
+                continue;
+            }
+            const size = entries(dir, record).reduce((sum, name) => sum + Number(record!.marker.entries[entryKey(name)]!.size), 0);
+            candidates.push({ dir, record, size });
+        } catch (error) {
+            preserved.push(dir);
+            if (record) preserve(dir, record, String(error));
+            else {
+                const time = fs.lstatSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? now;
+                unreadable.push({ dir, time, reason: String(error) });
+            }
+        }
+    }
+    // Fall back to directory time for ordering notices only. An unreadable marker
+    // gives us no evidence that any entry is ours to remove.
+    unreadable.sort((a, b) => a.time - b.time);
+    for (const entry of unreadable) reportRetention(entry.dir, entry.reason);
+    candidates.sort((a, b) => a.record.marker.createdAt - b.record.marker.createdAt);
+    let bytes = candidates.reduce((total, entry) => total + entry.size, 0);
+    let count = candidates.length;
+    for (const { dir, record, size } of candidates) {
+        if (now - record.marker.createdAt < CUSTODY_LIMITS.transientDays * DAY &&
+            bytes <= CUSTODY_LIMITS.bytes && count <= CUSTODY_LIMITS.directories) break;
+        try {
+            for (const name of entries(dir, record)) {
+                checkMarker(dir, record);
+                checkEntry(dir, record, name);
+                fs.unlinkSync(path.join(dir, name));
+            }
+            finish(dir, record);
+            removed.push(dir);
+        } catch (error) {
+            preserved.push(dir);
+            preserve(dir, record, String(error));
+        }
+        bytes -= size;
+        count--;
+    }
+    return { removed, preserved };
+}

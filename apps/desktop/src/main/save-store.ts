@@ -21,6 +21,7 @@ import {
     SaveInputError,
     type StoredSaveHeader,
 } from "./save-format";
+
 import { t } from "./i18n";
 import { backupsDirFor, isDirectoryAvailable } from "./save-location";
 
@@ -59,6 +60,7 @@ export class SaveStore {
         readonly filePath: string,
         private readonly backupsDir: string,
         private readonly playerVersion: string,
+        private readonly checkLocation?: () => void,
     ) {}
 
     static fileNameFor(gameId: string): string {
@@ -67,6 +69,7 @@ export class SaveStore {
     }
 
     open(): this {
+        this.checkLocation?.();
         if (this.database) {
             return this;
         }
@@ -359,6 +362,7 @@ export class SaveStore {
      * with `VACUUM INTO` before it is closed and replaced.
      */
     importFrom(sourcePath: string): SaveSummary {
+        this.checkLocation?.();
         const temporary = path.join(path.dirname(this.filePath), `.import-${randomUUID()}.tmp`);
         fs.copyFileSync(sourcePath, temporary);
         try {
@@ -395,6 +399,7 @@ export class SaveStore {
     }
 
     private requireDatabase(): Database.Database {
+        this.checkLocation?.();
         if (!this.database) {
             this.open();
         }
@@ -409,16 +414,26 @@ export class SaveStoreRegistry {
     constructor(
         savesDir: string,
         private readonly playerVersion: string,
+        private readonly resolveDirectory?: () => string | undefined,
     ) {
         this.savesDir = savesDir;
     }
 
+    confirmDirectory(): boolean {
+        if (!this.resolveDirectory) return true;
+        const directory = this.resolveDirectory();
+        if (directory === undefined) return false;
+        if (directory !== this.savesDir) this.setDirectory(directory);
+        return true;
+    }
+
     get directory(): string {
+        this.confirmDirectory();
         return this.savesDir;
     }
 
     get backupsDirectory(): string {
-        return backupsDirFor(this.savesDir);
+        return backupsDirFor(this.directory);
     }
 
     /**
@@ -427,7 +442,7 @@ export class SaveStoreRegistry {
      * set of saves.
      */
     isAvailable(): boolean {
-        return isDirectoryAvailable(this.savesDir);
+        return this.confirmDirectory() && isDirectoryAvailable(this.savesDir);
     }
 
     /** Points at another directory. Closes every open file first; callers move the files. */
@@ -437,7 +452,7 @@ export class SaveStoreRegistry {
     }
 
     filePathFor(gameId: string): string {
-        return path.join(this.savesDir, SaveStore.fileNameFor(gameId));
+        return path.join(this.directory, SaveStore.fileNameFor(gameId));
     }
 
     hasFile(gameId: string): boolean {
@@ -445,6 +460,12 @@ export class SaveStoreRegistry {
     }
 
     get(gameId: string): SaveStore {
+        if (!this.confirmDirectory()) throw new SaveStoreError("io", t("errors.savesPaused"));
+        const directory = this.savesDir;
+        const checkLocation = () => {
+            if (!this.confirmDirectory()) throw new SaveStoreError("io", t("errors.savesPaused"));
+            if (directory !== this.savesDir) throw new SaveStoreError("io", t("errors.saveLocationUnavailable"));
+        };
         const existing = this.stores.get(gameId);
         if (existing) {
             return existing.open();
@@ -457,6 +478,7 @@ export class SaveStoreRegistry {
             this.filePathFor(gameId),
             this.backupsDirectory,
             this.playerVersion,
+            checkLocation,
         ).open();
         this.stores.set(gameId, store);
         return store;

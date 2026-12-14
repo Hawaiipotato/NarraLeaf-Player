@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { t } from "./i18n";
+import { closeCustody, createCustody, custodyName, listCustody, recordScratch, reportInterrupted, reportRetention, sweepCustody } from "./custody";
+import { captureFile, OutsideLinkError, releaseLinked } from "./file-cleanup";
 import {
     DEFAULT_LAUNCHER_SETTINGS,
     type BoothSettings,
@@ -16,13 +19,7 @@ import {
 } from "./booth-pin";
 import { normalizeBoothSettings } from "./booth-settings";
 
-/**
- * Small JSON documents written atomically.
- *
- * The launcher's own state is not worth a database, but it is worth never reading a half-written
- * file: every writer goes through a sibling temp file and a rename, which is atomic on every
- * filesystem the desktop targets.
- */
+/** Library state is best-effort. Settings require a confirmed version before publication. */
 export function readJsonFile<T>(file: string, fallback: T): T {
     try {
         return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
@@ -54,23 +51,376 @@ type LibraryStateFile = {
     layout?: unknown;
 };
 
+export class SettingsCommittedError extends Error {
+    constructor(message: string, readonly version: SettingsVersion) {
+        super(message);
+    }
+}
+export class SettingsUnconfirmedError extends Error {
+    constructor(message: string, readonly directoryUnknown = false) {
+        super(message);
+    }
+}
+
+function matchesFile(file: string, owner: fs.BigIntStats): boolean {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return !!stat && stat.isFile() && stat.dev === owner.dev && stat.ino === owner.ino;
+}
+
+function describe(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+// Read the same path as startup. An exclusive link may have taken effect even if it threw.
+function readSettings(file: string): Buffer | undefined {
+    try {
+        return fs.readFileSync(file);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false })) {
+            return undefined;
+        }
+        throw error;
+    }
+}
+
+function inspectSettings(file: string, errors: string[]): Buffer | undefined {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            return readSettings(file);
+        } catch (error) {
+            if (!attempt) errors.push(`Could not read ${file}: ${describe(error)}`);
+        }
+    }
+    // An independent open also works when whole-file reads or metadata lookups fail.
+    const fd = fs.openSync(file, "r");
+    try {
+        const blocks: Buffer[] = [];
+        for (;;) {
+            const block = Buffer.allocUnsafe(8192);
+            const length = fs.readSync(fd, block);
+            if (!length) return Buffer.concat(blocks);
+            blocks.push(block.subarray(0, length));
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+// The version belongs to the bytes from which the in-memory settings were derived.
+type SettingsVersion = { owner: fs.BigIntStats; bytes: Buffer };
+
+class SettingsChangedError extends Error {}
+
+function sameVersion(actual: fs.BigIntStats, expected: fs.BigIntStats): boolean {
+    return actual.isFile() && actual.dev === expected.dev && actual.ino === expected.ino &&
+        actual.size === expected.size && actual.mtimeNs === expected.mtimeNs && actual.mode === expected.mode;
+}
+
+function verify(file: string, version: SettingsVersion, links?: bigint, errors?: string[]): void {
+    const current = fs.lstatSync(file, { bigint: true });
+    const check = (stat: fs.BigIntStats) => {
+        if (!sameVersion(stat, version.owner)) throw new SettingsChangedError(`Settings changed at ${file}`);
+        if (links !== undefined && stat.nlink !== links) throw new OutsideLinkError(`Outside link to ${file}`);
+    };
+    check(current);
+    const bytes = errors ? inspectSettings(file, errors) : fs.readFileSync(file);
+    if (!bytes?.equals(version.bytes)) throw new SettingsChangedError(`Settings changed at ${file}`);
+    check(fs.lstatSync(file, { bigint: true }));
+}
+
+function loadVersion(file: string): SettingsVersion | undefined {
+    const owner = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    const bytes = inspectSettings(file, []);
+    if (!owner && !bytes) return undefined;
+    if (!owner?.isFile() || !bytes || !sameVersion(fs.lstatSync(file, { bigint: true }), owner)) {
+        throw new SettingsChangedError(`Settings changed at ${file}`);
+    }
+    return { owner, bytes };
+}
+
+function discardTemporary(file: string, owner: fs.BigIntStats, data: Buffer, complete: boolean): void {
+    const custody = path.dirname(file);
+    const held = custodyName(custody, ".discard");
+    const options = { custody, strictLinks: true, releaseOnReclaim: true };
+    function verifyDisposable(slot: string): void {
+        if (complete) return verify(slot, { owner, bytes: data });
+        if (!sameVersion(fs.lstatSync(slot, { bigint: true }), owner) ||
+            (process.platform !== "win32" && (owner.mode & 0o222n) !== 0n)) {
+            throw new Error(`Unconfirmed settings temporary: ${file}`);
+        }
+    }
+    const errors: string[] = [];
+    function dispose(name: string, destination?: string): void {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (!matchesFile(name, owner)) return;
+                if (attempt) verifyDisposable(name);
+                captureFile(name, verifyDisposable, { ...options, ...(destination ? { destination } : {}), verifyDisposable });
+                return;
+            } catch (error) {
+                errors.push(describe(error));
+                if (error instanceof OutsideLinkError) throw new OutsideLinkError(errors.join("; "));
+            }
+        }
+    }
+    dispose(file, complete ? held : undefined);
+    if (complete) dispose(held);
+    if (errors.length) throw new Error(`Could not clean ${file} via ${held}: ${errors.join("; ")}`);
+}
+
+// A failed exclusive link may have installed the candidate. Keep the reader pinned across
+// publication so a path read failure can be reconciled without replacing another writer.
+function confirmPublication(file: string, reader: number, version: SettingsVersion, errors: string[]): boolean {
+    let ours: boolean | undefined;
+    try {
+        ours = matchesFile(file, version.owner);
+    } catch (error) {
+        errors.push(describe(error));
+    }
+    let bytes: Buffer | undefined;
+    try {
+        bytes = inspectSettings(file, errors);
+        if (!bytes && ours === false) return false;
+        if (ours && !matchesFile(file, version.owner)) ours = false;
+    } catch (error) {
+        errors.push(describe(error));
+        function identify(): fs.BigIntStats {
+            try {
+                return fs.statSync(file, { bigint: true });
+            } catch (error) {
+                errors.push(describe(error));
+                return fs.lstatSync(file, { bigint: true });
+            }
+        }
+        const before = identify();
+        bytes = fs.readFileSync(reader);
+        if (!sameVersion(before, version.owner) || !sameVersion(identify(), version.owner)) {
+            throw new Error(`Could not verify settings at ${file}`);
+        }
+        ours ??= true;
+    }
+    if (!ours || !bytes?.equals(version.bytes) || !sameVersion(fs.fstatSync(reader, { bigint: true }), version.owner)) {
+        throw new SettingsChangedError(`Settings changed at ${file}`);
+    }
+    return true;
+}
+
+function installSettings(file: string, data: string, previous: SettingsVersion | undefined,
+    defer: (release: () => void) => void, beforeCommit?: () => void): SettingsVersion {
+    const directory = path.dirname(file);
+    fs.mkdirSync(directory, { recursive: true });
+    const custody = createCustody(directory, `Publishing ${file}`);
+    const temporary = custodyName(custody, ".tmp");
+    const prior = custodyName(custody, ".prior");
+    const guarded = process.platform !== "win32";
+    const errors: string[] = [];
+    const bytes = Buffer.from(data);
+    let fd: number | undefined;
+    let reader: number | undefined;
+    let owner: fs.BigIntStats | undefined;
+    let written = false;
+    let installed: SettingsVersion | undefined;
+    let uncertain = false;
+    let conflict = false;
+    let isolated = false;
+    let temporaryExposed = false;
+    let linked: { name: string; version: SettingsVersion } | undefined;
+    const parent = fs.lstatSync(custody, { bigint: true });
+    try {
+        fd = fs.openSync(temporary, "wx", guarded ? 0o400 : 0o666);
+        owner = fs.fstatSync(fd, { bigint: true });
+        if (!matchesFile(temporary, owner) || owner.size !== 0n) throw new Error(`Settings temporary changed: ${temporary}`);
+        try {
+            fs.writeFileSync(fd, data);
+            owner = fs.fstatSync(fd, { bigint: true });
+            if (owner.size !== BigInt(bytes.length)) throw new Error(`Incomplete settings write: ${temporary}`);
+            written = true;
+        } finally {
+            if (!written) owner = fs.fstatSync(fd, { bigint: true });
+        }
+        if (guarded) fs.fchmodSync(fd, 0o666 & ~process.umask());
+        owner = fs.fstatSync(fd, { bigint: true });
+        const candidate = { owner, bytes };
+        verify(temporary, candidate, 1n);
+        recordScratch(temporary, owner);
+        reader = fs.openSync(temporary, "r");
+        beforeCommit?.();
+        verify(temporary, candidate, 1n);
+        uncertain = true;
+        if (previous) {
+            captureFile(file, slot => verify(slot, previous), { custody, destination: prior, strictLinks: true });
+            isolated = true;
+            verify(prior, previous, 1n);
+        }
+        verify(temporary, candidate, 1n);
+        try {
+            fs.linkSync(temporary, file);
+        } catch (error) {
+            errors.push(`Could not publish ${temporary} to ${file}: ${describe(error)}`);
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+                conflict = true;
+                throw error;
+            }
+        }
+        linked = { name: temporary, version: candidate };
+        if (!confirmPublication(file, reader, candidate, errors)) {
+            uncertain = !!previous;
+            throw new Error(`Settings publication failed at ${file}`);
+        }
+        installed = candidate;
+        uncertain = false;
+        releaseLinked(temporary, file, () => verify(temporary, candidate));
+        linked = undefined;
+        if (previous) {
+            const check = (slot: string) => verify(slot, previous);
+            captureFile(prior, check, { custody, strictLinks: true, verifyDisposable: check });
+        }
+    } catch (error) {
+        errors.push(describe(error));
+        // A competing writer may have selected a different directory even on a theme-only edit.
+        if (uncertain && ((previous && !isolated) || error instanceof SettingsChangedError)) conflict = true;
+        temporaryExposed = error instanceof OutsideLinkError && (!uncertain || isolated);
+        if (!installed && previous && isolated) {
+            try {
+                verify(prior, previous, 1n);
+                fs.linkSync(prior, file);
+                linked = { name: prior, version: previous };
+                verify(file, previous, 2n, errors);
+                releaseLinked(prior, file, () => verify(prior, previous));
+                linked = undefined;
+                uncertain = false;
+            } catch (restoreError) {
+                if ((restoreError as NodeJS.ErrnoException).code === "EEXIST" && linked?.name !== temporary) conflict = true;
+                errors.push(`Restoring ${prior} to ${file}: ${describe(restoreError)}`);
+            }
+        }
+        // Publication or restoration may have succeeded just before the path became
+        // unreadable. Retry only the private release, after proving both names again.
+        if (linked && !temporaryExposed) {
+            const { name, version } = linked;
+            defer(() => {
+                const current = fs.lstatSync(custody, { bigint: true });
+                if (!current.isDirectory() || parent.dev !== current.dev || parent.ino !== current.ino) return;
+                verify(file, version, 2n);
+                releaseLinked(name, file, () => verify(name, version, 2n));
+            });
+        }
+        if (uncertain && fs.existsSync(file)) errors.push(reportRetention(file, errors.join("; ")));
+    } finally {
+        if (!installed && fd !== undefined && !temporaryExposed) {
+            try {
+                discardTemporary(temporary, owner ?? fs.fstatSync(fd, { bigint: true }), bytes, written);
+            } catch (error) {
+                errors.push(`Check ${temporary}: ${describe(error)}`);
+            }
+        }
+        for (const handle of [reader, fd]) {
+            if (handle === undefined) continue;
+            try {
+                fs.closeSync(handle);
+            } catch (error) {
+                errors.push(`Closing settings for ${file}: ${describe(error)}`);
+            }
+        }
+        const detail = closeCustody(custody, errors.join("; ") || `Publishing ${file}`);
+        if (detail) errors.push(detail);
+    }
+    if (uncertain) throw new SettingsUnconfirmedError(`${t("errors.settingsUnconfirmed", { file })} ${errors.join("; ")}`, conflict);
+    if (!installed) throw new Error(errors.join("; "));
+    if (errors.length) throw new SettingsCommittedError(errors.join("; "), installed);
+    return installed;
+}
+
 export class SettingsStore {
-    private settings: LauncherSettings;
+    private settings!: LauncherSettings;
+    private version: SettingsVersion | undefined;
+    private retryRelease: (() => void) | undefined;
+    private missingNotice: string | undefined;
     /**
      * A save directory the player chose, absolute, or null for the default. Kept out of
      * `LauncherSettings` because it is never patched from the page: changing it moves files and is
      * a host flow of its own.
      */
-    private savesDirectory: string | null;
-    private boothSettings: BoothSettings;
+    private savesDirectory!: string | null;
+    private boothSettings!: BoothSettings;
     /**
      * The booth exit password as a salted hash. It never leaves the host, so it is not part of
      * `BoothSettings`, which the launcher page receives.
      */
-    private boothPin: BoothPinRecord | null;
+    private boothPin!: BoothPinRecord | null;
 
-    constructor(private readonly file: string) {
-        const raw = readJsonFile<unknown>(file, null);
+    // A failed publication can leave the record uncertain even when both versions
+    // select the same save directory. Only a pending directory blocks save I/O.
+    private pending: "directory" | "settings" | "pin" | null = "directory";
+
+    constructor(
+        private readonly file: string,
+        private readonly defaultDirectory?: string,
+        private readonly applyTheme?: (theme: LauncherSettings["theme"]) => void,
+    ) {
+        this.load(null);
+        if (!this.confirmSettings()) this.applyTheme?.(this.settings.theme);
+    }
+
+    confirmDirectory(): boolean {
+        return this.pending !== "directory" || this.confirmSettings();
+    }
+
+    // A missing name during publication is ambiguous. Resolve it before starting any sweep.
+    confirmSettings(): boolean {
+        if (!this.pending) return true;
+        let version: SettingsVersion | undefined;
+        try {
+            version = loadVersion(this.file);
+            if (!version) {
+                const dirs = listCustody(path.dirname(this.file));
+                if (dirs.length || this.version) {
+                    this.pending = "directory";
+                    this.missingNotice ??= (dirs.length ? dirs : [this.file]).map(dir =>
+                        reportInterrupted(dir, t("errors.settingsMissing", { file: this.file }))).join("\n");
+                    return false;
+                }
+            }
+        } catch {
+            return false;
+        }
+        const data = version?.bytes;
+        let raw: unknown = null;
+        if (data) {
+            try {
+                raw = JSON.parse(data.toString("utf8"));
+            } catch {
+                return false;
+            }
+        }
+        this.load(raw);
+        this.version = version;
+        this.missingNotice = undefined;
+        this.pending = null;
+        this.sweep();
+        this.applyTheme?.(this.settings.theme);
+        return true;
+    }
+
+    private sweep(): void {
+        try {
+            sweepCustody(path.dirname(this.file));
+        } catch (error) {
+            reportRetention(path.dirname(this.file), describe(error));
+        }
+    }
+
+    pauseReason(): string {
+        return this.missingNotice ? `${t("errors.savesPaused")} ${this.missingNotice}` : t("errors.savesPaused");
+    }
+
+    private requireSettings(): void {
+        if (!this.confirmSettings()) {
+            throw new SettingsUnconfirmedError(this.pending === "directory" ? this.pauseReason() : t("errors.settingsUnavailable"));
+        }
+    }
+
+    private load(raw: unknown): void {
         this.settings = normalizeSettings(raw);
         this.savesDirectory = normalizeSavesDirectory(raw);
         const record = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
@@ -79,25 +429,27 @@ export class SettingsStore {
     }
 
     get(): LauncherSettings {
+        this.confirmSettings();
         return { ...this.settings };
     }
 
     update(patch: Partial<LauncherSettings>): LauncherSettings {
-        this.settings = normalizeSettings({ ...this.settings, ...patch });
-        this.save();
+        this.requireSettings();
+        this.save({ settings: normalizeSettings({ ...this.settings, ...patch }) });
         return this.get();
     }
 
     getSavesDirectory(): string | null {
+        this.confirmDirectory();
         return this.savesDirectory;
     }
 
-    setSavesDirectory(directory: string | null): void {
-        this.savesDirectory = directory;
-        this.save();
+    setSavesDirectory(directory: string | null, beforeCommit?: () => void): void {
+        this.save({ directory }, beforeCommit);
     }
 
     getBoothSettings(): BoothSettings {
+        this.confirmSettings();
         return {
             ...this.boothSettings,
             audio: { ...this.boothSettings.audio },
@@ -105,31 +457,72 @@ export class SettingsStore {
     }
 
     setBoothSettings(settings: BoothSettings): BoothSettings {
-        this.boothSettings = normalizeBoothSettings(settings);
-        this.save();
+        this.save({ booth: normalizeBoothSettings(settings) });
         return this.getBoothSettings();
     }
 
     hasBoothPin(): boolean {
+        this.confirmSettings();
         return this.boothPin !== null;
     }
 
     setBoothPin(pin: string | null): void {
-        this.boothPin = pin === null ? null : hashBoothPin(pin);
-        this.save();
+        this.save({ pin: pin === null ? null : hashBoothPin(pin) });
     }
 
     verifyBoothPin(pin: string): boolean {
+        // An active booth can still exit during an unrelated preference write failure.
+        if (!this.confirmSettings() && this.pending !== "settings") return false;
         return verifyBoothPin(pin, this.boothPin);
     }
 
-    private save(): void {
-        writeJsonFileAtomic(this.file, {
-            ...this.settings,
-            ...(this.savesDirectory ? { savesDirectory: this.savesDirectory } : {}),
-            booth: this.boothSettings,
-            ...(this.boothPin ? { boothPin: this.boothPin } : {}),
-        });
+    private save(patch: {
+        settings?: LauncherSettings;
+        directory?: string | null;
+        booth?: BoothSettings;
+        pin?: BoothPinRecord | null;
+    }, beforeCommit?: () => void): void {
+        this.requireSettings();
+        const { settings = this.settings, directory = this.savesDirectory,
+            booth = this.boothSettings, pin = this.boothPin } = patch;
+        const data = `${JSON.stringify({
+            ...settings,
+            ...(directory ? { savesDirectory: directory } : {}),
+            booth,
+            ...(pin ? { boothPin: pin } : {}),
+        }, null, 2)}\n`;
+        let warning: SettingsCommittedError | undefined;
+        try {
+            if (this.retryRelease) {
+                try {
+                    this.retryRelease();
+                } catch {
+                    // The original warning identifies the retained files. A new write
+                    // must still pass the same version and link checks as any other.
+                }
+                this.retryRelease = undefined;
+            }
+            this.version = installSettings(this.file, data, this.version, release => { this.retryRelease = release; }, beforeCommit);
+        } catch (error) {
+            const next = directory ?? this.defaultDirectory;
+            const current = this.savesDirectory ?? this.defaultDirectory;
+            const changed = next && current ? path.resolve(next) !== path.resolve(current) : next !== current;
+            if (error instanceof SettingsUnconfirmedError) {
+                this.pending = changed || error.directoryUnknown ? "directory" : patch.pin !== undefined ? "pin" : "settings";
+                if (this.pending !== "directory") throw error;
+                throw new SettingsUnconfirmedError(`${error.message}. ${t("errors.savesPaused")}`);
+            }
+            if (!(error instanceof SettingsCommittedError)) throw error;
+            this.version = error.version;
+            warning = error;
+        }
+        this.sweep();
+        this.settings = settings;
+        this.savesDirectory = directory;
+        this.boothSettings = booth;
+        this.boothPin = pin;
+        if (patch.settings) this.applyTheme?.(settings.theme);
+        if (warning) throw warning;
     }
 }
 
