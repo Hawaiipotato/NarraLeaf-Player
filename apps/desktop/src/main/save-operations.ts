@@ -50,7 +50,7 @@ function unavailable(): never {
 /** Persistent observations of local writes. A receipt cannot authorize a later import. */
 export class SaveOperations {
     private readonly creator = randomUUID();
-    private readonly file: string;
+    readonly file: string;
     private identity: string | undefined;
 
     constructor(readonly directory: string) {
@@ -108,27 +108,23 @@ export class SaveOperations {
         });
     }
 
-    /** A remaining automatic backup can explain an absent main even after verification completed. */
-    candidatesFor(main: string, backups: string[]): string[] {
+    /** Checked copies leave the pending queue together, but the receipt still links the pair. */
+    linkedBackups(): { backup: SaveOperation; candidate: SaveOperation }[] {
         if (!this.identity && !fs.lstatSync(this.directory, { throwIfNoEntry: false })) return [];
         return this.access(false, db => {
-            const lookup = db.prepare(`SELECT record FROM operations
-                WHERE target = ? AND phase = 'checked' ORDER BY rowid DESC LIMIT 1`).pluck();
-            const associated = db.prepare("SELECT record FROM operations WHERE id = ?").pluck();
-            const copies: string[] = [];
-            for (const file of backups) {
-                const receipt = lookup.get(file);
-                if (typeof receipt !== "string") continue;
-                const backup = JSON.parse(receipt) as SaveOperation;
-                if (backup.kind !== "backup" || backup.version.main !== main || !backup.candidateId) continue;
-                const row = associated.get(backup.candidateId);
-                if (typeof row !== "string") continue;
-                const candidate = JSON.parse(row) as SaveOperation;
-                if (candidate.kind === "candidate" && candidate.version.main === main
-                    && path.dirname(candidate.target) === this.directory
-                    && /^\.import-[a-f0-9-]+\.tmp$/.test(path.basename(candidate.target))) copies.push(candidate.target);
-            }
-            return copies;
+            const rows = db.prepare(`SELECT b.record AS backup, c.record AS candidate
+                FROM operations b JOIN operations c ON c.id = json_extract(b.record, '$.candidateId')
+                WHERE b.phase = 'checked' AND json_extract(b.record, '$.kind') = 'backup'
+                ORDER BY b.rowid DESC`).all() as { backup: string; candidate: string }[];
+            return rows.flatMap(row => {
+                const backup = JSON.parse(row.backup) as SaveOperation;
+                const candidate = JSON.parse(row.candidate) as SaveOperation;
+                if (candidate.kind !== "candidate" || candidate.version.main !== backup.version.main
+                    || candidate.version.gameId !== backup.version.gameId || candidate.id !== backup.candidateId
+                    || path.dirname(candidate.target) !== this.directory
+                    || !/^\.import-[a-f0-9-]+\.tmp$/.test(path.basename(candidate.target))) return [];
+                return [{ backup, candidate }];
+            });
         });
     }
 

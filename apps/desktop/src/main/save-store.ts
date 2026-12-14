@@ -23,10 +23,11 @@ import {
     SaveInputError,
     type StoredSaveHeader,
 } from "./save-format";
-import { SaveOperations, type SaveVersion, type SaveProof } from "./save-operations";
-import { t } from "./i18n";
+import { SaveOperations, type SaveVersion, type SaveProof, type SaveOperation } from "./save-operations";
+import { SaveImportUnavailableError, SaveStoreError, saveError, restrictedStatus, storeError, type RecoveryFile, type SaveReason } from "./save-errors";
+export { SaveImportUnavailableError, SaveStoreError, type SaveStoreErrorCode } from "./save-errors";
 import { columns } from "./save-schema";
-import { inspectSave, saveManifest, currentIdentity, readSlot, readPersistence } from "./save-manifest";
+import { inspectSave, currentIdentity, readSlot, readPersistence } from "./save-manifest";
 import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
 
 /**
@@ -37,21 +38,6 @@ import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
  * WAL: the platform file browsers on iOS expose `Documents/Saves`, and a player who copies the
  * `.nlsave` away must not silently leave the last few autosaves behind in `-wal` sidecars.
  */
-
-export type SaveStoreErrorCode = "busy" | "corrupt" | "unsupported" | "io" | "conflict";
-
-export class SaveStoreError extends Error {
-    constructor(readonly code: SaveStoreErrorCode, message: string, readonly details: string[] = []) {
-        super(message);
-        this.name = "SaveStoreError";
-    }
-}
-
-export class SaveImportUnavailableError extends SaveStoreError {
-    constructor(readonly reason: "save_import_atomic_create_unavailable" | "save_import_exclusive_replace_unavailable") {
-        super("unsupported", t("errors.importFailed"));
-    }
-}
 
 export type SaveSummary = {
     count: number;
@@ -65,7 +51,7 @@ export type SaveSummary = {
 type GameState = { commits: number; lifecycle: number; selection: number; running?: boolean };
 
 function conflict(): never {
-    throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+    throw new SaveStoreError("save_changed");
 }
 
 function fileId(file: string): string {
@@ -181,7 +167,7 @@ export class SaveStore {
 
     private mutate<T>(write: (database: Database.Database) => T, allowCreate = true): T {
         const isNew = !this.hasSource();
-        if (isNew && !allowCreate) throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+        if (isNew && !allowCreate) throw new SaveStoreError("save_changed");
         let database = this.database;
         try {
             const operation = isNew ? this.operations.begin({
@@ -199,7 +185,7 @@ export class SaveStore {
             const db = database;
             const result = db.transaction(() => {
                 if (db.pragma("synchronous", { simple: true }) !== 2 || db.pragma("foreign_keys", { simple: true }) !== 1) {
-                    throw new SaveStoreError("io", t("errors.saveReadFailed"));
+                    throw new SaveStoreError("save_read_failed");
                 }
                 if (isNew) {
                     db.pragma(`application_id = ${SAVE_APPLICATION_ID}`);
@@ -209,11 +195,11 @@ export class SaveStore {
                     writeMeta(db, "schemaVersion", String(SAVE_SCHEMA_VERSION));
                     writeMeta(db, "createdAt", new Date().toISOString());
                 } else {
-                    requireComplete(inspectSave(db, this.gameId));
+                    requireComplete(inspectSave(db, this.gameId), this.filePath);
                 }
                 if (!this.database) writeMeta(db, "lastPlayerVersion", this.playerVersion);
                 const value = write(db);
-                requireComplete(inspectSave(db, this.gameId));
+                requireComplete(inspectSave(db, this.gameId), this.filePath);
                 if (operation) expected = checkedManifest(db, this.gameId);
                 if (identity !== fileId(this.filePath)) conflict();
                 return value;
@@ -234,7 +220,7 @@ export class SaveStore {
             return result;
         } catch (error) {
             if (database !== this.database) database?.close();
-            throw storeError(error);
+            throw storeError(error, this.filePath);
         }
     }
 
@@ -258,9 +244,10 @@ export class SaveStore {
 
     listForLauncher(): SaveListing {
         return this.readExisting<SaveListing>({ headers: [], fileState: "absent" }, db => {
-            const { headers, evidence } = inspectSave(db, this.gameId);
+            const result = inspectSave(db, this.gameId);
+            const { headers, evidence } = result;
             const visible = headers.map(headerToPublic);
-            if (evidence.issues.length) return { headers: visible, fileState: "incomplete", evidence };
+            if (evidence.issues.length) return { headers: visible, fileState: "incomplete", evidence, reason: inspectionFailure(result)! };
             return { headers: visible, fileState: visible.length ? "slots" : evidence.validPersistence ? "persistence" : "empty" };
         }, true);
     }
@@ -394,14 +381,14 @@ export class SaveStore {
         const reserved = relative === "" && (name.endsWith(SAVE_FILE_EXTENSION) || name.includes(".nlsave-")
             || name.endsWith(".tmp") || name.includes(".nlsave.old-"));
         if (reserved || relative.split(path.sep)[0] === "backups" || /[:. ]$/.test(name) || name.includes(":")) {
-            throw new SaveStoreError("conflict", t("errors.saveChooseNew"));
+            throw new SaveStoreError("save_choose_new", [destination]);
         }
         try {
             const privateDir = this.operations.directory;
             if (entry(privateDir) && within(parent, fs.realpathSync(privateDir))) conflict();
             this.createSnapshot(destination, this.version());
         } catch (error) {
-            throw storeError(error);
+            throw storeError(error, this.filePath);
         }
     }
 
@@ -417,10 +404,10 @@ export class SaveStore {
     }
 
     private createSnapshot(destination: string, version: SaveVersion): void {
-        if (!version.fileId) throw new SaveStoreError("io", t("errors.saveMissing"));
-        if (this.operations.pending().some(op => op.target === destination)) throw recoveryConflict([destination]);
+        if (!version.fileId) throw new SaveStoreError("save_missing", [this.filePath]);
+        if (this.operations.pending().some(op => op.target === destination)) throw recoveryConflict([destination], this.gameId);
         if (entry(destination) || hasCompanions(destination)) {
-            throw new SaveStoreError("conflict", t("errors.saveChooseNew"));
+            throw new SaveStoreError("save_choose_new", [destination]);
         }
         const parent = objectKey(path.dirname(destination), true);
         const reader = new Database(this.filePath, { readonly: true, fileMustExist: true });
@@ -460,7 +447,7 @@ export class SaveStore {
             const pending = this.operations.pending().filter(op => op.target === source
                 || (op.version.gameId === this.gameId && (op.kind === "candidate" || op.kind === "backup")));
             const unresolved = [...pending.map(op => op.target), ...this.operations.interruptedCopies()];
-            if (unresolved.length) throw recoveryConflict(unresolved);
+            if (unresolved.length) throw recoveryConflict(unresolved, this.gameId, new Map(pending.map(op => [op.target, op])));
             if (within(source, this.operations.directory) || /\.tmp$|\.nlsave\.old-|\.relocating$/i.test(source)) conflict();
             const sourceKey = objectKey(source);
             const id = fileId(source);
@@ -470,12 +457,16 @@ export class SaveStore {
 
             // Node path operations cannot pin the directory and publish only if the main name is still free.
             if (!version.fileId) throw new SaveImportUnavailableError("save_import_atomic_create_unavailable");
-            this.readExisting(undefined, db => requireComplete(inspectSave(db, this.gameId)));
+            this.readExisting(undefined, db => requireComplete(inspectSave(db, this.gameId), this.filePath));
             // SQLite read locks end before a path switch and cannot exclude a replacement of the main name.
             throw new SaveImportUnavailableError("save_import_exclusive_replace_unavailable");
         } catch (error) {
-            throw storeError(error);
+            throw storeError(error, source);
         }
+    }
+
+    checkLaunch(): void {
+        this.readExisting(undefined, () => undefined);
     }
 
     hasManagedSource(): boolean {
@@ -489,42 +480,38 @@ export class SaveStore {
         const directory = path.dirname(this.filePath);
         if (this.rootId !== objectKey(directory, true)) conflict();
         const leftovers = legacyFiles(directory, path.basename(this.filePath));
-        let pending;
+        let pending: SaveOperation[];
         try {
             pending = this.operations.pending().filter(op => op.target === this.filePath
                 || (!stat && (op.kind === "backup" || op.kind === "candidate") && op.version.main === this.filePath));
-        } catch {
-            throw recoveryConflict([this.filePath, this.operations.directory,
-                ...leftovers.map(name => path.join(directory, name))]);
-        }
-        if (!stat && entry(this.backupsDir)?.isDirectory()) {
-            const stem = path.parse(this.filePath).name;
-            const backups = fs.readdirSync(this.backupsDir).filter(name => backupStem(name) === stem)
-                .map(name => path.join(this.backupsDir, name));
-            if (backups.length) {
-                const copies = this.operations.candidatesFor(this.filePath, backups);
-                if (copies.length) throw recoveryConflict([this.filePath, ...backups, ...copies,
-                    ...pending.map(op => op.target), ...leftovers.map(name => path.join(directory, name))]);
+            if (!stat) {
+                const recovery = linkedRecovery(this.operations, directory, this.filePath);
+                if (recovery) {
+                    const paths = [...recovery.details, ...pending.map(op => op.target), ...leftovers.map(name => path.join(directory, name))];
+                    throw new SaveStoreError(recovery.reason, [...new Set(paths)], undefined, recovery.recovery);
+                }
             }
+        } catch (error) {
+            if (error instanceof SaveStoreError) throw error;
+            throw recoveryConflict([this.filePath, this.operations.directory,
+                ...leftovers.map(name => path.join(directory, name))], this.gameId);
         }
         if (pending.length || leftovers.length || hasCompanions(this.filePath)) {
             throw recoveryConflict([this.filePath, ...companions(this.filePath), ...pending.map(op => op.target),
-                ...leftovers.map(name => path.join(directory, name))]);
+                ...leftovers.map(name => path.join(directory, name))], this.gameId, new Map(pending.map(op => [op.target, op])));
         }
         if ((stat && (!stat.isFile() || stat.nlink !== 1 || !stat.size))
-            || (this.database && (!stat || this.boundId !== fileId(this.filePath)))) throw recoveryConflict([this.filePath]);
+            || (this.database && (!stat || this.boundId !== fileId(this.filePath)))) throw recoveryConflict([this.filePath], this.gameId);
         if (stat && !this.database) {
             try { checkJournalHeader(this.filePath); }
-            catch { throw recoveryConflict([this.filePath]); }
+            catch { throw recoveryConflict([this.filePath], this.gameId); }
         }
         return !!stat;
     }
 
     private readExisting<T>(empty: T, read: (database: Database.Database) => T, diagnostics = false): T {
-        if (!this.hasSource()) {
-            return empty;
-        }
         try {
+            if (!this.hasSource()) return empty;
             const database = this.database ?? new Database(this.filePath, { readonly: true, fileMustExist: true });
             try {
                 // A damaged index can make COMMIT fail even after a successful table scan.
@@ -539,7 +526,7 @@ export class SaveStore {
                 if (database !== this.database) database.close();
             }
         } catch (error) {
-            throw storeError(error);
+            throw storeError(error, this.filePath);
         }
     }
 }
@@ -547,7 +534,7 @@ export class SaveStore {
 function fileManifest(file: string, gameId: string): string {
     const stat = entry(file);
     if (!stat?.isFile() || stat.nlink !== 1 || hasCompanions(file)) {
-        throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+        throw new SaveStoreError("save_changed");
     }
     checkJournalHeader(file);
     const database = new Database(file, { readonly: true, fileMustExist: true });
@@ -560,40 +547,94 @@ function fileManifest(file: string, gameId: string): string {
 
 function checkedManifest(database: Database.Database, gameId: string): string {
     try {
-        verifyDatabaseIdentity(database, gameId);
-        return saveManifest(database, gameId);
+        const result = inspectSave(database, gameId, true);
+        requireComplete(result, database.name);
+        return result.digest!;
     } catch (error) {
-        throw storeError(error);
+        throw storeError(error, database.name);
     }
 }
 
-type SaveListing = { headers: PlayerSaveHeader[]; fileState: SaveFileState; evidence?: SaveEvidence };
+type SaveListing = { headers: PlayerSaveHeader[]; fileState: SaveFileState; evidence?: SaveEvidence; reason?: SaveReason };
 
-function summarize(headers: StoredSaveHeader[]): SaveSummary {
+function summarize(headers: PlayerSaveHeader[]): SaveSummary {
     const latest = headers[0];
     return { count: headers.length, latestUpdatedAt: latest?.updatedAt ?? null, latestSaveId: latest?.id ?? null,
         latestLine: latest?.line ?? null, latestSpeaker: latest?.speaker ?? null };
 }
 
-function storeError(error: unknown): SaveStoreError {
-    if (error instanceof SaveStoreError) return error;
-    const code = String((error as { code?: string })?.code);
-    if (/^SQLITE_(BUSY|LOCKED)/.test(code)) return new SaveStoreError("busy", t("errors.saveBusy"));
-    if (/^SQLITE_(IOERR|CANTOPEN|FULL|READONLY|PERM)|^E[A-Z]+$/.test(code)) return new SaveStoreError("io", t("errors.saveReadFailed"));
-    return new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+function inspectionFailure({ evidence, version }: ReturnType<typeof inspectSave>) {
+    const { issues, owner } = evidence;
+    if (!issues.length) return;
+    return issues.includes("format") ? "save_not_save"
+        : version > SAVE_SCHEMA_VERSION ? "save_newer"
+        : issues.includes("version") ? "save_version"
+        : issues.includes("identity") ? (owner ? "save_wrong_game" : "save_owner_unknown")
+        : "save_corrupt";
 }
 
-function requireComplete(result: ReturnType<typeof inspectSave>): void {
-    const { issues, owner } = result.evidence;
-    if (issues.includes("format")) throw new SaveStoreError("corrupt", t("errors.saveNotSave"));
-    if (result.version > SAVE_SCHEMA_VERSION) throw new SaveStoreError("unsupported", t("errors.saveNewer"));
-    if (issues.includes("version")) throw new SaveStoreError("unsupported", t("errors.saveVersion"));
-    if (owner && issues.includes("identity")) throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
-    if (issues.length) throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+function requireComplete(result: ReturnType<typeof inspectSave>, file: string): void {
+    const reason = inspectionFailure(result);
+    if (reason) throw new SaveStoreError(reason, [file], result.evidence);
 }
 
-function recoveryConflict(files: string[]): SaveStoreError {
-    return new SaveStoreError("conflict", t("saves.checkRequired"), [...new Set(files)]);
+function recoveryConflict(paths: string[], gameId?: string, records = new Map<string, SaveOperation>()): SaveStoreError {
+    const details = [...new Set(paths)];
+    const files = details.map((file): RecoveryFile => {
+        const op = records.get(file);
+        const role = /-(journal|wal|shm)$/.test(file) ? "companion"
+            : op?.kind === "candidate" || /^\.import-.*\.tmp$/.test(path.basename(file)) ? "candidate"
+            : op?.kind === "backup" || backupStem(path.basename(file)) && path.basename(path.dirname(file)) === "backups" ? "backup"
+            : /\.nlsave\.old(?:-|$)/.test(file) ? "original"
+            : op?.kind === "export" ? "export" : file.endsWith(SAVE_FILE_EXTENSION) ? "main" : "temporary";
+        return { path: file, role, status: "unchecked",
+            ...(op && { operationId: op.id, phase: op.phase, recordedPath: op.target }),
+            ...(op?.candidateId && { candidateId: op.candidateId }) };
+    });
+    return new SaveStoreError("save_recovery_required", details, undefined, { ...(gameId && { gameId }), files });
+}
+
+/** An actual backup plus the paired receipts explains a missing main. Receipts alone survive uninstall. */
+function linkedRecovery(operations: SaveOperations, root: string, main?: string): SaveStoreError | undefined {
+    const directory = backupsDirFor(root);
+    if (!checkBackupDirectory(directory)) return;
+    const missing = new Map<string, string[]>();
+    for (const name of fs.readdirSync(directory)) {
+        const stem = backupStem(name);
+        if (!stem) continue;
+        const file = path.join(root, stem + SAVE_FILE_EXTENSION);
+        if ((main && main !== file) || entry(file)) continue;
+        const backups = missing.get(file) ?? [];
+        backups.push(path.join(directory, name));
+        missing.set(file, backups);
+    }
+    if (!missing.size) return;
+    const links = operations.linkedBackups();
+    for (const [file, backups] of missing) {
+        const records = new Map<string, SaveOperation>();
+        let gameId: string | undefined;
+        for (const { backup, candidate } of links) {
+            if (SaveStore.fileNameFor(backup.version.gameId) !== path.basename(file)) continue;
+            // Older relocations could move just the backup, renaming it on collision.
+            const name = path.parse(backup.target).name;
+            for (const actual of backups) {
+                const stem = path.parse(actual).name;
+                if (records.has(actual) || !(stem === name || (stem.startsWith(name + "-")
+                    && /^\d+$/.test(stem.slice(name.length + 1))))) continue;
+                if (actual !== backup.target) {
+                    if (!entry(candidate.target)) continue;
+                    // A matching name in another root can also be an independent backup.
+                    // Exclude it only when its bytes differ and the recorded backup still exists.
+                    if (entry(backup.target) && backup.proof && entry(actual)?.isFile()
+                        && fingerprint(actual) !== backup.proof.sha256) continue;
+                }
+                records.set(actual, backup);
+                records.set(candidate.target, candidate);
+                gameId = backup.version.gameId;
+            }
+        }
+        if (records.size) return recoveryConflict([file, ...backups, ...records.keys()], gameId, records);
+    }
 }
 
 function recoveryFiles(root: string): string[] {
@@ -634,13 +675,13 @@ function checkJournalHeader(file: string): void {
         try {
             const header = Buffer.alloc(20);
             if (fs.readSync(fd, header, 0, header.length, 0) === header.length && (header[18] === 2 || header[19] === 2)) {
-                throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+                throw new SaveStoreError("save_changed");
             }
         } finally {
             fs.closeSync(fd);
         }
     } catch (error) {
-        throw storeError(error);
+        throw storeError(error, file);
     }
 }
 
@@ -659,7 +700,7 @@ export class SaveStoreRegistry {
     private readonly operations: SaveOperations;
     private rootGeneration = 0;
     private activity = 0;
-    private interrupted: string[] = [];
+    private interrupted: SaveStoreError | undefined;
     private readonly active = new Set<string>();
 
     constructor(
@@ -719,6 +760,7 @@ export class SaveStoreRegistry {
         return (deleteSaves: boolean) => {
             if (selection !== state.selection) conflict();
             state.selection++;
+            if (deleteSaves) this.checkPending(gameId);
             if (lifecycle !== state.lifecycle || installation !== this.installed(gameId)
                 || (deleteSaves && (generation !== this.rootGeneration || commits !== state.commits
                     || !original || original !== observe()))) conflict();
@@ -735,93 +777,129 @@ export class SaveStoreRegistry {
         };
     }
 
-    private scanRecovery(): void {
-        this.interrupted = [];
+    private scanRecovery(target?: string): void {
+        this.interrupted = undefined;
+        const roots = target ? [this.directory, target] : [this.directory];
         try {
-            this.interrupted.push(...this.operations.pending().map(op => op.target));
-            this.interrupted.push(...this.operations.interruptedCopies());
-        } catch {
-            this.interrupted.push(this.operations.directory);
-        }
-        try {
-            if (this.isAvailable()) this.interrupted.push(...recoveryFiles(this.directory));
-        } catch {
-            this.interrupted.push(this.directory);
+            const copies = this.operations.interruptedCopies().filter(file => roots.some(root => within(file, root)));
+            const pending = this.operations.pending().filter(op => roots.some(root => within(op.target, root)
+                || ((op.kind === "candidate" || op.kind === "backup") && within(op.version.main, root))));
+            for (const root of roots) {
+                if (!entry(root)) continue;
+                this.interrupted = linkedRecovery(this.operations, root);
+                if (this.interrupted) return;
+                const paths = recoveryFiles(root);
+                if (paths.length) {
+                    const previous = paths.find(file => /\.nlsave(?:\.old(?:-|$)|-(?:journal|wal|shm)$)/.test(file));
+                    const main = previous?.slice(0, previous.lastIndexOf(SAVE_FILE_EXTENSION) + SAVE_FILE_EXTENSION.length);
+                    const gameId = main && path.dirname(main) === root ? `@${path.parse(main).name.replace("__", "/")}` : undefined;
+                    const group = main ? [main, ...paths.filter(file => file.startsWith(main + ".old")
+                        || file.startsWith(main + "-") || /^\.import-/.test(path.basename(file)))] : paths;
+                    this.interrupted = recoveryConflict(group, gameId);
+                    return;
+                }
+            }
+            const first = pending[0];
+            if (first) {
+                const { gameId, main } = first.version;
+                const group = pending.filter(op => op.version.main === main);
+                this.interrupted = recoveryConflict([main, ...group.map(op => op.target), ...copies], gameId,
+                    new Map(group.map(op => [op.target, op])));
+            } else if (copies.length) this.interrupted = recoveryConflict(copies);
+        } catch (error) {
+            this.interrupted = error instanceof SaveStoreError ? error : recoveryConflict([this.operations.directory]);
         }
     }
 
-    /** Revisit interrupted saves on each explicit launcher listing. Keep diagnostics out of the game API. */
-    listForLauncher(gameId: string): SaveListing {
-        const store = this.get(gameId);
-        try {
-            return store.listForLauncher();
-        } catch (error) {
-            if (!(error instanceof SaveStoreError && error.details.length)) throw error;
-            const files = new Set(error.details);
-            const backups = this.backupsDirectory;
+    listForLauncher(gameId: string) {
+        const { headers, reason, ...status } = this.get(gameId).listForLauncher();
+        if (!reason) return { headers, ...status };
+        const error = this.launcherError(new SaveStoreError(reason, [this.filePathFor(gameId)], status.evidence), gameId);
+        return { headers, ...restrictedStatus(error, headers.length > 0), ...status };
+    }
+
+    /** Enrich only explicit launcher failures. No SQLite inspection of live files or journal groups. */
+    launcherError(cause: unknown, expectedGame?: string) {
+        const error = storeError(cause);
+        const gameId = error.recovery?.gameId ?? expectedGame;
+        if (!gameId || !error.details.length || error.reason === "save_location_unavailable") return saveError(error);
+        const files: RecoveryFile[] = error.recovery?.files.map(file => ({ ...file })) ?? [];
+        const add = (file: string, role: RecoveryFile["role"]) => {
+            if (!files.some(item => item.path === file)) files.push({ path: file, role, status: "unchecked" });
+        };
+        if (files.some(item => item.operationId)) add(this.operations.file, "registry");
+        for (const file of error.details) if (!files.some(item => item.path === file)) {
+            const role = file === this.filePathFor(gameId) ? "main"
+                : within(file, this.backupsDirectory) ? "backup"
+                : error.reason === "save_choose_new" ? "export" : "original";
+            if (error.recovery) files.push(...recoveryConflict([file]).recovery!.files);
+            else add(file, role);
+        }
+        if (files.some(f => f.path === this.filePathFor(gameId))) {
+            const stem = path.parse(this.filePathFor(gameId)).name;
             try {
-                if (checkBackupDirectory(backups)) {
-                    for (const name of fs.readdirSync(backups)) {
-                        if (backupStem(name) === path.parse(store.filePath).name) files.add(path.join(backups, name));
+                if (checkBackupDirectory(this.backupsDirectory)) {
+                    for (const name of fs.readdirSync(this.backupsDirectory)) {
+                        if (backupStem(name) === stem) add(path.join(this.backupsDirectory, name), "backup");
                     }
                 }
-            } catch { files.add(backups); }
-            const details: string[] = [];
-            for (const file of files) {
-                details.push(file);
-                try {
-                    if (/-journal$|-wal$|-shm$/.test(file)) continue;
-                    if (!entry(file)) {
-                        details.push(t("errors.saveReadFailed"));
-                        continue;
-                    }
-                    const group = companions(file);
-                    if (group.length) {
-                        for (const sidecar of group) files.add(sidecar);
-                        continue;
-                    }
-                    const identity = objectKey(file);
-                    if ([...this.stores.values()].some(s => s.isOpen() && fileId(s.filePath) === fileId(file))) continue;
-                    checkJournalHeader(file);
-                    const db = new Database(file, { readonly: true, fileMustExist: true });
-                    try {
-                        const { evidence: e } = db.transaction(() => inspectSave(db, gameId, false, true))();
-                        if (identity !== objectKey(file)) changed();
-                        details.push(e.owner ? JSON.stringify(e.owner) : t("saves.ownerUnknown"),
-                            t(e.slotsComplete ? "saves.slotResults" : "saves.partialSlots",
-                                { readable: e.readable, payloadOnly: e.payloadOnly, damaged: e.damaged }),
-                            t(e.persistenceComplete ? "saves.keyResults" : "saves.partialKeys",
-                                { validPersistence: e.validPersistence, invalidPersistence: e.invalidPersistence }));
-                        if (e.issues.length) details.push(t("saves.incomplete"));
-                    } finally { db.close(); }
-                } catch { details.push(t("errors.saveReadFailed")); }
-            }
-            throw new SaveStoreError("conflict", error.message, details);
+            } catch { add(this.backupsDirectory, "temporary"); }
         }
+        for (const item of files) {
+            const file = item.path;
+            if (file === this.operations.directory) item.role = "registry";
+            if (item.role === "companion" || item.role === "registry") continue;
+            try {
+                const group = companions(file);
+                if (group.length) item.companions = group;
+                for (const sidecar of group) add(sidecar, "companion");
+                const stat = entry(file);
+                if (!stat) {
+                    item.status = "missing";
+                    continue;
+                }
+                item.bytes = stat.size;
+                if (error.evidence && file === error.details[0]) {
+                    item.evidence = error.evidence;
+                    item.status = "inspected";
+                    item.reason = error.reason;
+                    continue;
+                }
+                if (group.length || !error.recovery) continue;
+                const identity = objectKey(file);
+                if ([...this.stores.values()].some(s => s.isOpen() && fileId(s.filePath) === fileId(file))) {
+                    item.reason = "save_busy";
+                    continue;
+                }
+                checkJournalHeader(file);
+                const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+                try {
+                    const result = db.transaction(() => inspectSave(db, gameId, false, true))();
+                    if (identity !== objectKey(file)) changed();
+                    item.evidence = result.evidence;
+                    const reason = inspectionFailure(result);
+                    if (reason) item.reason = reason;
+                    item.status = "inspected";
+                } finally { db.close(); }
+            } catch (cause) { item.reason = storeError(cause).reason; }
+        }
+        return saveError(new SaveStoreError(error.reason, files.map(item => item.path), error.evidence, { gameId, files }));
     }
 
     /** Recheck both roots before migration. Orphans remain at their original paths. */
     checkRelocation(target: string): void {
-        this.scanRecovery();
-        if (this.interrupted.includes(this.operations.directory)) throw recoveryConflict(this.interrupted);
-        const paths = this.interrupted.filter(file => within(file, this.directory) || within(file, target));
-        if (paths.length) throw recoveryConflict(paths);
+        this.scanRecovery(target);
+        if (this.interrupted) throw this.interrupted;
         if (within(target, this.operations.directory)) conflict();
-        const unresolvedCopies = this.operations.pending().filter(op => op.kind === "candidate"
-            && (within(op.version.main, this.directory) || within(op.version.main, target)));
-        if (unresolvedCopies.length) throw recoveryConflict(unresolvedCopies.map(op => op.target));
-        if (entry(target)) {
-            const unresolved = recoveryFiles(target);
-            if (unresolved.length) throw recoveryConflict(unresolved);
-        }
     }
 
     private checkPending(gameId: string): void {
         const main = this.filePathFor(gameId);
+        this.get(gameId).hasManagedSource();
         const pending = this.operations.pending().filter(op => op.target === main ||
             (op.kind === "candidate" && op.version.main === main) ||
             (op.kind === "backup" && op.version.gameId === gameId && within(op.target, this.backupsDirectory)));
-        if (pending.length) throw recoveryConflict(pending.map(op => op.target));
+        if (pending.length) throw recoveryConflict(pending.map(op => op.target), gameId, new Map(pending.map(op => [op.target, op])));
     }
 
     get directory(): string {
@@ -843,6 +921,7 @@ export class SaveStoreRegistry {
 
     /** Points at another directory. Closes every open file first; callers move the files. */
     setDirectory(savesDir: string): void {
+        this.checkRelocation(savesDir);
         this.closeAll();
         this.activity++;
         this.rootGeneration++;
@@ -864,7 +943,7 @@ export class SaveStoreRegistry {
             return existing;
         }
         if (!this.isAvailable()) {
-            throw new SaveStoreError("io", t("errors.saveLocationUnavailable"));
+            throw new SaveStoreError("save_location_unavailable", [this.directory]);
         }
         const store = new SaveStore(
             gameId,
@@ -883,12 +962,14 @@ export class SaveStoreRegistry {
     }
 
     /** A summary without creating a file for a game that has never saved. */
-    peek(gameId: string): SaveSummary {
-        return this.get(gameId).summary();
+    peek(gameId: string) {
+        const { headers, ...saveStatus } = this.listForLauncher(gameId);
+        return { ...summarize(headers), saveStatus };
     }
 
     /** Bind the removal decision before uninstall. Validate the entire set again before the first unlink. */
     prepareRemoval(gameId: string): () => boolean {
+        this.checkPending(gameId);
         this.close(gameId);
         const main = this.filePathFor(gameId);
         const backups = this.backupsDirectory;
@@ -968,21 +1049,19 @@ function initializeSchema(database: Database.Database): void {
 }
 
 function verifyDatabaseIdentity(database: Database.Database, gameId: string): void {
-    const applicationId = database.pragma("application_id", { simple: true }) as number;
-    if (applicationId !== SAVE_APPLICATION_ID) {
-        throw new SaveStoreError("corrupt", t("errors.saveNotSave"));
-    }
-    const version = database.pragma("user_version", { simple: true }) as number;
-    if (version > SAVE_SCHEMA_VERSION) {
-        throw new SaveStoreError("unsupported", t("errors.saveNewer"));
-    }
-    if (version !== SAVE_SCHEMA_VERSION) throw new SaveStoreError("unsupported", t("errors.saveVersion"));
-    if (!columns(database, "slots").length || !columns(database, "persistence").length) {
-        throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
-    }
-    const identity = currentIdentity(database);
-    if (identity.owner !== gameId) throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
-    if (identity.version !== String(version)) throw new SaveStoreError("unsupported", t("errors.saveVersion"));
+    const check = () => {
+        const applicationId = database.pragma("application_id", { simple: true });
+        const version = database.pragma("user_version", { simple: true });
+        if (applicationId === SAVE_APPLICATION_ID && version === SAVE_SCHEMA_VERSION
+            && columns(database, "slots").length && columns(database, "persistence").length) {
+            const identity = currentIdentity(database);
+            if (identity.owner === gameId && identity.version === String(version)) return;
+        }
+        // Keep the diagnostic counts and ownership decision in the same read view.
+        requireComplete(inspectSave(database, gameId), database.name);
+    };
+    if (database.inTransaction) check();
+    else database.transaction(check)();
 }
 
 function writeMeta(database: Database.Database, key: string, value: string): void {
@@ -1000,21 +1079,21 @@ function requirePersistenceKey(value: unknown): string {
 }
 
 function validateCurrent(file: string, gameId: string, allowLegacy = false): SaveSummary {
-    if (!entry(file)?.isFile() || hasCompanions(file)) throw new SaveStoreError("conflict", t("errors.saveReadFailed"));
+    if (!entry(file)?.isFile() || hasCompanions(file)) throw new SaveStoreError("save_changed");
     checkJournalHeader(file);
     try {
         const db = new Database(file, { readonly: true, fileMustExist: true });
         try {
             return db.transaction(() => {
                 const result = inspectSave(db, gameId, false, allowLegacy);
-                requireComplete(result);
+                requireComplete(result, file);
                 return summarize(result.headers);
             })();
         } finally {
             db.close();
         }
     } catch (error) {
-        throw storeError(error);
+        throw storeError(error, file);
     }
 }
 
@@ -1035,7 +1114,7 @@ function backupStem(name: string): string | undefined {
 }
 
 function changed(): never {
-    throw new SaveStoreError("conflict", t("errors.saveCleanupChanged"));
+    throw new SaveStoreError("save_cleanup_changed");
 }
 
 function objectKey(file: string, directory = false): string {

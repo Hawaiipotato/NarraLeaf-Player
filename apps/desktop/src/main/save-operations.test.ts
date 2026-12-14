@@ -4,9 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { dialog } from "electron";
+import { AppController } from "./app-controller";
 import { saveManifest } from "./save-manifest";
 import { SaveOperations, type SaveOperation, type SaveVersion } from "./save-operations";
 import { SaveStoreError, SaveStoreRegistry } from "./save-store";
+
+vi.mock("electron", () => ({ dialog: { showOpenDialog: vi.fn() } }));
 
 const game = "@a/b";
 let root: string;
@@ -297,4 +301,174 @@ it("protects an interrupted candidate even when the installation has no current 
     expect(() => registry.checkRelocation(root)).toThrow(SaveStoreError);
     expect(fs.existsSync(main)).toBe(false);
     expect(digest(pending!.target)).toBe(digest(selected));
+});
+
+function controllerFor(saves: SaveStoreRegistry, defaultDir: string) {
+    const settings = vi.fn();
+    const remove = vi.fn();
+    const close = vi.fn();
+    const prompt = vi.fn().mockResolvedValue({ response: 1 });
+    const controller: AppController = Object.assign(Object.create(AppController.prototype), {
+        library: { get: () => ({ gameId: game, manifest: { title: "test", hostApi: 1, capabilities: {} } }), remove },
+        saves, running: new Map(), paths: { savesDir: defaultDir, gamesDir: path.join(root, "games") },
+        settingsStore: { setSavesDirectory: settings }, showMessage: prompt, closeGameWindow: close,
+        notifyLibraryChanged: vi.fn(),
+    });
+    return { controller, settings, remove, close, prompt };
+}
+
+function selectFolder(dir?: string) {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: !dir, filePaths: dir ? [dir] : [] });
+}
+
+function missingMain() {
+    const original = registry.get(game);
+    original.setPersistence("progress", 1);
+    const selected = path.join(root, "selected.nlsave");
+    original.exportTo(selected);
+    original.setPersistence("progress", 2);
+    historicalPair(selected, 2);
+    fs.renameSync(main, path.join(root, "away.nlsave"));
+    return { selected, candidate: records()[2]!, backup: records()[3]! };
+}
+
+it("keeps the checked group together across relocation, reset, deletion and a cold first write", async () => {
+    const { selected, candidate, backup } = missingMain();
+    const archive = path.join(root, "archive");
+    fs.mkdirSync(archive);
+    const defaults = path.join(root, "default");
+    const receipt = path.join(directory, "operations.sqlite");
+    const files = [receipt, candidate.target, backup.target, selected];
+    const before = files.map(digest);
+    const expected = { ok: false, error: { reason: "save_recovery_required", code: "conflict",
+        recovery: { gameId: game, registryPath: receipt, operationId: candidate.id, files: expect.arrayContaining([
+            expect.objectContaining({ path: main, role: "main", status: "missing" }),
+            expect.objectContaining({ path: candidate.target, operationId: candidate.id, phase: "checked",
+                role: "candidate", evidence: expect.objectContaining({ validPersistence: 1 }) }),
+            expect.objectContaining({ path: backup.target, candidateId: candidate.id, operationId: backup.id,
+                role: "backup", evidence: expect.objectContaining({ validPersistence: 1 }) }),
+        ]) } } };
+    for (let cold = 0; cold < 2; cold++) {
+        registry = start();
+        const { controller, settings, remove, close, prompt } = controllerFor(registry, defaults);
+        expect(controller.listSaves(game)).toMatchObject(expected);
+        selectFolder();
+        expect(await controller.chooseSaveLocation()).toEqual({ ok: true, value: null });
+        prompt.mockResolvedValueOnce({ response: 2 });
+        expect(await controller.removeGame(game)).toMatchObject({ ok: true, value: { removed: false } });
+        const writes = vi.spyOn(fs, "writeFileSync");
+        selectFolder(archive);
+        expect(await controller.chooseSaveLocation()).toMatchObject(expected);
+        expect(writes).not.toHaveBeenCalled();
+        writes.mockRestore();
+        expect(await controller.resetSaveLocation()).toMatchObject(expected);
+        expect(fs.existsSync(defaults)).toBe(false);
+        expect(() => registry.setDirectory(archive)).toThrow(SaveStoreError);
+        expect(registry.directory).toBe(saves);
+        expect(await controller.removeGame(game)).toMatchObject(expected);
+        expect(() => registry.prepareRemoval(game)).toThrow(SaveStoreError);
+        for (const spy of [settings, remove, close]) expect(spy).not.toHaveBeenCalled();
+        for (const mode of ["start", "continue"] as const) {
+            expect(await controller.launchGame({ gameId: game, mode })).toMatchObject(expected);
+        }
+        expect(await controller.exportSave(game)).toMatchObject(expected);
+        expect(await controller.importSave(game)).toMatchObject(expected);
+        expect(controller.deleteSave(game, "slot")).toMatchObject(expected);
+        expect(controller.readSavePreview(game, "slot")).toMatchObject(expected);
+        const store = registry.get(game);
+        for (const attempt of [() => store.open(), () => store.setPersistence("new", 0), () => store.clearAll(),
+            () => store.importFrom(selected), () => store.exportTo(path.join(root, "out.nlsave"))]) {
+            expect(attempt).toThrowError(expect.objectContaining({ reason: "save_recovery_required" }));
+        }
+        expect(fs.existsSync(main)).toBe(false);
+        expect(fs.readdirSync(archive)).toEqual([]);
+        expect(files.map(digest)).toEqual(before);
+        registry.closeAll();
+    }
+    const unrelated = registry.get("@a/unrelated");
+    unrelated.setPersistence("new", 3);
+    expect(unrelated.getPersistence("new")).toBe(3);
+    expect(() => registry.get(game).open()).toThrow(SaveStoreError);
+});
+
+it("checks a destination group before moving even a healthy source", async () => {
+    const { backup } = missingMain();
+    const other = path.join(root, "other");
+    fs.mkdirSync(other);
+    registry = new SaveStoreRegistry(other, "test", directory);
+    registry.get(game).setPersistence("current", 5);
+    const { controller, settings } = controllerFor(registry, saves);
+    selectFolder(saves);
+    for (const action of [() => controller.chooseSaveLocation(), () => controller.resetSaveLocation()]) {
+        expect(await action()).toMatchObject({ ok: false, error: { reason: "save_recovery_required",
+            details: expect.arrayContaining([main, backup.target]) } });
+    }
+    expect(settings).not.toHaveBeenCalled();
+    expect(registry.get(game).getPersistence("current")).toBe(5);
+    expect(fs.existsSync(main)).toBe(false);
+});
+
+it("recognizes a previously separated backup with a collision suffix after restart", () => {
+    const { backup, candidate } = missingMain();
+    const archive = path.join(root, "archive");
+    fs.mkdirSync(path.join(archive, "backups"), { recursive: true });
+    const actual = path.join(archive, "backups", "a__b-20261201-2.nlsave");
+    fs.renameSync(backup.target, actual);
+    registry = new SaveStoreRegistry(archive, "test", directory);
+    expect(controllerFor(registry, saves).controller.listSaves(game)).toMatchObject({ ok: false, error: {
+        recovery: { files: expect.arrayContaining([expect.objectContaining({ path: actual, recordedPath: backup.target,
+            candidateId: candidate.id })]) } } });
+    expect(() => registry.get(game).open()).toThrow(SaveStoreError);
+    expect(() => registry.prepareRemoval(game)).toThrow(SaveStoreError);
+});
+
+it("moves a healthy main with its historical backup and restores the default directory", async () => {
+    const { backup } = missingMain();
+    fs.renameSync(path.join(root, "away.nlsave"), main);
+    const archive = path.join(root, "archive");
+    fs.mkdirSync(archive);
+    const { controller, settings } = controllerFor(registry, saves);
+    selectFolder(archive);
+    expect(await controller.chooseSaveLocation()).toMatchObject({ ok: true, value: { moved: 1 } });
+    expect(registry.get(game).getPersistence("progress")).toBe(2);
+    expect(await controller.resetSaveLocation()).toMatchObject({ ok: true, value: { moved: 1 } });
+    expect(settings.mock.calls).toEqual([[archive], [null]]);
+    expect(digest(backup.target)).toBe(backup.proof!.sha256);
+    expect(registry.get(game).getPersistence("progress")).toBe(2);
+});
+
+it("allows an independent same-name backup in another root while the registered pair stays put", () => {
+    const { selected, backup } = missingMain();
+    const other = path.join(root, "independent");
+    const actual = path.join(other, "backups", path.basename(backup.target));
+    fs.mkdirSync(path.dirname(actual), { recursive: true });
+    fs.copyFileSync(selected, actual);
+    expect(digest(actual)).not.toBe(digest(backup.target));
+    const second = new SaveStoreRegistry(other, "test", directory);
+    expect(second.listForLauncher(game)).toEqual({ headers: [], fileState: "absent" });
+    expect(() => registry.get(game).open()).toThrow(SaveStoreError);
+});
+
+it("keeps both healthy progress files when the user cancels a conflict or a missing-drive switch", async () => {
+    const archive = path.join(root, "archive");
+    fs.mkdirSync(archive);
+    registry.get(game).setPersistence("progress", 3);
+    registry.closeAll();
+    const other = new SaveStoreRegistry(archive, "test", directory);
+    other.get(game).setPersistence("progress", 9);
+    other.closeAll();
+    const target = other.filePathFor(game);
+    const before = [main, target].map(digest);
+    const { controller, settings, prompt } = controllerFor(registry, saves);
+    prompt.mockResolvedValueOnce({ response: 2 });
+    selectFolder(archive);
+    expect(await controller.chooseSaveLocation()).toEqual({ ok: true, value: null });
+    const detached = path.join(root, "detached");
+    fs.renameSync(saves, detached);
+    selectFolder(archive);
+    expect(await controller.chooseSaveLocation()).toEqual({ ok: true, value: null });
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(settings).not.toHaveBeenCalled();
+    expect(fs.existsSync(saves)).toBe(false);
+    expect([path.join(detached, path.basename(main)), target].map(digest)).toEqual(before);
 });
