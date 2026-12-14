@@ -621,8 +621,8 @@ export class AppController {
             return failure("not_found", t("errors.notInstalled"));
         }
         try {
-            const { headers, fileState } = this.saves.get(gameId).listForLauncher();
-            return { ok: true, fileState, value: headers.map(toSlotSummary) };
+            const { headers, fileState, evidence } = this.saves.get(gameId).listForLauncher();
+            return { ok: true, fileState, ...(evidence ? { evidence } : {}), value: headers.map(toSlotSummary) };
         } catch (error) {
             return { ok: false, error: saveError(error) };
         }

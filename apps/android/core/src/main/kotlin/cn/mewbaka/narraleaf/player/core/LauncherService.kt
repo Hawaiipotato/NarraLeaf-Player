@@ -172,7 +172,8 @@ class LauncherService(
         return guarded {
             val listing = saves.get(gameId).listForLauncher()
             val result = ok(JsonArray(listing.headers.map(::slotSummary)))
-            JsonObject(result + ("fileState" to JsonPrimitive(listing.fileState)))
+            val response = result + ("fileState" to JsonPrimitive(listing.fileState))
+            JsonObject(listing.evidence?.let { response + ("evidence" to it) } ?: response)
         }
     }
 

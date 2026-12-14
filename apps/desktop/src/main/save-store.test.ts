@@ -61,6 +61,9 @@ function createSave(options: {
         database.pragma(`user_version = ${options.version ?? SAVE_SCHEMA_VERSION}`);
         database.exec(options.meta ?? metaSchema);
         database.prepare("INSERT INTO meta (key, value) VALUES ('gameId', ?)").run(gameId);
+        if (options.version !== 0) {
+            database.exec(`INSERT INTO meta VALUES ('createdAt', '2026-01-01T00:00:00Z'), ('schemaVersion', '1'), ('lastPlayerVersion', 'test')`);
+        }
         database.exec(options.slots ?? `CREATE TABLE slots (${slotColumns.join(", ")})`);
         if (options.persistence !== null) {
             database.exec(options.persistence ?? persistenceSchema);
@@ -598,5 +601,159 @@ describe("snapshot manifests", () => {
         } finally {
             database.close();
         }
+    });
+});
+
+
+describe("save health in a pinned read view", () => {
+    function fixture() {
+        writeSave(gameId);
+        const store = new SaveStore(gameId, path.join(root, SaveStore.fileNameFor(gameId)), backupsDir, "test");
+        store.setPersistence("key", null);
+        return store;
+    }
+
+    function change(store: SaveStore, sql: string) {
+        const db = new Database(store.filePath);
+        try { db.exec(sql); } finally { db.close(); }
+    }
+
+    it.each([
+        ["bad header", "UPDATE slots SET header_json='{'", "payloadOnly"],
+        ["bare slot", "UPDATE slots SET saved_game_json='!'", "damaged"],
+        ["invalid slot bytes", "UPDATE slots SET saved_game_json=CAST(X'22FF22' AS TEXT)", "damaged"],
+        ["bare value", "UPDATE persistence SET value_json='!'", "invalidPersistence"],
+        ["invalid persistence bytes", "UPDATE persistence SET value_json=CAST(X'22FF22' AS TEXT)", "invalidPersistence"],
+        ["capture pair", "UPDATE slots SET capture=X'01'", "captureIssues"],
+        ["capture mime", "UPDATE slots SET capture=X'01', capture_mime='image/unknown'", "captureIssues"],
+        ["timestamp", "UPDATE slots SET updated_at=updated_at+1", "payloadOnly"],
+        ["missing header", "ALTER TABLE slots DROP COLUMN header_json", "payloadOnly"],
+        ["missing time", "DELETE FROM meta WHERE key='createdAt'", "metadata"],
+        ["negative", "PRAGMA user_version=-1", "version"],
+        ["different version", "UPDATE meta SET value='2' WHERE key='schemaVersion'", "version"],
+        ["wrong id", "UPDATE meta SET value='@other/game' WHERE key='gameId'", "identity"],
+        ["missing id", "DELETE FROM meta WHERE key='gameId'", "identity"],
+        ["binary id", "UPDATE meta SET value=CAST(value AS BLOB) WHERE key='gameId'", "identity"],
+        ["no meta", "DROP TABLE meta", "identity"],
+        ["no slots", "DROP TABLE slots", "slots"],
+        ["no persistence", "DROP TABLE persistence", "persistence"],
+        ["trigger", "CREATE TRIGGER extra AFTER INSERT ON persistence BEGIN DELETE FROM slots; END", "structure"],
+        ["wrong column", "DROP INDEX slots_updated_at; CREATE INDEX slots_updated_at ON slots(id DESC)", "index"],
+        ["ascending", "DROP INDEX slots_updated_at; CREATE INDEX slots_updated_at ON slots(updated_at ASC)", "index"],
+        ["extra unique", "CREATE UNIQUE INDEX extra ON slots(header_json)", "index"],
+        ["no primary key", "DROP TABLE persistence; CREATE TABLE persistence(key TEXT, value_json TEXT NOT NULL)", "structure"],
+        ["nocase", "DROP TABLE persistence; CREATE TABLE persistence(key TEXT COLLATE NOCASE PRIMARY KEY, value_json TEXT NOT NULL)", "index"],
+        ["constraint", "DROP TABLE persistence; CREATE TABLE persistence(key TEXT PRIMARY KEY, value_json TEXT NOT NULL CHECK(length(key)>0))", "structure"],
+        ["SQL null", "ALTER TABLE slots RENAME TO old; CREATE TABLE slots AS SELECT id,header_json,NULL AS saved_game_json,capture,capture_mime,updated_at FROM old; DROP TABLE old", "damaged"],
+    ])("preserves the original on %s even with an open store", (_, sql, issue) => {
+        const store = fixture();
+        const output = path.join(root, "export.db");
+        try {
+            change(store, sql);
+            const original = fs.readFileSync(store.filePath);
+            const { fileState, headers, evidence } = store.listForLauncher();
+            expect(fileState).toBe("incomplete");
+            if (["damaged", "payloadOnly", "captureIssues", "invalidPersistence"].includes(issue)) {
+                expect(evidence).toMatchObject({ [issue]: 1 });
+            } else expect(evidence?.issues).toContain(issue);
+            if (issue === "identity" || issue === "version") {
+                expect(headers).toEqual([]);
+                expect(evidence).toMatchObject({ readable: 1, validPersistence: 1 });
+                expect(() => store.read("slot-1")).toThrow(SaveStoreError);
+            }
+            if (issue === "slots") expect(evidence).toMatchObject({ slotsComplete: false, validPersistence: 1 });
+            if (issue === "persistence") expect(evidence).toMatchObject({ persistenceComplete: false, readable: 1 });
+            if (issue === "captureIssues") expect(store.read("slot-1")?.savedGame).toBeDefined();
+            if (issue === "damaged" || issue === "payloadOnly") {
+                expect(store.summary().count).toBe(0);
+                expect(() => store.read("slot-1")).toThrow(SaveStoreError);
+            }
+            if (issue === "invalidPersistence") expect(() => store.getPersistence("key")).toThrow(SaveStoreError);
+            expect(() => store.setPersistence("probe", 41)).toThrow(SaveStoreError);
+            expect(() => store.clearAll()).toThrow(SaveStoreError);
+            expect(() => store.exportTo(output)).toThrow(SaveStoreError);
+            expect(fs.existsSync(output)).toBe(false);
+            store.close();
+            expect(() => store.open()).toThrow(SaveStoreError);
+            expect(fs.readFileSync(store.filePath).equals(original)).toBe(true);
+        } finally { store.close(); }
+    });
+
+    it.each([true, false])("verifies the secondary index page even when empty=%s", empty => {
+        const store = fixture();
+        if (empty) store.clearAll();
+        store.close();
+        const db = new Database(store.filePath);
+        const page = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='slots_updated_at'").pluck().get() as number;
+        const offset = (page - 1) * (db.pragma("page_size", { simple: true }) as number);
+        db.close();
+        const damaged = fs.readFileSync(store.filePath);
+        damaged[offset] = 0;
+        fs.writeFileSync(store.filePath, damaged);
+        const listing = store.listForLauncher();
+        expect(listing.fileState).toBe("incomplete");
+        expect(listing.evidence?.issues).toContain("integrity");
+        expect(listing.evidence?.readable).toBe(empty ? 0 : 1);
+        expect(() => store.setPersistence("probe", 41)).toThrow(SaveStoreError);
+        expect(fs.readFileSync(store.filePath).equals(damaged)).toBe(true);
+    });
+
+    it("keeps JSON null, quoted punctuation and a real replacement character without a secondary index", () => {
+        const store = fixture();
+        try {
+            change(store, `DROP INDEX slots_updated_at; UPDATE slots SET saved_game_json='null';
+                INSERT INTO persistence VALUES ('bang','"!"'), ('replacement', CAST(X'22EFBFBD22' AS TEXT))`);
+            expect(store.read("slot-1")?.savedGame).toBeNull();
+            expect(store.getAllPersistence()).toEqual({ key: null, bang: "!", replacement: "�" });
+            store.setPersistence("probe", 41);
+            store.exportTo(path.join(root, "ok.db"));
+        } finally { store.close(); }
+    });
+
+    it("reports an exclusive lock and retries the same file after release", () => {
+        const store = fixture();
+        const db = new Database(store.filePath);
+        try {
+            db.exec("BEGIN EXCLUSIVE");
+            expect(() => store.setPersistence("probe", 41)).toThrow(expect.objectContaining({ code: "busy" }));
+            expect(() => store.listForLauncher()).toThrow(expect.objectContaining({ code: "busy" }));
+            db.exec("ROLLBACK");
+            store.setPersistence("probe", 41);
+            store.exportTo(path.join(root, "ok.db"));
+        } finally { db.close(); store.close(); }
+    }, 20000);
+
+    it("leaves a standalone WAL file without sidecars during inspection", () => {
+        const store = fixture();
+        store.close();
+        change(store, "PRAGMA journal_mode=WAL");
+        const before = fs.readFileSync(store.filePath);
+        const names = fs.readdirSync(root);
+        expect(() => store.listForLauncher()).toThrow(SaveStoreError);
+        expect(() => validateSaveFile(store.filePath, gameId)).toThrow(SaveStoreError);
+        expect(() => store.open()).toThrow(SaveStoreError);
+        expect(fs.readdirSync(root)).toEqual(names);
+        expect(fs.readFileSync(store.filePath).equals(before)).toBe(true);
+    });
+
+    it("keeps a lower bound when a later leaf page is unreadable", () => {
+        const store = fixture();
+        store.close();
+        const db = new Database(store.filePath);
+        db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<120)
+            INSERT INTO persistence SELECT 'item-'||i, json_quote(hex(zeroblob(100))) FROM n`);
+        const page = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='persistence'").pluck().get() as number;
+        const size = db.pragma("page_size", { simple: true }) as number;
+        db.close();
+        const bytes = fs.readFileSync(store.filePath);
+        const leaf = bytes.readUInt32BE((page - 1) * size + 8);
+        bytes[(leaf - 1) * size] = 0;
+        fs.writeFileSync(store.filePath, bytes);
+        const listing = store.listForLauncher();
+        expect(listing.evidence).toMatchObject({ readable: 1, persistenceComplete: false });
+        expect(listing.evidence!.validPersistence).toBeGreaterThan(0);
+        expect(listing.evidence!.validPersistence).toBeLessThan(121);
+        expect(() => store.setPersistence("probe", 41)).toThrow(SaveStoreError);
+        expect(fs.readFileSync(store.filePath).equals(bytes)).toBe(true);
     });
 });

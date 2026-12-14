@@ -303,8 +303,22 @@ export type SaveCompatibilityStamp = {
  */
 export type SaveFileState = "absent" | "empty" | "persistence" | "slots" | "incomplete";
 
+/** Counts refer only to rows actually examined. Capture problems can overlap any slot. */
+export type SaveEvidence = {
+    owner: string | null;
+    issues: ("format" | "version" | "identity" | "metadata" | "structure" | "index" | "integrity" | "slots" | "persistence")[];
+    readable: number;
+    payloadOnly: number;
+    damaged: number;
+    captureIssues: number;
+    validPersistence: number;
+    invalidPersistence: number;
+    slotsComplete: boolean;
+    persistenceComplete: boolean;
+};
+
 export type SaveListResult =
-    | { ok: true; value: SaveSlotSummary[]; fileState: SaveFileState }
+    | { ok: true; value: SaveSlotSummary[]; fileState: SaveFileState; evidence?: SaveEvidence }
     | { ok: false; error: LauncherError };
 
 export type SaveSlotSummary = {

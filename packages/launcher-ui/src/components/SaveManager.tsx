@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, FolderOpen, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
-import type { LibraryGame, SaveFileState, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
+import type { LibraryGame, SaveEvidence, SaveFileState, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
@@ -25,6 +25,7 @@ export function SaveManager(props: {
     const [slots, setSlots] = useState<SaveSlotSummary[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [fileState, setFileState] = useState<SaveFileState | null>(null);
+    const [evidence, setEvidence] = useState<SaveEvidence>();
     const canExport = !error && (fileState === "empty" || fileState === "persistence" || fileState === "slots");
     const [busy, setBusy] = useState<"import" | "export" | null>(null);
 
@@ -38,6 +39,7 @@ export function SaveManager(props: {
             if (result.ok) {
                 setError(null);
                 setFileState(result.fileState);
+                setEvidence(result.evidence);
                 setSlots(result.value);
             } else {
                 setError(result.error.message);
@@ -155,7 +157,7 @@ export function SaveManager(props: {
                                 ? t("errors.saveReadFailed")
                                 : slots === null
                                     ? t("saves.loading")
-                                    : tn("saves.count", slots.length)}
+                                    : fileState === "incomplete" ? t("saves.checkRequired") : tn("saves.count", slots.length)}
                         </div>
                     </div>
                 </div>
@@ -199,7 +201,10 @@ export function SaveManager(props: {
             ) : null}
 
             {!error && fileState === "incomplete" ? (
-                <p role="alert" className="text-sm text-danger">{t("saves.incomplete")}</p>
+                <div role="alert" className="text-sm text-danger">
+                    {t("saves.incomplete")}
+                    {evidence && <SaveDetails evidence={evidence} />}
+                </div>
             ) : null}
 
             {!error && fileState !== "incomplete" && slots !== null && slots.length === 0 ? (
@@ -221,7 +226,7 @@ export function SaveManager(props: {
                             key={slot.id}
                             game={props.game}
                             slot={slot}
-                            locked={props.running}
+                            locked={props.running || !!error || fileState === "incomplete"}
                             touch={touch}
                             onDelete={() => void deleteSlot(slot)}
                         />
@@ -313,4 +318,15 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
             )}
         </li>
     );
+}
+
+function SaveDetails({ evidence }: { evidence: SaveEvidence }) {
+    const { issues, readable, payloadOnly, damaged, captureIssues, validPersistence, invalidPersistence } = evidence;
+    return <div>
+        {issues.includes("identity") && <p>{t("saves.ownerUnknown")}</p>}
+        {issues.includes("version") && <p>{t("errors.saveVersion")}</p>}
+        <p>{t(evidence.slotsComplete ? "saves.slotResults" : "saves.partialSlots", { readable, payloadOnly, damaged })}</p>
+        {captureIssues > 0 && <p>{t("saves.captureIssues", { captureIssues })}</p>}
+        <p>{t(evidence.persistenceComplete ? "saves.keyResults" : "saves.partialKeys", { validPersistence, invalidPersistence })}</p>
+    </div>;
 }

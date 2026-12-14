@@ -404,4 +404,195 @@ class SaveStoreTest {
         store.exportTo(exported)
         exported.copyTo(File(out, "android.nlsave"), overwrite = true)
     }
+
+    private fun SaveStore.change(vararg statements: String) {
+        driver.open(file.path).use { db -> statements.forEach { db.execSQL(it) } }
+    }
+
+    private fun fixture(): SaveStore = registry.get(gameId).apply {
+        writeSlot("slot-1", "{}", 1)
+        setPersistence("key", JsonNull)
+    }
+
+    @Test
+    fun `protects even a cached store and keeps evidence per table`() {
+        val cases = listOf(
+            "payloadOnly" to listOf("UPDATE slots SET header_json='{'"),
+            "damaged" to listOf("UPDATE slots SET saved_game_json='!'"),
+            "damaged" to listOf("UPDATE slots SET saved_game_json=CAST(X'22FF22' AS TEXT)"),
+            "invalidPersistence" to listOf("UPDATE persistence SET value_json='!'"),
+            "invalidPersistence" to listOf("UPDATE persistence SET value_json=CAST(X'22FF22' AS TEXT)"),
+            "captureIssues" to listOf("UPDATE slots SET capture=X'01'"),
+            "captureIssues" to listOf("UPDATE slots SET capture=X'01', capture_mime='image/unknown'"),
+            "payloadOnly" to listOf("UPDATE slots SET updated_at=updated_at+1"),
+            "payloadOnly" to listOf("ALTER TABLE slots DROP COLUMN header_json"),
+            "metadata" to listOf("DELETE FROM meta WHERE key='createdAt'"),
+            "version" to listOf("PRAGMA user_version=-1"),
+            "version" to listOf("UPDATE meta SET value='2' WHERE key='schemaVersion'"),
+            "identity" to listOf("UPDATE meta SET value='@other/game' WHERE key='gameId'"),
+            "identity" to listOf("DELETE FROM meta WHERE key='gameId'"),
+            "identity" to listOf("UPDATE meta SET value=CAST(value AS BLOB) WHERE key='gameId'"),
+            "identity" to listOf("DROP TABLE meta"),
+            "slots" to listOf("DROP TABLE slots"),
+            "persistence" to listOf("DROP TABLE persistence"),
+            "structure" to listOf("CREATE TRIGGER extra AFTER INSERT ON persistence BEGIN DELETE FROM slots; END"),
+            "index" to listOf("DROP INDEX slots_updated_at", "CREATE INDEX slots_updated_at ON slots(id DESC)"),
+            "index" to listOf("DROP INDEX slots_updated_at", "CREATE INDEX slots_updated_at ON slots(updated_at ASC)"),
+            "index" to listOf("CREATE UNIQUE INDEX extra ON slots(header_json)"),
+            "structure" to listOf("DROP TABLE persistence", "CREATE TABLE persistence(key TEXT, value_json TEXT NOT NULL)"),
+            "index" to listOf("DROP TABLE persistence", "CREATE TABLE persistence(key TEXT COLLATE NOCASE PRIMARY KEY, value_json TEXT NOT NULL)"),
+            "structure" to listOf("DROP TABLE persistence", "CREATE TABLE persistence(key TEXT PRIMARY KEY, value_json TEXT NOT NULL CHECK(length(key)>0))"),
+            "damaged" to listOf("ALTER TABLE slots RENAME TO old", "CREATE TABLE slots AS SELECT id,header_json,NULL AS saved_game_json,capture,capture_mime,updated_at FROM old", "DROP TABLE old"),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (issue, statements) = case
+            val store = registry.get("@narraleaf/sample-$index")
+            store.writeSlot("slot-1", "{}", 1)
+            store.setPersistence("key", JsonNull)
+            store.change(*statements.toTypedArray())
+            val original = store.file.readBytes()
+            val listing = store.listForLauncher()
+            assertEquals("incomplete", listing.fileState, statements.toString())
+            val evidence = checkNotNull(listing.evidence)
+            fun count(key: String) = evidence[key]?.jsonPrimitive?.content
+            when (issue) {
+                "damaged", "payloadOnly", "captureIssues", "invalidPersistence" -> assertEquals("1", count(issue), statements.toString())
+                else -> assertTrue(JsonPrimitive(issue) in evidence["issues"]!!.jsonArray, statements.toString())
+            }
+            when (issue) {
+                "identity", "version" -> {
+                    assertTrue(listing.headers.isEmpty())
+                    assertEquals("1", count("readable"))
+                    assertEquals("1", count("validPersistence"))
+                    assertThrows<SaveStoreException> { store.read("slot-1") }
+                }
+                "slots" -> {
+                    assertEquals("false", count("slotsComplete"))
+                    assertEquals("1", count("validPersistence"))
+                }
+                "persistence" -> {
+                    assertEquals("false", count("persistenceComplete"))
+                    assertEquals("1", count("readable"))
+                }
+                "captureIssues" -> assertEquals(json("{}"), store.read("slot-1")!!["savedGame"])
+                "damaged", "payloadOnly" -> {
+                    assertEquals(0, store.summary().count)
+                    assertThrows<SaveStoreException> { store.read("slot-1") }
+                }
+                "invalidPersistence" -> assertThrows<SaveStoreException> { store.getPersistence("key") }
+            }
+            val output = File(root, "out.db")
+            assertThrows<SaveStoreException> { store.setPersistence("probe", JsonPrimitive(41)) }
+            assertThrows<SaveStoreException> { store.delete("slot-1") }
+            assertThrows<SaveStoreException> { store.exportTo(output) }
+            assertFalse(output.exists())
+            store.close()
+            assertThrows<SaveStoreException> { store.open() }
+            assertTrue(original.contentEquals(store.file.readBytes()), statements.toString())
+        }
+    }
+
+    @Test
+    fun `verifies index pages in empty and populated libraries`() {
+        for (empty in listOf(true, false)) {
+            val store = registry.get("@narraleaf/empty-$empty").open()
+            if (!empty) store.writeSlot("slot-1", "{}", 1)
+            store.close()
+            val offset = driver.open(store.file.path).use { db ->
+                db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='slots_updated_at'").use {
+                    check(it.step())
+                    (it.getLong(0) - 1) * pragmaLong(db, "page_size")
+                }
+            }
+            val original = store.file.readBytes()
+            original[offset.toInt()] = 0
+            store.file.writeBytes(original)
+            val listing = store.listForLauncher()
+            assertEquals("incomplete", listing.fileState)
+            assertTrue(JsonPrimitive("integrity") in listing.evidence!!["issues"]!!.jsonArray)
+            assertEquals(if (empty) 0 else 1, listing.headers.size)
+            assertThrows<SaveStoreException> { store.setPersistence("probe", JsonPrimitive(41)) }
+            assertTrue(original.contentEquals(store.file.readBytes()))
+        }
+    }
+
+    @Test
+    fun `supports legal JSON values and a missing optional index`() {
+        val store = fixture()
+        store.change("DROP INDEX slots_updated_at", "UPDATE slots SET saved_game_json='null'",
+            """INSERT INTO persistence VALUES ('bang','"!"'), ('replacement', CAST(X'22EFBFBD22' AS TEXT))""")
+        assertEquals(JsonNull, store.read("slot-1")!!["savedGame"])
+        assertEquals(json("""{"key":null,"bang":"!","replacement":"�"}"""), store.getAllPersistence())
+        store.setPersistence("probe", JsonPrimitive(41))
+        store.exportTo(File(root, "ok.db"))
+    }
+
+    @Test
+    fun `busy is retryable after an exclusive transaction`() {
+        val store = fixture()
+        driver.open(store.file.path).use { db ->
+            db.execSQL("BEGIN EXCLUSIVE")
+            storeCode(SaveStoreErrorCode.BUSY) { store.setPersistence("probe", JsonPrimitive(41)) }
+            storeCode(SaveStoreErrorCode.BUSY) { store.listForLauncher() }
+            db.execSQL("ROLLBACK")
+        }
+        store.setPersistence("probe", JsonPrimitive(41))
+        store.exportTo(File(root, "ok.db"))
+    }
+
+    @Test
+    fun `upgrades a v0 import privately and preserves legacy data`() {
+        val store = fixture()
+        store.close()
+        store.change("PRAGMA user_version=0", "DELETE FROM meta WHERE key!='gameId'", "DROP TABLE persistence",
+            "ALTER TABLE slots RENAME TO old", "CREATE TABLE slots(id TEXT UNIQUE, header_json TEXT NOT NULL, saved_game_json TEXT NOT NULL, capture BLOB, capture_mime TEXT, updated_at INTEGER NOT NULL, legacy TEXT)",
+            "INSERT INTO slots SELECT *, 'extra' FROM old", "DROP TABLE old")
+        val copy = store.file.copyTo(File(root, "source.db"))
+        val original = copy.readBytes()
+        val target = SaveStore(gameId, File(root, "target.db"), File(root, "other"), "test", driver, messages)
+        assertEquals(1, target.importFrom(copy).count)
+        assertTrue(original.contentEquals(copy.readBytes()))
+        assertEquals(json("{}"), target.read("slot-1")!!["savedGame"])
+        driver.open(target.file.path).use { db ->
+            db.prepare("SELECT legacy FROM slots").use { check(it.step()); assertEquals("extra", it.getText(0)) }
+        }
+        target.close()
+    }
+
+    @Test
+    fun `WAL stays standalone during inspection`() {
+        val store = fixture()
+        store.close()
+        store.change("PRAGMA journal_mode=WAL")
+        val original = store.file.readBytes()
+        val names = store.file.parentFile!!.list()!!.toSet()
+        assertThrows<SaveStoreException> { store.listForLauncher() }
+        assertThrows<SaveStoreException> { store.open() }
+        assertTrue(original.contentEquals(store.file.readBytes()))
+        assertEquals(names, store.file.parentFile!!.list()!!.toSet())
+    }
+
+    @Test
+    fun `keeps a lower bound on a later leaf page failure`() {
+        val store = fixture()
+        store.close()
+        store.change("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<120)
+            INSERT INTO persistence SELECT 'item-'||i, json_quote(hex(zeroblob(100))) FROM n""")
+        val original = store.file.readBytes()
+        driver.open(store.file.path).use { db ->
+            val size = pragmaLong(db, "page_size").toInt()
+            db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='persistence'").use {
+                check(it.step())
+                val leaf = java.nio.ByteBuffer.wrap(original).getInt((it.getLong(0).toInt() - 1) * size + 8)
+                original[(leaf - 1) * size] = 0
+            }
+        }
+        store.file.writeBytes(original)
+        val evidence = checkNotNull(store.listForLauncher().evidence)
+        assertEquals(JsonPrimitive(1), evidence["readable"])
+        assertEquals(JsonPrimitive(false), evidence["persistenceComplete"])
+        assertTrue(evidence["validPersistence"]!!.jsonPrimitive.content.toInt() in 1..120)
+        assertThrows<SaveStoreException> { store.setPersistence("probe", JsonPrimitive(41)) }
+        assertTrue(original.contentEquals(store.file.readBytes()))
+    }
 }
