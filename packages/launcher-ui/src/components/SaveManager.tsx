@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FolderOpen, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
-import type { LibraryGame, SaveEvidence, SaveFileState, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
+import type { LibraryGame, SaveListResult, SaveSlotSummary } from "@narraleaf/player-launcher-protocol";
+import {
+    exportNotice, importNotice, needsReview, saveActions, saveError, statusLines, unknownOutcome,
+    type importMode, type SaveNotice,
+} from "../saveStatus";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
@@ -16,98 +20,107 @@ export function SaveManager(props: {
     running: boolean;
     /** False on hosts without a file manager to reveal the save file in. */
     canReveal: boolean;
+    mode: ReturnType<typeof importMode>;
+    launchFailure: SaveNotice | undefined;
+    onReview: (review: boolean) => void;
     notify: (kind: "info" | "success" | "error", message: string) => void;
     onClose: () => void;
     onChanged: () => void;
 }) {
     const api = getLauncher();
     const touch = useTouchLayout();
-    const [slots, setSlots] = useState<SaveSlotSummary[] | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [fileState, setFileState] = useState<SaveFileState | null>(null);
-    const [evidence, setEvidence] = useState<SaveEvidence>();
-    const canExport = !error && (fileState === "empty" || fileState === "persistence" || fileState === "slots");
-    const [busy, setBusy] = useState<"import" | "export" | null>(null);
+    const { game: { gameId }, onReview } = props;
+    const [listing, setListing] = useState<SaveListResult | null>(null);
+    const [notice, setNotice] = useState<SaveNotice | null>(null);
+    const [busy, setBusy] = useState<"import" | "export" | "delete" | null>(null);
+    type Operation = NonNullable<typeof busy>;
+    const [pending, setPending] = useState<Partial<Record<Operation, SaveNotice>>>({});
+    const request = useRef(0);
+    const action = useRef(false);
+    const summary = props.game.saveStatus;
+    const status = listing?.ok ? {
+        ...(summary?.recovery && { recovery: summary.recovery }),
+        ...listing,
+        restrictions: { ...summary?.restrictions, ...listing.restrictions },
+    } : null;
+    const slots = status?.value ?? null;
+    const fileState = status?.fileState;
+    const error = listing && !listing.ok ? saveError(listing.error) : null;
+    const allowed = saveActions(status, props.running, props.mode);
+    if (!listing || summary?.restrictions?.import !== undefined) allowed.import = false;
+    for (const operation of ["import", "export", "delete"] as const) {
+        if (pending[operation]) allowed[operation] = false;
+    }
+    const importLabel = t(props.mode === "check" ? "saves.checkImport" : "saves.importSaves");
 
     const load = useCallback(async (silent = false) => {
-        if (!silent) {
-            setSlots(null);
-            setFileState(null);
-        }
+        const id = ++request.current;
+        if (!silent) setListing(null);
+        let result: SaveListResult;
         try {
-            const result = await api.listSaves(props.game.gameId);
-            if (result.ok) {
-                setError(null);
-                setFileState(result.fileState);
-                setEvidence(result.evidence);
-                setSlots(result.value);
-            } else {
-                setError(result.error.message);
-            }
+            result = await api.listSaves(gameId);
         } catch {
-            setError(t("errors.saveReadFailed"));
+            result = { ok: false, error: { code: "io_error", message: t("errors.saveReadFailed") } };
         }
-    }, [api, props.game.gameId]);
+        if (request.current !== id) return;
+        setListing(result);
+    }, [api, gameId]);
+
+    useEffect(() => {
+        if (listing) onReview(!listing.ok || needsReview(listing) || Object.keys(pending).length > 0);
+    }, [listing, pending, onReview]);
 
     useEffect(() => {
         void load();
+        return () => { request.current++; };
     }, [load]);
 
     useEffect(() => {
-        if (!props.running) {
-            return;
-        }
-        const timer = window.setInterval(() => void load(true), 3_000);
+        if (!props.running) return;
+        const timer = window.setInterval(() => {
+            if (!action.current) void load(true);
+        }, 3_000);
         return () => window.clearInterval(timer);
     }, [props.running, load]);
 
-    const exportSave = async (): Promise<void> => {
-        setBusy("export");
+    const run = async (operation: NonNullable<typeof busy>, execute: () => Promise<SaveNotice | null>) => {
+        if (action.current || !allowed[operation]) return;
+        action.current = true;
+        request.current++;
+        setBusy(operation);
         try {
-            const result = await api.exportSave(props.game.gameId);
-            if (!result.ok) {
-                props.notify("error", result.error.message);
-            } else if (result.value) {
-                props.notify("success", t("saves.exported"));
+            const result = await execute().catch(unknownOutcome);
+            if (!result) return;
+            setNotice(result.review ? null : result);
+            props.notify(result.kind, result.message);
+            if (result.review) {
+                setPending(current => ({ ...current, [operation]: result }));
+                props.onChanged();
             }
-        } finally {
-            setBusy(null);
-        }
-    };
-
-    const importSave = async (): Promise<void> => {
-        setBusy("import");
-        try {
-            const result = await api.importSave(props.game.gameId);
-            if (!result.ok) {
-                props.notify("error", result.error.message);
-            } else if (result.value) {
-                props.notify("success", tn("saves.imported", result.value.slotCount));
+            if (result.kind === "success" && operation !== "export") {
                 await load(true);
                 props.onChanged();
             }
         } finally {
+            action.current = false;
             setBusy(null);
         }
     };
 
-    const revealSave = async (): Promise<void> => {
-        const result = await api.revealSave(props.game.gameId);
-        if (!result.ok) {
-            props.notify("error", result.error.message);
-        }
-    };
+    const exportSave = () => run("export", async () => exportNotice(await api.exportSave(gameId)));
+    const importSave = () => run("import", async () => importNotice(await api.importSave(gameId)));
+    const deleteSlot = (slot: SaveSlotSummary) => run("delete", async () => {
+        const result = await api.deleteSave(gameId, slot.id);
+        if (!result.ok) return saveError(result.error);
+        return result.value.deleted ? { kind: "success", message: t("saves.deleted"), details: [] } : null;
+    });
 
-    const deleteSlot = async (slot: SaveSlotSummary): Promise<void> => {
-        const result = await api.deleteSave(props.game.gameId, slot.id);
-        if (!result.ok) {
-            props.notify("error", result.error.message);
-            return;
-        }
-        if (result.value.deleted) {
-            await load(true);
-            props.notify("success", t("saves.deleted"));
-            props.onChanged();
+    const revealSave = async () => {
+        try {
+            const result = await api.revealSave(gameId);
+            if (!result.ok) setNotice(saveError(result.error));
+        } catch {
+            props.notify("error", t("errors.requestFailed"));
         }
     };
 
@@ -123,12 +136,12 @@ export function SaveManager(props: {
                     </AppBarButton>
                     <AppBarButton
                         onClick={() => void exportSave()}
-                        disabled={busy !== null || !canExport}
+                        disabled={busy !== null || !allowed.export}
                         aria-label={t("saves.exportSaves")}
                     >
                         {busy === "export" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
                     </AppBarButton>
-                    <AppBarButton onClick={() => void importSave()} disabled={props.running || busy !== null} aria-label={t("saves.importSaves")}>
+                    <AppBarButton onClick={() => void importSave()} disabled={busy !== null || !allowed.import} aria-label={importLabel}>
                         {busy === "import" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}
                     </AppBarButton>
                 </>
@@ -157,7 +170,7 @@ export function SaveManager(props: {
                                 ? t("errors.saveReadFailed")
                                 : slots === null
                                     ? t("saves.loading")
-                                    : fileState === "incomplete" ? t("saves.checkRequired") : tn("saves.count", slots.length)}
+                                    : status && needsReview(status) ? t("saves.checkRequired") : tn("saves.count", slots.length)}
                         </div>
                     </div>
                 </div>
@@ -171,13 +184,13 @@ export function SaveManager(props: {
                     >
                         <RefreshCw className="h-4 w-4" />
                     </IconButton>
-                    <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || !canExport}>
+                    <Button size="sm" onClick={() => void exportSave()} disabled={busy !== null || !allowed.export}>
                         <Upload className="h-3.5 w-3.5" />
                         {t("saves.exportSaves")}
                     </Button>
-                    <Button size="sm" onClick={() => void importSave()} disabled={props.running || busy !== null}>
+                    <Button size="sm" onClick={() => void importSave()} disabled={busy !== null || !allowed.import}>
                         <Download className="h-3.5 w-3.5" />
-                        {t("saves.importSaves")}
+                        {importLabel}
                     </Button>
                 </div>
             </div>
@@ -187,11 +200,20 @@ export function SaveManager(props: {
                     {t("saves.runningNotice")}
                 </div>
             ) : null}
-            {error ? (
-                <div className="nl-selectable-text mb-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
-                    {error}
+            {props.mode !== "switch" && (
+                <div className="mb-3 text-sm text-fg-muted">
+                    {t(props.mode === "check" ? "saves.checkOnly" : "saves.importUnavailable")}
                 </div>
-            ) : null}
+            )}
+            {props.launchFailure && <SaveMessage notice={props.launchFailure} />}
+            {Object.entries(pending).map(([operation, item]) => <SaveMessage key={operation} notice={item} />)}
+            {notice && <SaveMessage notice={notice} />}
+            {(props.launchFailure || error || (status && needsReview(status))) && (
+                <SaveDiagnostics lines={[t("saves.main"), props.game.saveFilePath]} warning={false} />
+            )}
+            {error && <SaveMessage notice={error} />}
+            {error && summary && <SaveDiagnostics lines={statusLines(summary)} warning={needsReview(summary)} />}
+            {status && <SaveDiagnostics lines={statusLines(status)} warning={needsReview(status)} />}
 
             {slots === null && !error ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-sm text-fg-muted">
@@ -200,14 +222,7 @@ export function SaveManager(props: {
                 </div>
             ) : null}
 
-            {!error && fileState === "incomplete" ? (
-                <div role="alert" className="text-sm text-danger">
-                    {t("saves.incomplete")}
-                    {evidence && <SaveDetails evidence={evidence} />}
-                </div>
-            ) : null}
-
-            {!error && fileState !== "incomplete" && slots !== null && slots.length === 0 ? (
+            {status && !needsReview(status) && slots?.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
                     <p className="m-0 text-sm font-medium text-fg-muted">
                         {fileState === "absent" ? t("saves.fileAbsent")
@@ -226,7 +241,7 @@ export function SaveManager(props: {
                             key={slot.id}
                             game={props.game}
                             slot={slot}
-                            locked={props.running || !!error || fileState === "incomplete"}
+                            locked={busy !== null || !allowed.delete}
                             touch={touch}
                             onDelete={() => void deleteSlot(slot)}
                         />
@@ -234,6 +249,22 @@ export function SaveManager(props: {
                 </ul>
             ) : null}
         </Modal>
+    );
+}
+
+function SaveMessage({ notice }: { notice: SaveNotice }) {
+    return <SaveDiagnostics lines={[notice.message, ...notice.details]} warning={notice.kind === "error"} />;
+}
+
+export function SaveDiagnostics({ lines, warning }: { lines: string[]; warning: boolean }) {
+    if (!lines.length) return null;
+    return (
+        <div role={warning ? "alert" : "status"} className={cn(
+            "nl-selectable-text mb-3 whitespace-pre-wrap break-words rounded-md border px-3 py-2 text-sm",
+            warning ? "border-danger/20 bg-danger/10 text-danger" : "border-line text-fg",
+        )}>
+            {lines.join("\n")}
+        </div>
     );
 }
 
@@ -318,15 +349,4 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
             )}
         </li>
     );
-}
-
-function SaveDetails({ evidence }: { evidence: SaveEvidence }) {
-    const { issues, readable, payloadOnly, damaged, captureIssues, validPersistence, invalidPersistence } = evidence;
-    return <div>
-        {issues.includes("identity") && <p>{t("saves.ownerUnknown")}</p>}
-        {issues.includes("version") && <p>{t("errors.saveVersion")}</p>}
-        <p>{t(evidence.slotsComplete ? "saves.slotResults" : "saves.partialSlots", { readable, payloadOnly, damaged })}</p>
-        {captureIssues > 0 && <p>{t("saves.captureIssues", { captureIssues })}</p>}
-        <p>{t(evidence.persistenceComplete ? "saves.keyResults" : "saves.partialKeys", { validPersistence, invalidPersistence })}</p>
-    </div>;
 }

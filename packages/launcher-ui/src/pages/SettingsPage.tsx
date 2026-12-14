@@ -6,6 +6,7 @@ import type {
     Result,
     SaveLocationChange,
 } from "@narraleaf/player-launcher-protocol";
+import { saveError } from "../saveStatus";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { Button, InfoField, Select, Switch, TEXT } from "../ui/controls";
@@ -143,15 +144,19 @@ function SaveLocationRow(props: {
     onChanged: () => void;
 }) {
     const location = props.snapshot.saveLocation;
+    const [diagnostics, setDiagnostics] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
     const running = props.snapshot.runningGameIds.length > 0;
 
     const run = async (action: () => Promise<Result<SaveLocationChange | null>>): Promise<void> => {
         setBusy(true);
+        setDiagnostics([]);
         try {
             const result = await action();
             if (!result.ok) {
-                props.notify("error", result.error.message);
+                const notice = saveError(result.error);
+                setDiagnostics([notice.message, ...notice.details]);
+                props.notify("error", notice.message);
             } else if (result.value) {
                 props.notify(
                     "success",
@@ -180,7 +185,12 @@ function SaveLocationRow(props: {
                 // Says why the buttons below are disabled.
                 ...(running ? [t("errors.saveLocationGameRunning")] : []),
             ]}
-            below={<code className="nl-selectable-text mt-2 line-clamp-2 break-words font-mono text-xs text-fg-muted" data-tip={location.path}>{location.path}</code>}
+            below={<>
+                <code className="nl-selectable-text mt-2 block break-words font-mono text-xs text-fg-muted">{location.path}</code>
+                {diagnostics.length > 0 && <div role="alert" className="nl-selectable-text mt-2 whitespace-pre-wrap break-words text-sm text-danger">
+                    {diagnostics.join("\n")}
+                </div>}
+            </>}
         >
             <Button
                 size="md"

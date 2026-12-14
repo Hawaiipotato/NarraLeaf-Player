@@ -1,5 +1,5 @@
 import { useEffect, useState, type DragEvent, type MouseEvent } from "react";
-import { MoreVertical } from "lucide-react";
+import { AlertTriangle, MoreVertical } from "lucide-react";
 import { TILE_SPAN, type LibraryGame, type TileSize } from "@narraleaf/player-launcher-protocol";
 import { t } from "../i18n";
 import { accentOf, formatRelative, saveCountLabel } from "../format";
@@ -39,6 +39,7 @@ export function Tile(props: {
     size: TileSize;
     running: boolean;
     launchLabel: string;
+    review: string | undefined;
     liveTiles: boolean;
     draggable: boolean;
     /** The `⋮` button in the corner; off in the phone layout, where a long press opens the menu. */
@@ -84,7 +85,7 @@ export function Tile(props: {
                     "transition-[border-color,transform] duration-150 active:scale-[0.97]",
                     running ? "border-success/60" : "border-edge hover:border-edge-strong",
                 )}
-                aria-label={`${game.title}, ${props.launchLabel}`}
+                aria-label={[game.title, props.launchLabel, props.review].filter(Boolean).join(", ")}
                 data-tip={small ? `${game.title} · ${props.launchLabel}` : props.launchLabel}
                 data-tip-side="bottom"
             >
@@ -103,6 +104,12 @@ export function Tile(props: {
                 </span>
                 {/* A hover wash over whichever face is up. Media, so it stays white on any theme. */}
                 <span className="pointer-events-none absolute inset-0 bg-white/0 transition-colors duration-150 group-hover:bg-white/[0.06]" />
+                {props.review && (
+                    <span className={cn("absolute left-1 rounded bg-black/80 p-1 text-white", running && !small ? "top-8" : "top-1")}
+                        data-tip={props.review}>
+                        <AlertTriangle className="h-4 w-4" />
+                    </span>
+                )}
                 {running ? <RunningBadge small={small} /> : null}
             </button>
 

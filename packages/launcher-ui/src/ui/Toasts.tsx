@@ -6,6 +6,7 @@ export type ToastItem = {
     id: number;
     kind: "info" | "success" | "error";
     message: string;
+    inspectSaves?: () => void;
 };
 
 const ACCENT = {
@@ -54,8 +55,14 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
                         )}
                     >
                         <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-                        <p className="nl-selectable-text m-0 min-w-0 flex-1 break-words text-sm font-medium text-fg">
+                        <p className="nl-selectable-text m-0 min-w-0 flex-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm font-medium text-fg">
                             {item.message}
+                            {item.inspectSaves && (
+                                <button type="button" className="nl-focus-ring mt-2 block underline" onClick={() => {
+                                    props.onDismiss(item.id);
+                                    item.inspectSaves?.();
+                                }}>{t("launcher.menu.saves")}</button>
+                            )}
                         </p>
                         <button
                             type="button"

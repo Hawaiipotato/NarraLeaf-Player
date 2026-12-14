@@ -144,6 +144,7 @@ export type LauncherErrorCode =
     | "invalid_argument"
     | "not_found"
     | "conflict"
+    | "busy"
     | "io_error"
     | "unsupported"
     | "cancelled"
@@ -153,6 +154,11 @@ export type LauncherErrorCode =
 export type LauncherError = {
     code: LauncherErrorCode;
     message: string;
+    reason?: "save_import_atomic_create_unavailable" | "save_import_exclusive_replace_unavailable";
+    recovery?: SaveRecovery;
+    /** A verified backup remains useful even when import fails. */
+    backup?: SaveBackup;
+    mainUnchanged?: boolean;
 };
 
 export type Result<T> =
@@ -195,6 +201,8 @@ export type LibraryGame = {
     launchModeOverride: DefaultLaunchMode | null;
     /** What this game resolves to after applying the override and the global default. */
     effectiveLaunchMode: DefaultLaunchMode;
+    /** Current inspection, when supplied by the snapshot owner. Counts alone cannot establish absence. */
+    saveStatus?: SaveStatus;
     saveCount: number;
     latestSaveAt: string | null;
     latestSaveId: string | null;
@@ -239,8 +247,7 @@ export type SaveLocationChange = {
 };
 
 /**
- * What a host offers beyond the common API. The UI hides actions a host lacks by checking these,
- * never the platform name, so a new host only has to fill them in.
+ * Optional host capabilities beyond the common API.
  */
 export type LauncherFeatures = {
     /** The reveal actions (data folder, game folder, save file) open the system file manager. */
@@ -249,6 +256,8 @@ export type LauncherFeatures = {
     dragAndDrop: boolean;
     /** Hosts that can run a fullscreen, password-locked booth session. */
     boothMode?: boolean;
+    /** Whether import can switch the file, inspect a selection only, or has no picker. */
+    saveImport?: "switch" | "check" | "unavailable";
 };
 
 export type LauncherSnapshot = {
@@ -294,13 +303,6 @@ export type SaveCompatibilityStamp = {
     gameVersion: string;
 };
 
-/**
- * One slot in the launcher's save manager.
- *
- * The game itself receives the full record through the Host API; this is the summary a list needs.
- * `capture` is fetched separately so opening a list with 20 autosaves does not move megabytes
- * through IPC.
- */
 export type SaveFileState = "absent" | "empty" | "persistence" | "slots" | "incomplete";
 
 /** Counts refer only to rows actually examined. Capture problems can overlap any slot. */
@@ -317,10 +319,62 @@ export type SaveEvidence = {
     persistenceComplete: boolean;
 };
 
+/** Diagnostics belong to the launcher. Paths identify files for review, not grants to modify them. */
+export type SaveRecovery = {
+    gameId: string;
+    operationId?: string;
+    phase: "busy" | "unknown" | "switched" | "retained" | "verified";
+    reason?: string;
+    files: {
+        role: "main" | "candidate" | "original" | "backup" | "export" | "temporary";
+        path: string;
+        state: SaveFileState | "unknown";
+        evidence?: SaveEvidence;
+        companions?: string[];
+        bytes?: number;
+    }[];
+};
+
+export type SaveStatus = {
+    fileState: SaveFileState | "unknown";
+    evidence?: SaveEvidence;
+    recovery?: SaveRecovery;
+    /** Localized reasons for restrictions beyond the file and runtime state. */
+    restrictions?: Partial<Record<"import" | "export" | "delete" | "continue", string>>;
+};
+
 export type SaveListResult =
-    | { ok: true; value: SaveSlotSummary[]; fileState: SaveFileState; evidence?: SaveEvidence }
+    | ({ ok: true; value: SaveSlotSummary[] } & SaveStatus)
     | { ok: false; error: LauncherError };
 
+export type SaveSnapshot = {
+    /** Destination path, or the document display name on Android. */
+    path: string;
+    snapshotAt?: string;
+    evidence?: SaveEvidence;
+};
+
+export type SaveBackup =
+    | ({ state: "created" } & SaveSnapshot)
+    | { state: "skipped" } // Verified absence of the main file.
+    | { state: "failed" | "pending"; path?: string };
+
+export type SaveExport = SaveSnapshot & { durability?: "confirmed" | "limited" };
+
+/** Only a completed switch is an import. Unresolved operations use LauncherError.recovery. */
+export type SaveImport = {
+    imported: true;
+    slotCount: number;
+    backup?: SaveBackup;
+};
+
+/**
+ * One slot in the launcher's save manager.
+ *
+ * The game itself receives the full record through the Host API; this is the summary a list needs.
+ * `capture` is fetched separately so opening a list with 20 autosaves does not move megabytes
+ * through IPC.
+ */
 export type SaveSlotSummary = {
     id: string;
     createdAt: string;
@@ -379,8 +433,8 @@ export interface LauncherApi {
     listSaves(gameId: string): Promise<SaveListResult>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;
-    exportSave(gameId: string): Promise<Result<{ path: string } | null>>;
-    importSave(gameId: string): Promise<Result<{ imported: true; slotCount: number } | null>>;
+    exportSave(gameId: string): Promise<Result<SaveExport | null>>;
+    importSave(gameId: string): Promise<Result<SaveImport | null>>;
     revealSave(gameId: string): Promise<Result<null>>;
     revealGameFolder(gameId: string): Promise<Result<null>>;
     revealDataFolder(): Promise<Result<null>>;
