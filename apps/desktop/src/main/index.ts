@@ -335,6 +335,11 @@ function registerIpc(active: AppController): void {
         resultHandler(active, (event, gameId: unknown) => active.revealGameFolder(requireString(gameId))));
     ipcMain.handle(LAUNCHER_CHANNEL.revealDataFolder,
         resultHandler(active, () => active.revealDataFolder()));
+    ipcMain.handle(LAUNCHER_CHANNEL.listGameVersions,
+        resultHandler(active, (event, gameId: unknown) => active.listGameVersions(requireString(gameId))));
+    ipcMain.handle(LAUNCHER_CHANNEL.activateGameVersion,
+        resultHandler(active, (event, gameId: unknown, installId: unknown) =>
+            active.activateGameVersion(requireString(gameId), requireString(installId))));
     ipcMain.handle(LAUNCHER_CHANNEL.openExternal,
         resultHandler(active, (event, url: unknown) => active.openExternal(requireString(url))));
 }

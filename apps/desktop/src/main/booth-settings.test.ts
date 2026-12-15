@@ -36,6 +36,7 @@ describe("normalizeBoothSettings", () => {
         expect(settings).toEqual({
             idleTimeoutSeconds: 0,
             warningSeconds: 60,
+            queue: [],
             clearSaves: false,
             clearProgress: true,
             keepScreenAwake: false,
@@ -47,6 +48,14 @@ describe("normalizeBoothSettings", () => {
     it("refuses an idle timeout below the minimum unless it is off", () => {
         expect(normalizeBoothSettings({ idleTimeoutSeconds: 29 }).idleTimeoutSeconds).toBe(300);
         expect(normalizeBoothSettings({ idleTimeoutSeconds: 30 }).idleTimeoutSeconds).toBe(30);
+    });
+
+    it("keeps a valid rotation queue and repairs a broken one", () => {
+        expect(normalizeBoothSettings({ queue: ["@a/b", "@c/d"] }).queue).toEqual(["@a/b", "@c/d"]);
+        // Duplicates collapse; a malformed entry drops the whole list back to an empty queue.
+        expect(normalizeBoothSettings({ queue: ["@a/b", "@a/b"] }).queue).toEqual(["@a/b"]);
+        expect(normalizeBoothSettings({ queue: ["not-a-game"] }).queue).toEqual([]);
+        expect(normalizeBoothSettings({ queue: "all" }).queue).toEqual([]);
     });
 });
 
@@ -64,6 +73,15 @@ describe("mergeBoothSettings", () => {
     it("accepts 0 as idle reset off", () => {
         expect(mergeBoothSettings(DEFAULT_BOOTH_SETTINGS, { idleTimeoutSeconds: 0 })?.idleTimeoutSeconds)
             .toBe(0);
+    });
+
+    it("accepts a valid queue and refuses a malformed one", () => {
+        expect(mergeBoothSettings(DEFAULT_BOOTH_SETTINGS, { queue: ["@a/b", "@c/d"] })?.queue)
+            .toEqual(["@a/b", "@c/d"]);
+        expect(mergeBoothSettings(DEFAULT_BOOTH_SETTINGS, { queue: [42] })).toBeNull();
+        expect(mergeBoothSettings(DEFAULT_BOOTH_SETTINGS, { queue: "all" })).toBeNull();
+        expect(mergeBoothSettings(DEFAULT_BOOTH_SETTINGS, { queue: Array.from({ length: 33 }, () => "@a/b") }))
+            .toBeNull();
     });
 
     it("refuses a patch with a malformed field", () => {

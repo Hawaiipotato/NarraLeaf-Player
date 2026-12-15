@@ -1,9 +1,12 @@
 import { useState } from "react";
 import {
+    ArrowDown,
+    ArrowUp,
     KeyRound,
     Lock,
     Play,
     Presentation,
+    Trash2,
     TriangleAlert,
 } from "lucide-react";
 import {
@@ -13,8 +16,8 @@ import {
     type LauncherSnapshot,
 } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
-import { t } from "../i18n";
-import { Badge, Button, Input, Select, Switch, TEXT } from "../ui/controls";
+import { t, tn } from "../i18n";
+import { Badge, Button, IconButton, Input, Select, Switch, TEXT } from "../ui/controls";
 import { cn } from "../ui/cn";
 import { Modal } from "../ui/Modal";
 import { Section, SettingRow } from "./settings-layout";
@@ -44,6 +47,7 @@ export function BoothPage(props: {
     const [removeDialog, setRemoveDialog] = useState(false);
     const [gameId, setGameId] = useState(() => games[0]?.gameId ?? "");
     const selectedGameId = games.some(game => game.gameId === gameId) ? gameId : games[0]?.gameId ?? "";
+    const queueStartId = settings.queue.find(id => games.some(game => game.gameId === id)) ?? selectedGameId;
     const active = booth.active;
     const activeGame = games.find(game => game.gameId === booth.gameId) ?? null;
     const otherRunning = !active && snapshot.runningGameIds.length > 0;
@@ -82,13 +86,34 @@ export function BoothPage(props: {
         summaryParts.push(t("settings.booth.summaryMuted"));
     }
     const summary = summaryParts.join(t("settings.booth.summarySeparator"));
+    const queue = settings.queue;
+    const queueEntries = queue
+        .map((gameId, index) => ({ gameId, index, game: games.find(entry => entry.gameId === gameId) ?? null }))
+        .filter(entry => entry.game !== null);
+    const queueAddable = games.filter(game => !queue.includes(game.gameId));
+
+    const applyQueue = (next: string[]): void => {
+        void props.onUpdate({ queue: next });
+    };
+    const moveQueueEntry = (index: number, delta: number): void => {
+        const target = index + delta;
+        if (target < 0 || target >= queue.length) {
+            return;
+        }
+        const next = [...queue];
+        const [entry] = next.splice(index, 1);
+        if (entry) {
+            next.splice(target, 0, entry);
+        }
+        applyQueue(next);
+    };
 
     const startBooth = async (): Promise<void> => {
         if (!selectedGameId) {
             return;
         }
         try {
-            const result = await getLauncher().startBooth(selectedGameId);
+            const result = await getLauncher().startBooth(queueStartId);
             if (!result.ok) {
                 props.notify("error", result.error.message);
             }
@@ -169,9 +194,9 @@ export function BoothPage(props: {
                             ) : (
                                 <>
                                     <Select
-                                        value={selectedGameId}
+                                        value={queueStartId}
                                         aria-label={t("settings.booth.game")}
-                                        disabled={otherRunning}
+                                        disabled={otherRunning || queueEntries.length > 0}
                                         onChange={event => setGameId(event.target.value)}
                                     >
                                         {games.map(game => (
@@ -259,6 +284,71 @@ export function BoothPage(props: {
                 </Section>
 
                 <Section title={t("settings.booth.idleReset")}>
+                    <SettingRow
+                        label={t("settings.booth.queue")}
+                        labelAddon={queueEntries.length > 1 ? (
+                            <Badge tone="neutral">{tn("settings.booth.queueLength", queueEntries.length)}</Badge>
+                        ) : undefined}
+                        description={t("settings.booth.queueHelp")}
+                        below={
+                            <div className="mt-2 flex flex-col gap-1">
+                                {queueEntries.length === 0 ? (
+                                    <p className="m-0 px-2 text-xs text-fg-subtle">{t("settings.booth.queueEmpty")}</p>
+                                ) : queueEntries.map((entry, displayIndex) => (
+                                    <div
+                                        key={entry.gameId}
+                                        className="flex items-center gap-2 rounded-md border border-edge-subtle bg-fill-subtle px-2 py-1.5"
+                                    >
+                                        <span className="min-w-0 flex-1 truncate text-sm text-fg">{entry.game!.title}</span>
+                                        <IconButton
+                                            size="sm"
+                                            disabled={locked || displayIndex === 0}
+                                            onClick={() => moveQueueEntry(entry.index, -1)}
+                                            aria-label={t("settings.booth.queueMoveUp")}
+                                            data-tip={t("settings.booth.queueMoveUp")}
+                                        >
+                                            <ArrowUp className="h-3.5 w-3.5" />
+                                        </IconButton>
+                                        <IconButton
+                                            size="sm"
+                                            disabled={locked || displayIndex === queueEntries.length - 1}
+                                            onClick={() => moveQueueEntry(entry.index, 1)}
+                                            aria-label={t("settings.booth.queueMoveDown")}
+                                            data-tip={t("settings.booth.queueMoveDown")}
+                                        >
+                                            <ArrowDown className="h-3.5 w-3.5" />
+                                        </IconButton>
+                                        <IconButton
+                                            size="sm"
+                                            disabled={locked}
+                                            onClick={() => applyQueue(queue.filter(id => id !== entry.gameId))}
+                                            aria-label={t("settings.booth.queueRemove")}
+                                            data-tip={t("settings.booth.queueRemove")}
+                                        >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                        </IconButton>
+                                    </div>
+                                ))}
+                            </div>
+                        }
+                    >
+                        <Select
+                            value=""
+                            aria-label={t("settings.booth.queueAdd")}
+                            disabled={locked || queueAddable.length === 0}
+                            onChange={event => {
+                                const gameId = event.target.value;
+                                if (gameId) {
+                                    applyQueue([...queue, gameId]);
+                                }
+                            }}
+                        >
+                            <option value="">{t("settings.booth.queueAdd")}</option>
+                            {queueAddable.map(game => (
+                                <option key={game.gameId} value={game.gameId}>{game.title}</option>
+                            ))}
+                        </Select>
+                    </SettingRow>
                     <SettingRow
                         label={t("settings.booth.idleTimeout")}
                         description={t("settings.booth.idleResetHelp")}

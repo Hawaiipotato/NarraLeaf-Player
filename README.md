@@ -8,13 +8,13 @@
 
 <h1 align="center">NarraLeaf Player</h1>
 
-<h4 align="center">Multi-game launcher for NarraLeaf visual novels on Windows, macOS, Android and iOS</h4>
+<h4 align="center">Multi-game launcher for NarraLeaf visual novels on Windows, macOS and Android</h4>
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
-NarraLeaf Player runs compiled game packages (`.nlgame`) only. It does not read the editable project packages that Studio works on.
+NarraLeaf Player runs compiled game packages (`.nlgame`) only. It does not read the editable project packages that Studio works on. An iOS app has not been started.
 
-Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. macOS packaging and `.nlgame` file association are verified in a release build; the Windows installer and file association are not yet verified. The desktop host also has a booth mode for convention stands: a fullscreen kiosk with a password-protected exit prompt, an idle reset announced 30 seconds ahead with optional save and progress clearing, and sound policies for unattended stands. The P3 Android app (Android 8.0 / API 26 and later) runs the same launcher, each game in its own WebView origin, and saves with import and export; on an API 35 emulator a desktop-exported `.nlsave` imports with the same slots and captures, and an Android export reads back on the desktop.
+Current progress: P0 contracts and the P1 Studio export pipeline are complete. The P2 desktop MVP has the launcher, game library, game window, SQLite saves and save management. macOS packaging and `.nlgame` file association are verified in a release build; the Windows NSIS installer, portable exe and file association have not been checked on a real Windows machine. The desktop host also has a booth mode for convention stands: a fullscreen kiosk with a password-protected exit prompt, an idle reset announced 30 seconds ahead with optional save and progress clearing, sound policies for unattended stands, and a rotation queue that opens the next game after each idle reset. Game info keeps the last few installed versions so a quick test can switch back, and `yarn measure:release` checks the installers and the unpacked app against size budgets. The P3 Android app (Android 8.0 / API 26 and later) runs the same launcher, each game in its own WebView origin, and saves with import and export; on an API 35 emulator a desktop-exported `.nlsave` imports with the same slots and captures, and an Android export reads back on the desktop.
 
 ## Layout
 
@@ -56,7 +56,10 @@ A `.nlgame` passed as a command-line argument or opened from the file manager in
 yarn build
 yarn test
 yarn typecheck
+yarn measure:release
 ```
+
+`measure:release` reads the artifacts under `apps/desktop/release`, checks them against the size budgets and prints each one.
 
 ### Android
 
