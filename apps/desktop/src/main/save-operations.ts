@@ -222,6 +222,17 @@ export class SaveOperations {
         return {
             id: record.id,
             writing: () => advance({ phase: "writing" }),
+            // Only the live copier can retract its exact intent before identifying an output.
+            cancelUnwrittenImport: () => {
+                if ((record.kind !== "candidate" && record.kind !== "backup") || !record.source
+                    || record.phase !== "writing" || record.objectId !== undefined) unavailable();
+                this.access(true, db => {
+                    const result = db.prepare(`DELETE FROM operations
+                        WHERE id = ? AND target = ? AND phase = 'writing' AND record = ?`)
+                        .run(record.id, record.target, JSON.stringify(record));
+                    if (result.changes !== 1) unavailable();
+                });
+            },
             identify: (objectId: string) => advance({ objectId }),
             written: (objectId: string, outputManifest: string) => advance({ phase: "written", objectId, outputManifest }),
             synced: () => advance({ phase: "synced" }),

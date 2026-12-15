@@ -157,3 +157,88 @@ it.each(["backup", "switch"])("retains the original across a failed %s and cold 
     saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
     expect(saves.get(gameId).getPersistence("score")).toBe(17);
 });
+
+it("requires a fresh confirmation after a denied backup copy and a cold restart", () => {
+    const file = createSave(root);
+    const store = saves.get(gameId);
+    store.setPersistence("score", 17);
+    const source = fs.readFileSync(file);
+    const original = fs.readFileSync(store.filePath);
+    const originalId = fs.statSync(store.filePath).ino;
+    const backups = saves.backupsDirectory;
+    fs.mkdirSync(backups);
+    const { confirm } = store.prepareImport(file);
+    const copyFile = fs.copyFileSync;
+    const copy = vi.spyOn(fs, "copyFileSync");
+    // Windows and privileged runners can write through a POSIX read-only mode.
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+        copy.mockImplementation((from, to, mode) => {
+            if (from === store.filePath) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+            copyFile(from, to, mode);
+        });
+    } else fs.chmodSync(backups, 0o500);
+    try {
+        expect(confirm).toThrowError(expect.objectContaining({ reason: "save_read_failed" }));
+        expect(copy.mock.calls.at(-1)?.[0]).toBe(store.filePath);
+        expect(copy.mock.results.at(-1)).toMatchObject({ type: "throw", value: { code: "EACCES" } });
+        expect(fs.readdirSync(backups)).toEqual([]);
+        expect(fs.readFileSync(store.filePath)).toEqual(original);
+        expect(fs.statSync(store.filePath).ino).toBe(originalId);
+        expect(fs.readFileSync(file)).toEqual(source);
+    } finally {
+        fs.chmodSync(backups, 0o700);
+        copy.mockRestore();
+    }
+    expect(confirm).toThrowError(expect.objectContaining({ code: "conflict" }));
+    saves.closeAll();
+    saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
+    const reopened = saves.get(gameId);
+    expect(reopened.getPersistence("score")).toBe(17);
+    const retry = reopened.select("import")().prepareImport(file);
+    expect(retry.current?.persistence).toBe(1);
+    expect(fs.readdirSync(backups)).toEqual([]);
+    expect(fs.readFileSync(reopened.filePath)).toEqual(original);
+    retry.confirm();
+    expect(fs.readFileSync(reopened.filePath)).toEqual(source);
+    expect(fs.readFileSync(file)).toEqual(source);
+    const names = fs.readdirSync(backups);
+    expect(names).toHaveLength(1);
+    const backup = path.join(backups, names[0]!);
+    expect(fs.statSync(backup).ino).not.toBe(originalId);
+    expect(fs.statSync(backup).nlink).toBe(1);
+    expect(fs.readFileSync(backup)).toEqual(original);
+    const db = new Database(backup, { readonly: true, fileMustExist: true });
+    try { expect(db.prepare("SELECT value_json FROM persistence WHERE key='score'").pluck().get()).toBe("17"); }
+    finally { db.close(); }
+});
+
+it.each(["unknown backup", "replaced source"])("keeps a failed copy pending on %s", risk => {
+    const file = createSave(root);
+    const store = saves.get(gameId);
+    store.setPersistence("score", 17);
+    const copy = fs.copyFileSync;
+    vi.spyOn(fs, "copyFileSync").mockImplementation((from, to, mode) => {
+        if (from === store.filePath) {
+            if (risk === "replaced source") {
+                fs.renameSync(file, file + ".original");
+                copy(file + ".original", file, fs.constants.COPYFILE_EXCL);
+                throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+            }
+            fs.writeFileSync(to, "unknown", { flag: "wx" });
+        }
+        copy(from, to, mode);
+    });
+    expect(() => store.importFrom(file)).toThrow();
+    saves.closeAll();
+    saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
+    expect(() => saves.get(gameId).prepareImport(file)).toThrowError(expect.objectContaining({ reason: "save_recovery_required" }));
+    const [pending] = new SaveOperations(path.join(root, "private")).pending();
+    expect(pending).toMatchObject({ kind: "backup", phase: "writing" });
+    if (risk === "unknown backup") expect(fs.readFileSync(pending!.target, "utf8")).toBe("unknown");
+    else {
+        expect(fs.existsSync(pending!.target)).toBe(false);
+        expect(fs.readFileSync(file)).toEqual(fs.readFileSync(file + ".original"));
+        expect(fs.statSync(file).ino).not.toBe(fs.statSync(file + ".original").ino);
+    }
+    expect(saves.get(gameId).getPersistence("score")).toBe(17);
+});

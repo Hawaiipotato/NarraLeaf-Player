@@ -514,7 +514,8 @@ export class SaveStore {
         }
     }
 
-    private importCopy(version: SaveVersion, input: ImportFile, target: string, candidateId?: string) {
+    private importCopy(version: SaveVersion, input: ImportFile, target: string,
+        onUnwritten: () => void, candidateId?: string) {
         const directory = path.dirname(target);
         if (!entry(directory)) fs.mkdirSync(directory, { mode: 0o700 });
         const parent = objectKey(directory, true);
@@ -525,7 +526,16 @@ export class SaveStore {
         });
         operation.writing();
         verifyImportFile(input);
-        fs.copyFileSync(input.path, target, fs.constants.COPYFILE_EXCL);
+        try {
+            fs.copyFileSync(input.path, target, fs.constants.COPYFILE_EXCL);
+        } catch (error) {
+            // A missing path alone cannot resolve an interrupted write after restart.
+            if (parent === objectKey(directory, true) && !entry(target) && !hasCompanions(target)) {
+                onUnwritten();
+                operation.cancelUnwrittenImport();
+            }
+            throw error;
+        }
         const id = fileId(target);
         operation.identify(id);
         if (parent !== objectKey(directory, true) || hasCompanions(target) || fingerprint(target) !== input.sha256) conflict();
@@ -542,10 +552,23 @@ export class SaveStore {
         // An external save volume needs its own staging name. Recovery already recognizes these files.
         const registry = this.operations.directory;
         const staging = entry(registry)?.dev === entry(version.root)?.dev ? registry : version.root;
-        const candidate = this.importCopy(version, incoming, path.join(staging, `.import-${randomUUID()}.tmp`));
+        const verifyOriginals = () => {
+            if (version.rootId !== objectKey(version.root, true) || version.installation !== this.installation()
+                || version.lifecycle !== this.state.lifecycle || version.rootGeneration !== this.generation()
+                || this.state.running || version.commits !== this.state.commits) conflict();
+            verifyImportFile(incoming);
+            if (current) verifyImportFile(current);
+            else if (entry(version.main) || hasCompanions(version.main)) conflict();
+        };
+        const candidate = this.importCopy(version, incoming, path.join(staging, `.import-${randomUUID()}.tmp`), verifyOriginals);
         const stamp = new Date().toISOString().slice(0, -1).replace("T", "_").replace(/[:.]/g, "-");
         const name = `${path.parse(this.filePath).name}-${stamp}-${randomUUID().slice(0, 6)}${SAVE_FILE_EXTENSION}`;
-        const backup = current && this.importCopy(version, current, path.join(this.backupsDir, name), candidate.id);
+        const backup = current && this.importCopy(version, current, path.join(this.backupsDir, name), () => {
+            verifyOriginals();
+            // A staging file on the save volume would itself block a fresh selection.
+            verifyImportFile(candidate);
+            fs.unlinkSync(candidate.path);
+        }, candidate.id);
         if (process.platform !== "win32") syncPath(version.root);
         if (backup) verifyImportFile(backup);
         verifyImportFile(candidate);
