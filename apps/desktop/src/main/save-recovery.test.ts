@@ -1,3 +1,6 @@
+import { SettingsStore } from "./state";
+import { HostApi, type GameContext } from "./host-api";
+import { createPlayerSaveClient, type PlayerHostBridge, PLAYER_HOST_METHOD } from "@narraleaf/player-protocol";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,11 +14,14 @@ import { initMainI18n, t } from "./i18n";
 import { registerIpc } from "./index";
 import { SaveStoreRegistry } from "./save-store";
 import "../preload/launcher";
+import "../preload/game";
 
 // Exercise the actual preload methods, registered handlers and controller with a cloned IPC result.
 const ipc = vi.hoisted(() => ({
     handlers: new Map<string, (...args: unknown[]) => unknown>(),
     api: null as LauncherApi | null,
+    bridge: null as PlayerHostBridge | null,
+    outbound: [] as unknown[],
 }));
 vi.mock("electron", () => ({
     app: { getPath: () => os.tmpdir(), setName: vi.fn(), requestSingleInstanceLock: () => false,
@@ -30,8 +36,17 @@ vi.mock("electron", () => ({
     protocol: { registerSchemesAsPrivileged: vi.fn() },
     dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
     ipcMain: { on: vi.fn(), handle: (key: string, fn: (...args: unknown[]) => unknown) => ipc.handlers.set(key, fn) },
-    ipcRenderer: { invoke: async (key: string, ...args: unknown[]) => structuredClone(await ipc.handlers.get(key)!({}, ...args)) },
-    contextBridge: { exposeInMainWorld: (_: string, api: LauncherApi) => { ipc.api = api; } },
+    ipcRenderer: {
+        sendSync: () => ({ protocol: 1, capabilities: [], launchOptions: {} }),
+        invoke: async (key: string, ...args: unknown[]) => {
+            if (key === "game:hostRequest") ipc.outbound.push(structuredClone(args[0]));
+            return structuredClone(await ipc.handlers.get(key)!({}, ...structuredClone(args)));
+        },
+    },
+    contextBridge: { exposeInMainWorld: (key: string, api: LauncherApi | PlayerHostBridge) => {
+        if (key === "__NL_PLAYER_HOST__") ipc.bridge = api as PlayerHostBridge;
+        else ipc.api = api as LauncherApi;
+    } },
 }));
 
 const gameId = "@studio/story";
@@ -360,4 +375,270 @@ it.each(["zh-CN", "ja", "en"])("localizes the unknown owner restriction and coun
     expect(error.message).toContain(t("saves.ownerUnknown"));
     expect(error.message).toContain(t("saves.slotResults", { readable: 3, payloadOnly: 0, damaged: 0 }));
     expect(await api.listSaves(gameId)).toMatchObject({ ok: true, restrictions: { continue: t("saves.ownerUnknown") } });
+});
+
+function restartLocation(version = () => "v1") {
+    registry.closeAll();
+    const paths = { settingsFile: path.join(root, "settings.json"), savesDir: path.join(root, "default"), gamesDir: path.join(root, "games") };
+    if (!fs.existsSync(paths.settingsFile)) new SettingsStore(paths.settingsFile).setSavesDirectory(path.dirname(main));
+    const settingsStore = new SettingsStore(paths.settingsFile);
+    registry = new SaveStoreRegistry(settingsStore.getSavesDirectory() ?? paths.savesDir, "test", path.join(root, "private"), version,
+        directory => controller["locationSetting"](directory));
+    Object.assign(controller, { settingsStore, saves: registry, paths });
+    return paths;
+}
+
+function retainedLocation(version?: () => string) {
+    fs.mkdirSync(registry.backupsDirectory);
+    const backup = path.join(registry.backupsDirectory, "studio__story-20261201.nlsave");
+    fs.copyFileSync(main, backup);
+    const names = [main, linkRecovery(main), backup, linkRecovery(backup)];
+    const destination = path.join(root, "working");
+    fs.mkdirSync(destination);
+    const work = path.join(destination, path.basename(main));
+    fs.copyFileSync(selected, work);
+    const paths = restartLocation(version);
+    return { names, backup, destination, work, ...paths };
+}
+
+async function review() {
+    const result = await api.reviewSaveLocation!(gameId);
+    if (!result.ok || !result.value) throw new Error(JSON.stringify(result));
+    return result.value;
+}
+
+async function writeThroughHost(ok: boolean) {
+    const host = new HostApi({ saves: registry } as ConstructorParameters<typeof HostApi>[0]);
+    Object.assign(controller, { hostApi: host, resolveGameSender: () => ({ context: { gameId } as GameContext }) });
+    const storage = new Map<string, string>();
+    const client = createPlayerSaveClient(ipc.bridge!, gameId, {
+        get length() { return storage.size; }, key: index => [...storage.keys()][index] ?? null,
+        getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
+        removeItem: key => storage.delete(key),
+    });
+    ipc.outbound.length = 0;
+    const save = { id: "resumed", savedGame: { meta: { lastSentence: "Next" } } };
+    const write = client.write(save);
+    expect(await write.response).toMatchObject(ok ? { ok, result: { written: true } } : { ok });
+    const progress = client.setValue("progress", 42);
+    expect(await progress.response).toMatchObject(ok ? { ok, result: null } : { ok });
+    expect(ipc.outbound).toEqual([
+        { method: PLAYER_HOST_METHOD.savesWrite, params: { ...save, operationId: write.operationId } },
+        { method: PLAYER_HOST_METHOD.persistenceSetValue, params: { key: "progress", value: 42, operationId: progress.operationId } },
+    ]);
+    expect(storage.size).toBe(ok ? 0 : 2);
+}
+
+function independentFixture(backup: string) {
+    // Model files already provisioned outside the launcher, preserving both original objects.
+    for (const file of [main, backup]) {
+        fs.copyFileSync(selected, `${file}.fixture`);
+        fs.renameSync(`${file}.fixture`, file);
+    }
+}
+
+it("retains all four linked names and distinguishes a preserved setting across restarts", async () => {
+    const { names, settingsFile, work } = retainedLocation();
+    const before = inventory();
+    const retained = path.join(root, ".cleanup-test");
+    fs.mkdirSync(retained);
+    fs.linkSync(settingsFile, path.join(retained, "settings.json.prior"));
+    const copy = fs.readFileSync(work);
+    for (let index = 0; index < 2; index++) {
+        restartLocation();
+        expect(await api.listSaves(gameId)).toMatchObject({ ok: false, error: { details: names, recovery: { locationReview: "both" } } });
+        expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+        await writeThroughHost(false);
+        expect(inventory()).toEqual(before);
+        expect(fs.readFileSync(work)).toEqual(copy);
+        expect(fs.statSync(settingsFile).nlink).toBe(2);
+    }
+});
+
+it("binds only the reviewed working version and reads real host writes on two cold opens", async () => {
+    const { backup, names } = retainedLocation();
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: false, error: { details: names, recovery: { locationReview: "linked" } } });
+    expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+    independentFixture(backup);
+    restartLocation();
+    const before = inventory().filter(item => item.name !== path.basename(main));
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: false, error: { recovery: { locationReview: "current" } } });
+    await writeThroughHost(false);
+    const choice = await review();
+    expect(choice.files.map(file => file.path).sort()).toEqual([...names].sort());
+    expect(choice.files.find(file => file.role === "main")).toMatchObject({ path: main, evidence: { owner: gameId, readable: 3, validPersistence: 2 } });
+    expect(await api.confirmSaveLocation!(choice.id)).toEqual({ ok: true, value: null });
+    expect(await api.confirmSaveLocation!(choice.id)).toMatchObject({ ok: false });
+    await writeThroughHost(true);
+    for (let index = 0; index < 2; index++) {
+        restartLocation();
+        expect(registry.directory).toBe(path.dirname(main));
+        expect(registry.get(gameId).read("resumed")).toBeTruthy();
+        expect(registry.get(gameId).getPersistence("progress")).toBe(42);
+    }
+    expect(inventory().filter(item => item.name !== path.basename(main))).toEqual(before);
+});
+
+it.each(["cancel", "restart", "refresh", "reselect", "same directory", "superseded", "expiry", "wrong id", "activity", "installation",
+    "settings", "prior", "registry", "main", "backup", "alias", "companion", "link", "parent", "extra"])(
+    "keeps a pending selection closed after %s", async change => {
+        let version = "v1";
+        const { backup, names, settingsFile } = retainedLocation(() => version);
+        independentFixture(backup);
+        const { id } = await review();
+        switch (change) {
+            case "cancel": expect(await api.cancelSaveLocation!(id)).toEqual({ ok: true, value: null }); break;
+            case "restart": restartLocation(); break;
+            case "refresh": await api.listSaves(gameId); break;
+            case "same directory":
+                vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [registry.directory] });
+                expect(await api.chooseSaveLocation()).toMatchObject({ ok: false });
+                break;
+            case "reselect": expect(await api.resetSaveLocation()).toMatchObject({ ok: false }); break;
+            case "superseded": expect((await review()).id).not.toBe(id); break;
+            case "expiry": vi.spyOn(Date, "now").mockReturnValue(Date.now() + 121_000); break;
+            case "wrong id": expect(await api.confirmSaveLocation!(randomUUID())).toMatchObject({ ok: false }); break;
+            case "activity": registry.setRunning(gameId, true); registry.setRunning(gameId, false); break;
+            case "installation": version = "v2"; break;
+            case "settings": fs.appendFileSync(settingsFile, " "); break;
+            case "prior": fs.copyFileSync(settingsFile, `${settingsFile}.prior`); break;
+            case "registry": fs.writeFileSync(path.join(root, "private", "operations.sqlite-journal"), "pending"); break;
+            case "main": fs.copyFileSync(main, `${main}.fixture`); fs.renameSync(`${main}.fixture`, main); break;
+            case "backup": fs.truncateSync(backup, 8); break;
+            case "alias": fs.truncateSync(names[1]!, 8); break;
+            case "companion": fs.writeFileSync(`${names[3]}-wal`, "pending"); break;
+            case "link": fs.linkSync(backup, path.join(root, "link")); break;
+            case "parent": {
+                const dir = path.dirname(backup);
+                fs.renameSync(dir, `${dir}.saved`);
+                fs.symlinkSync(`${dir}.saved`, dir);
+                break;
+            }
+            case "extra": fs.copyFileSync(backup, path.join(path.dirname(backup), "studio__story-20261101.nlsave")); break;
+        }
+        try { expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: false }); }
+        finally { vi.restoreAllMocks(); }
+        expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: false });
+        await writeThroughHost(false);
+    });
+
+it("keeps a healthy installed save usable without a location decision", async () => {
+    restartLocation();
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: true });
+    expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+    await writeThroughHost(true);
+});
+
+it("keeps both layers pending while the setting has a retained name", async () => {
+    const { backup, settingsFile } = retainedLocation();
+    independentFixture(backup);
+    fs.linkSync(settingsFile, `${settingsFile}.prior`);
+    restartLocation();
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: false, error: { recovery: { locationReview: "settings" } } });
+    expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+    await writeThroughHost(false);
+});
+
+it.each(["-journal", "-wal", "-shm", "-wal/-shm"])("protects a missing main with only %s on disk", async suffix => {
+    registry.closeAll();
+    fs.renameSync(main, path.join(root, "held"));
+    for (const side of suffix.split("/")) fs.writeFileSync(main + side, Buffer.alloc(512));
+    const before = inventory();
+    for (let attempt = 0; attempt < 2; attempt++) {
+        restartLocation();
+        expect(await api.listSaves(gameId)).toMatchObject({ ok: false });
+        expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+        await writeThroughHost(false);
+        expect(fs.existsSync(main)).toBe(false);
+        expect(inventory()).toEqual(before);
+    }
+});
+
+it.each(["-journal", "-wal", "-shm"])("preserves a reviewed group after losing its main with %s", async suffix => {
+    const { backup, names } = retainedLocation();
+    independentFixture(backup);
+    const { id } = await review();
+    fs.renameSync(main, path.join(root, "held"));
+    fs.writeFileSync(main + suffix, Buffer.alloc(512));
+    const before = inventory();
+    expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: false });
+    await writeThroughHost(false);
+    restartLocation();
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: false, error: { details: expect.arrayContaining([...names, main + suffix]) } });
+    expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+    await writeThroughHost(false);
+    expect(inventory()).toEqual(before);
+    expect(fs.existsSync(main)).toBe(false);
+});
+
+it.each(["-journal", "-wal", "-shm"])("rejects companions on both retained names before and after review (%s)", async suffix => {
+    const { backup, names } = retainedLocation();
+    independentFixture(backup);
+    for (const alias of [names[1]!, names[3]!]) {
+        const { id } = await review();
+        fs.writeFileSync(alias + suffix, Buffer.alloc(512));
+        const before = inventory();
+        expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: false });
+        expect(await api.reviewSaveLocation!(gameId)).toMatchObject({ ok: false });
+        await writeThroughHost(false);
+        expect(inventory()).toEqual(before);
+        fs.renameSync(alias + suffix, path.join(root, path.basename(alias) + suffix));
+        expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: false });
+    }
+});
+
+it.each([false, true])("keeps detached originals protected when registration disappears (confirmed=%s)", async confirmed => {
+    const { backup } = retainedLocation();
+    independentFixture(backup);
+    const { id } = await review();
+    if (confirmed) expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: true });
+    registry.closeAll();
+    fs.renameSync(path.join(root, "private"), path.join(root, "held"));
+    restartLocation();
+    expect(await api.confirmSaveLocation!(id)).toMatchObject({ ok: false });
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: false });
+    await writeThroughHost(false);
+});
+
+it.each([0, 1, 2, 3])("checks name %i for new links even after a successful confirmation", async index => {
+    const { backup, names } = retainedLocation();
+    independentFixture(backup);
+    expect(await api.confirmSaveLocation!((await review()).id)).toMatchObject({ ok: true });
+    fs.linkSync(names[index]!, path.join(root, "extra"));
+    restartLocation();
+    await writeThroughHost(false);
+});
+
+it("keeps relocation and removal separate from a review decision", async () => {
+    const { backup, settingsFile } = retainedLocation();
+    independentFixture(backup);
+    expect(await api.confirmSaveLocation!((await review()).id)).toMatchObject({ ok: true });
+    expect(() => registry.checkRelocation(path.join(root, "other"))).toThrow();
+    expect(() => registry.prepareRemoval(gameId)).toThrow();
+    fs.linkSync(settingsFile, `${settingsFile}.prior`);
+    await writeThroughHost(false);
+    restartLocation();
+    await writeThroughHost(false);
+    expect(await api.listSaves(gameId)).toMatchObject({ ok: false, error: { recovery: { locationReview: "settings" } } });
+});
+
+it("keeps a detached recovery name with another link from becoming an empty slot", async () => {
+    registry.closeAll();
+    linkRecovery(main);
+    fs.renameSync(main, path.join(root, "held"));
+    restartLocation();
+    await writeThroughHost(false);
+    expect(fs.existsSync(main)).toBe(false);
+});
+
+it("retains a detached backup journal when the main name is absent", async () => {
+    registry.closeAll();
+    fs.mkdirSync(registry.backupsDirectory);
+    const journal = path.join(registry.backupsDirectory, "studio__story-20261201.nlsave-journal");
+    fs.writeFileSync(journal, Buffer.alloc(512));
+    fs.renameSync(main, path.join(root, "held"));
+    restartLocation();
+    await writeThroughHost(false);
+    expect(fs.existsSync(main)).toBe(false);
+    expect(fs.readFileSync(journal)).toEqual(Buffer.alloc(512));
 });

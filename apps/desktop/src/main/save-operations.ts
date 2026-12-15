@@ -23,6 +23,15 @@ export type SaveProof = {
     manifest: string;
 };
 
+export type RetainedGroup = {
+    gameId: string;
+    installation: string;
+    root: string;
+    rootId: string;
+    backupId: string | null;
+    originals: { file: string; alias: string | null; object: string; bound?: string }[];
+};
+
 type Intent = {
     kind: "create" | "candidate" | "backup" | "export";
     target: string;
@@ -94,6 +103,48 @@ export class SaveOperations {
         } finally {
             db.close();
         }
+    }
+
+    /** An observed link set remains pending if a public name is later rebound. */
+    retained(root: string, reviewed = false): RetainedGroup[] {
+        if (!this.identity && !fs.lstatSync(this.directory, { throwIfNoEntry: false })) return [];
+        return this.access(false, db => {
+            if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retained_saves'").get()) return [];
+            const rows = db.prepare("SELECT game, record FROM retained_saves WHERE root=? AND reviewed=? ORDER BY game").all(root, Number(reviewed)) as
+                { game: string; record: string }[];
+            return rows.map(row => {
+                const group = JSON.parse(row.record) as RetainedGroup;
+                if (group.root !== root || group.gameId !== row.game || !group.installation || !group.rootId
+                    || !Array.isArray(group.originals) || !group.originals.length) unavailable();
+                for (const { file, alias, object, bound } of group.originals) {
+                    if (!object || (reviewed && !bound) || ![root, path.join(root, "backups")].includes(path.dirname(file))
+                        || file !== path.resolve(file) || !file.endsWith(".nlsave")
+                        || (alias !== null && (alias !== path.resolve(alias) || path.dirname(alias) !== path.dirname(file)
+                            || !/^\.[a-f0-9-]{36}\.recovery$/.test(path.basename(alias))))) unavailable();
+                }
+                return group;
+            });
+        });
+    }
+
+    retain(group: RetainedGroup): void {
+        this.access(true, db => db.transaction(() => {
+            db.exec(`CREATE TABLE IF NOT EXISTS retained_saves (
+                root TEXT, game TEXT, record TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(root, game)
+            )`);
+            db.prepare("INSERT OR IGNORE INTO retained_saves(root, game, record) VALUES (?,?,?)")
+                .run(group.root, group.gameId, JSON.stringify(group));
+        })());
+    }
+
+    resolve(group: RetainedGroup, objects: string[]): void {
+        this.access(true, db => {
+            const bound = { ...group, originals: group.originals.map((item, index) => ({ ...item, bound: objects[index] })) };
+            const result = db.prepare(`UPDATE retained_saves SET reviewed=1, record=?
+                WHERE root=? AND game=? AND record=? AND reviewed=0`)
+                .run(JSON.stringify(bound), group.root, group.gameId, JSON.stringify(group));
+            if (result.changes !== 1) unavailable();
+        });
     }
 
     initialize(): void {

@@ -25,6 +25,9 @@ export const LAUNCHER_CHANNEL = {
     chooseSaveLocation: "launcher:chooseSaveLocation",
     resetSaveLocation: "launcher:resetSaveLocation",
     revealSaveLocation: "launcher:revealSaveLocation",
+    reviewSaveLocation: "launcher:reviewSaveLocation",
+    confirmSaveLocation: "launcher:confirmSaveLocation",
+    cancelSaveLocation: "launcher:cancelSaveLocation",
     listSaves: "launcher:listSaves",
     readSavePreview: "launcher:readSavePreview",
     deleteSave: "launcher:deleteSave",
@@ -371,6 +374,7 @@ export type SaveRecoveryEntry = {
 
 /** Diagnostics belong to the launcher. Paths identify files for review, not grants to modify them. */
 export type SaveRecovery = {
+    locationReview?: "settings" | "current" | "linked" | "both";
     gameId: string;
     operationId?: string;
     phase: "busy" | "unknown" | "switched" | "retained" | "verified";
@@ -389,6 +393,21 @@ export type SaveRecovery = {
         recordedPath?: string;
         companions?: string[];
         bytes?: number;
+    }[];
+};
+
+/** The host keeps the binding, file identities and one-use decision. */
+export type SaveLocationReview = {
+    id: string;
+    gameId: string;
+    destination: string;
+    files: {
+        role: "main" | "backup" | "original";
+        path: string;
+        version: number;
+        sha256: string;
+        latest: string | null;
+        evidence: SaveEvidence;
     }[];
 };
 
@@ -488,6 +507,9 @@ export interface LauncherApi {
     resetSaveLocation(): Promise<Result<SaveLocationChange | null>>;
     revealSaveLocation(): Promise<Result<null>>;
     listSaveRecovery?(gameId: string): Promise<Result<SaveRecoveryEntry[]>>;
+    reviewSaveLocation?(gameId: string): Promise<Result<SaveLocationReview>>;
+    confirmSaveLocation?(id: string): Promise<Result<null>>;
+    cancelSaveLocation?(id: string): Promise<Result<null>>;
     listSaves(gameId: string): Promise<SaveListResult>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;

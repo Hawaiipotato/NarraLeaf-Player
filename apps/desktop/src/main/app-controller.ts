@@ -31,13 +31,14 @@ import {
     type Result,
     type SaveLocation,
     type SaveLocationChange,
+    type SaveLocationReview,
     type SaveListResult,
     type SaveSlotSummary,
     normalizeLayout,
     sameLayout,
 } from "@narraleaf/player-launcher-protocol";
 import type { PlayerLaunchOptions, PlayerSaveHeader } from "@narraleaf/player-protocol";
-import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
+import { isValidGameId, PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
 import { GameLibrary, gameStorageKey, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { LibraryStateStore, SettingsStore } from "./state";
@@ -139,6 +140,7 @@ export class AppController {
                 return game ? JSON.stringify([game.installDir, game.current.installId,
                     game.current.installedAt, game.current.version]) : null;
             },
+            root => this.locationSetting(root),
         );
         this.libraryState = new LibraryStateStore(this.paths.libraryStateFile);
         nativeTheme.themeSource = this.settingsStore.get().theme;
@@ -621,6 +623,7 @@ export class AppController {
     }
 
     listSaves(gameId: string): SaveListResult {
+        this.saves.cancelReview?.();
         if (!this.library.get(gameId)) {
             return failure("not_found", t("errors.notInstalled"));
         }
@@ -628,7 +631,7 @@ export class AppController {
             const { headers, ...status } = this.saves.listForLauncher(gameId);
             return { ok: true, ...status, value: headers.map(toSlotSummary) };
         } catch (error) {
-            return { ok: false, error: this.saves.launcherError(error, gameId) };
+            return { ok: false, error: this.locationError(error, gameId) };
         }
     }
 
@@ -728,13 +731,84 @@ export class AppController {
         return { ok: true, value: null };
     }
 
+    private locationError(error: unknown, gameId?: string) {
+        const failure = this.saves.launcherError(error, gameId);
+        if (failure.recovery && "locationReview" in failure.recovery) {
+            try { this.locationSetting(); }
+            catch { failure.recovery.locationReview = failure.recovery.locationReview === "linked" ? "both" : "settings"; }
+        }
+        return failure;
+    }
+
+    /** The settings owner supplies the durable choice. A retained configuration cannot authorize a rebind. */
+    private locationSetting(directory = this.saves.directory): string {
+        const file = this.paths.settingsFile;
+        const parent = path.dirname(file);
+        const dir = fs.lstatSync(parent, { bigint: true });
+        const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (!dir.isDirectory() || fs.realpathSync(parent) !== parent || !dir.ino || (stat && (!stat.isFile() || !stat.ino || stat.nlink !== 1n))
+            || fs.readdirSync(parent).some(name => {
+                if (name.endsWith(".prior")) return true;
+                if (!name.startsWith(".cleanup-")) return false;
+                const folder = path.join(parent, name);
+                return !fs.lstatSync(folder).isDirectory() || fs.readdirSync(folder).some(item => item.endsWith(".prior"));
+            })) throw new Error(t("saves.locationReview.settings"));
+        const raw = stat ? fs.readFileSync(file, "utf8") : "{}";
+        const data = JSON.parse(raw);
+        const selected = this.settingsStore.getSavesDirectory();
+        if (!data || typeof data !== "object" || Array.isArray(data) || (data.savesDirectory ?? null) !== selected
+            || (selected ?? this.paths.savesDir) !== directory) throw new Error(t("saves.locationReview.settings"));
+        return `${dir.dev}:${dir.ino}:${stat?.dev}:${stat?.ino}:${stat?.ctimeNs}:${raw}`;
+    }
+
+    async reviewSaveLocation(gameId: string): Promise<Result<SaveLocationReview>> {
+        this.saves.cancelReview();
+        if (typeof gameId !== "string" || !isValidGameId(gameId) || !this.library.get(gameId)) return failure("not_found", t("errors.notInstalled"));
+        if (this.running.size) return failure("conflict", t("errors.saveLocationGameRunning"));
+        let setting;
+        try { setting = this.locationSetting(); }
+        catch { return failure("conflict", t("saves.locationReview.settings")); }
+        try {
+            return { ok: true, value: this.saves.beginReview(gameId, setting) };
+        } catch (error) {
+            const cause = error instanceof SaveStoreError ? `\n${this.saves.launcherError(error).message}` : "";
+            return failure("conflict", t("saves.locationReview.blocked") + cause);
+        }
+    }
+
+    cancelSaveLocation(id: string): Result<null> {
+        this.saves.cancelReview(id);
+        return { ok: true, value: null };
+    }
+
+    confirmSaveLocation(id: string): Result<null> {
+        let settings = false;
+        try {
+            if (this.running.size) {
+                this.saves.cancelReview();
+                return failure("conflict", t("errors.saveLocationGameRunning"));
+            }
+            const previous = this.saves.directory;
+            this.saves.confirmReview(id, () => {
+                settings = true;
+                const result = this.locationSetting(previous);
+                settings = false;
+                return result;
+            });
+        } catch {
+            return failure("conflict", t(settings ? "saves.locationReview.settings" : "saves.locationReview.changed"));
+        }
+        this.notifyLibraryChanged(true);
+        return { ok: true, value: null };
+    }
+
     async chooseSaveLocation(): Promise<Result<SaveLocationChange | null>> {
         if (this.running.size > 0) {
             return failure("conflict", t("errors.saveLocationGameRunning"));
         }
         let recheck;
         try { recheck = this.saves.locationDecision(); }
-        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
+        catch (error) { return { ok: false, error: this.locationError(error) }; }
         const options: OpenDialogOptions = {
             title: t("settings.saveLocationDialog"),
             properties: ["openDirectory", "createDirectory"],
@@ -748,7 +822,7 @@ export class AppController {
             return { ok: true, value: null };
         }
         try { recheck(); }
-        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
+        catch (error) { return { ok: false, error: this.locationError(error) }; }
         const normalized = path.normalize(target);
         return this.moveSavesTo(normalized, sameDirectory(normalized, this.paths.savesDir) ? null : normalized);
     }
@@ -761,7 +835,7 @@ export class AppController {
             this.saves.checkRelocation(this.paths.savesDir);
             fs.mkdirSync(this.paths.savesDir, { recursive: true });
         } catch (error) {
-            return { ok: false, error: this.saves.launcherError(error instanceof SaveStoreError ? error
+            return { ok: false, error: this.locationError(error instanceof SaveStoreError ? error
                 : new SaveStoreError("save_move_failed", [this.paths.savesDir])) };
         }
         return this.moveSavesTo(this.paths.savesDir, null);
@@ -899,7 +973,7 @@ export class AppController {
         }
         const current = this.saves.directory;
         try { this.saves.checkRelocation(target); }
-        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
+        catch (error) { return { ok: false, error: this.locationError(error) }; }
         if (sameDirectory(current, target)) {
             this.settingsStore.setSavesDirectory(custom);
             this.notifyLibraryChanged(true);
@@ -914,7 +988,7 @@ export class AppController {
         try {
             recheck = this.saves.locationDecision();
         } catch (error) {
-            return { ok: false, error: this.saves.launcherError(error) };
+            return { ok: false, error: this.locationError(error) };
         }
         let plan: RelocationPlan | null = null;
         let policy: ConflictPolicy = "keepTarget";
@@ -922,7 +996,7 @@ export class AppController {
             try {
                 plan = planRelocation(current, target);
             } catch (error) {
-                return { ok: false, error: this.saves.launcherError(error) };
+                return { ok: false, error: this.locationError(error) };
             }
             if (plan.conflicts.length > 0) {
                 const response = await this.showMessage({
@@ -964,7 +1038,7 @@ export class AppController {
             recheck();
             this.saves.checkRelocation(target);
         } catch (error) {
-            return { ok: false, error: this.saves.launcherError(error) };
+            return { ok: false, error: this.locationError(error) };
         }
         this.saves.closeAll();
         let moved = 0;
@@ -978,7 +1052,7 @@ export class AppController {
             }
         }
         try { this.saves.setDirectory(target); }
-        catch (error) { return { ok: false, error: this.saves.launcherError(error) }; }
+        catch (error) { return { ok: false, error: this.locationError(error) }; }
         this.settingsStore.setSavesDirectory(custom);
         this.notifyLibraryChanged(true);
         return { ok: true, value: { path: target, moved, conflicts } };

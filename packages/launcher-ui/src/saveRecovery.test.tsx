@@ -124,3 +124,26 @@ describe("save recovery surfaces", () => {
         expect(canContinue({ latestSaveId: "slot", saveStatus: { ...status, restrictions: { continue: error.message } } })).toBe(false);
     });
 });
+
+it.each(["zh", "en", "ja"] as const)("shows reviewed positions and available actions in %s", async locale => {
+    vi.stubGlobal("navigator", { languages: [locale] });
+    vi.stubGlobal("window", { launcher: { reviewSaveLocation: vi.fn(), confirmSaveLocation: vi.fn(), cancelSaveLocation: vi.fn() } });
+    try {
+        vi.resetModules();
+        const { t } = createTranslator(locale);
+        const { ReviewedFiles, LocationReview } = await import("./components/LocationReview");
+        const files = (["main", "backup", "original", "original"] as const).map((role, i) => ({
+            role, path: `/old/location-${i}`, latest: null, sha256: "a".repeat(64), version: 1, evidence,
+        }));
+        const html = renderToStaticMarkup(<ReviewedFiles review={{ id: "private-token", gameId: "g", destination: "/old", files }} />);
+        for (const file of files) expect(html).toContain(file.path);
+        expect(html).toContain(t("saves.locationReview.write"));
+        expect(html).toContain(files[0]!.sha256);
+        expect(html).not.toContain("private-token");
+        const panel = (mode: "both" | "current") => renderToStaticMarkup(<LocationReview mode={mode} gameId="g" onResolved={vi.fn()} />);
+        expect(panel("both")).toContain(t("saves.locationReview.linked"));
+        expect(panel("both")).toContain(t("saves.locationReview.settings"));
+        expect(panel("both")).not.toContain("<button");
+        expect(panel("current")).toContain(t("saves.locationReview.check"));
+    } finally { vi.unstubAllGlobals(); }
+});

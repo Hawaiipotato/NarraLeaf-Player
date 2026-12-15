@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
-import type { SaveEvidence, SaveFileState } from "@narraleaf/player-launcher-protocol";
+import type { SaveEvidence, SaveFileState, SaveLocationReview } from "@narraleaf/player-launcher-protocol";
 import { isValidGameId, type PlayerSaveHeader, type PlayerSaveRecord } from "@narraleaf/player-protocol";
 import {
     buildStoredRecord,
@@ -23,7 +23,7 @@ import {
     SaveInputError,
     type StoredSaveHeader,
 } from "./save-format";
-import { SaveOperations, type SaveVersion, type SaveProof, type SaveOperation } from "./save-operations";
+import { SaveOperations, type RetainedGroup, type SaveVersion, type SaveProof, type SaveOperation } from "./save-operations";
 import { SaveImportUnavailableError, SaveStoreError, saveError, restrictedStatus, storeError, type RecoveryFile, type SaveReason } from "./save-errors";
 export { SaveImportUnavailableError, SaveStoreError, type SaveStoreErrorCode } from "./save-errors";
 import { columns } from "./save-schema";
@@ -118,6 +118,7 @@ export class SaveStore {
         private readonly installation: () => string | null = () => null,
         private readonly generation: () => number = () => 0,
         private readonly committed: () => void = () => {},
+        private readonly checkGroup: () => void = () => {},
         private readonly openElsewhere: (id: string) => boolean = () => false,
     ) {
         this.rootId = objectKey(path.dirname(filePath), true);
@@ -501,6 +502,7 @@ export class SaveStore {
             throw recoveryConflict([this.filePath, ...companions(this.filePath), ...pending.map(op => op.target),
                 ...leftovers.map(name => path.join(directory, name))], this.gameId, new Map(pending.map(op => [op.target, op])));
         }
+        this.checkGroup();
         if ((stat && (!stat.isFile() || stat.nlink !== 1 || !stat.size))
             || (this.database && (!stat || this.boundId !== fileId(this.filePath)))) throw recoveryConflict([this.filePath], this.gameId);
         if (stat && !this.database) {
@@ -645,7 +647,7 @@ function recoveryFiles(root: string): string[] {
         if (!checkBackupDirectory(directory)) continue;
         for (const name of fs.readdirSync(directory)) {
             const file = path.join(directory, name);
-            if (/\.nlsave-(journal|wal|shm)$|\.relocating$|\.tmp$/.test(name)) paths.push(file);
+            if (/\.(?:nlsave|recovery)-(journal|wal|shm)$|\.relocating$|\.tmp$/.test(name)) paths.push(file);
             if (name.endsWith(SAVE_FILE_EXTENSION)) {
                 const stat = entry(file);
                 if (!stat?.isFile() || stat.nlink !== 1 || !stat.size) paths.push(file);
@@ -655,7 +657,7 @@ function recoveryFiles(root: string): string[] {
     return paths;
 }
 
-// A migration can retain a second name beside the public file. This key is for display only.
+// A link key identifies names to preserve. It cannot establish the content of a save.
 const migrationName = /^\.[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.recovery$/;
 
 function migrationLink(file: string) {
@@ -774,6 +776,95 @@ function hasCompanions(file: string): boolean {
     return ["-wal", "-journal", "-shm"].some((suffix) => !!entry(file + suffix));
 }
 
+/** Only official public names and the original, pinned preservation names may participate. */
+function retainedGroup(root: string, gameId: string, installation: string) {
+    const main = path.join(root, SaveStore.fileNameFor(gameId));
+    const backups = backupsDirFor(root);
+    const backupId = checkBackupDirectory(backups) ? objectKey(backups, true) : null;
+    const files: RecoveryFile[] = [{ path: main, role: "main", status: "unchecked" }];
+    if (backupId) for (const name of fs.readdirSync(backups).sort()) {
+        if (backupStem(name) === path.parse(main).name) files.push({ path: path.join(backups, name), role: "backup", status: "unchecked" });
+    }
+    const pairs = migrationPairs(root, files, gameId);
+    if (!pairs.size) return;
+    const originals = files.map(file => {
+        const link = migrationLink(file.path);
+        const aliases = pairs.get(file)?.aliases.map(item => item.path) ?? [];
+        if (link && aliases.length !== 1) conflict();
+        return { file: file.path, alias: aliases[0] ?? null, object: link?.key.split(":", 2).join(":") ?? fileId(file.path) };
+    });
+    return { root, gameId, installation, rootId: objectKey(root, true), backupId, originals };
+}
+
+// A detached recovery name loses its public identity. Only a complete registration accounts for it.
+function unassignedNames(root: string, reviewed: RetainedGroup[]) {
+    const known = new Set(reviewed.flatMap(group => group.originals.map(item => item.alias)));
+    return [root, backupsDirFor(root)].flatMap(dir => !checkBackupDirectory(dir) ? [] : fs.readdirSync(dir)
+        .filter(name => migrationName.test(name.replace(/-(journal|wal|shm)$/, "")))
+        .map(name => path.join(dir, name))
+        .filter(file => !known.has(file)));
+}
+
+function reviewDirectory(directory: string) {
+    if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) conflict();
+    const identities: string[] = [];
+    for (let dir = directory; ; dir = path.dirname(dir)) {
+        identities.push(objectKey(dir, true));
+        if (dir === path.dirname(dir)) break;
+    }
+    return identities;
+}
+
+function reviewFile(file: string, gameId: string, role: SaveLocationReview["files"][number]["role"]) {
+    const key = objectKey(file);
+    checkJournalHeader(file);
+    const sha256 = fingerprint(file);
+    if (key !== objectKey(file)) conflict();
+    const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+    try {
+        const result = db.transaction(() => inspectSave(db, gameId, true))();
+        requireComplete(result, file);
+        if (!result.digest || result.evidence.owner !== gameId || key !== objectKey(file)) conflict();
+        return { key, manifest: result.digest, info: { path: file, role, version: result.version, sha256,
+            latest: result.headers[0]?.updatedAt ?? null, evidence: result.evidence } };
+    } finally { db.close(); }
+}
+
+function reviewRoot(root: string, gameId: string, group: RetainedGroup) {
+    const directory = reviewDirectory(root);
+    const backups = backupsDirFor(root);
+    const backupDirectory = group.backupId ? reviewDirectory(backups) : [];
+    if (group.rootId !== directory[0] || group.backupId !== (backupDirectory[0] ?? null) || !!group.backupId !== !!entry(backups)) changed();
+    const main = path.join(root, SaveStore.fileNameFor(gameId));
+    const names = new Set<string>();
+    const entries: Pick<SaveLocationReview["files"][number], "path" | "role">[] = [];
+    const add = (file: string, role: SaveLocationReview["files"][number]["role"]) => {
+        if (names.has(file) || hasCompanions(file)) changed();
+        names.add(file);
+        objectKey(file);
+        entries.push({ path: file, role });
+    };
+    for (const { file, alias, object: original } of group.originals) {
+        if (file !== main && (path.dirname(file) !== backups || backupStem(path.basename(file)) !== path.parse(main).name)) changed();
+        if (alias) {
+            if (path.dirname(alias) !== path.dirname(file) || !migrationName.test(path.basename(alias))
+                || fileId(alias) !== original) changed();
+            add(alias, "original");
+        } else if (fileId(file) !== original) changed();
+        add(file, file === main ? "main" : "backup");
+    }
+    if (!names.has(main) || !group.originals.some(item => item.alias)) changed();
+    for (const dir of group.backupId ? [root, backups] : [root]) {
+        for (const name of fs.readdirSync(dir)) {
+            const file = path.join(dir, name);
+            if (file !== backups && !names.has(file)) changed();
+        }
+    }
+    const versions = entries.map(item => reviewFile(item.path, gameId, item.role));
+    for (const { info, key } of versions) if (key !== objectKey(info.path)) changed();
+    return { directory, backupDirectory, versions };
+}
+
 export class SaveStoreRegistry {
     private readonly stores = new Map<string, SaveStore>();
     private savesDir: string;
@@ -789,9 +880,110 @@ export class SaveStoreRegistry {
         private readonly playerVersion: string,
         operationDirectory = path.join(savesDir, ".save-operations"),
         private readonly installed: (gameId: string) => string | null = () => null,
+        private readonly checkSetting?: (root: string) => void,
     ) {
         this.savesDir = savesDir;
         this.operations = new SaveOperations(operationDirectory);
+        this.scanRecovery();
+    }
+
+    private review?: { id: string; expires: number; deadline: number; gameId: string; proof: string };
+
+    private observeLinks(gameId: string) {
+        const installation = this.installed(gameId);
+        if (!installation || this.operations.retained(this.directory).some(item => item.gameId === gameId)) return;
+        const group = retainedGroup(this.directory, gameId, installation);
+        if (group) this.operations.retain(group);
+    }
+
+    private checkRetained(gameId: string) {
+        const main = this.filePathFor(gameId);
+        const backups = this.backupsDirectory;
+        try {
+            const pending = this.operations.retained(this.directory).find(group => group.gameId === gameId);
+            const entries = checkBackupDirectory(backups) ? fs.readdirSync(backups) : [];
+            const stem = path.parse(main).name;
+            const related = entries.filter(name => backupStem(name) === stem).map(name => path.join(backups, name));
+            const detached = entries.filter(name => /-(journal|wal|shm)$/.test(name)
+                && backupStem(name.replace(/-(journal|wal|shm)$/, "")) === stem);
+            if (detached.length) throw recoveryConflict([main, ...detached.map(name => path.join(backups, name))], gameId);
+            if (!pending && [main, ...related].some(file => migrationLink(file))) this.observeLinks(gameId);
+            if (pending || related.some(file => entry(file)?.nlink !== 1 || hasCompanions(file))) throw recoveryConflict([main], gameId);
+            const reviewed = this.operations.retained(this.directory, true);
+            const group = reviewed.find(item => item.gameId === gameId);
+            if (group) {
+                this.checkSetting?.(this.directory);
+                const blocked = () => recoveryConflict(group.originals.flatMap(item => item.alias ? [item.file, item.alias] : [item.file]), gameId);
+                if (group.rootId !== objectKey(this.directory, true) || group.installation !== this.installed(gameId)
+                    || (group.backupId && group.backupId !== objectKey(backups, true))) throw blocked();
+                for (const { file, alias, object, bound } of group.originals) {
+                    if (fileId(file) !== bound || hasCompanions(file)
+                        || (alias && (fileId(alias) !== object || hasCompanions(alias)))) throw blocked();
+                }
+            }
+            if (!migrationLink(main) && unassignedNames(this.directory, reviewed).length) throw recoveryConflict([main], gameId);
+        } catch (cause) {
+            if (cause instanceof SaveStoreError && cause.reason === "save_recovery_required") throw cause;
+            throw recoveryConflict([main], gameId);
+        }
+    }
+
+    cancelReview(id?: string) {
+        if (id === undefined || this.review?.id === id) {
+            delete this.review;
+        }
+    }
+
+    private inspectLocation(gameId: string) {
+        const current = this.directory;
+        if (!isValidGameId(gameId) || this.active.size || [...this.stores.values()].some(s => s.isOpen())) conflict();
+        const operations = this.operations;
+        const parents = reviewDirectory(operations.directory);
+        const registry = objectKey(operations.file);
+        const installation = this.installed(gameId);
+        const groups = operations.retained(current);
+        const group = groups.find(item => item.gameId === gameId);
+        if (!group || groups.length !== 1 || !installation || group.installation !== installation
+            || group.root !== current || operations.pending().length || operations.interruptedCopies().length
+            || operations.linkedBackups().some(({ backup }) => backup.version.gameId === gameId)
+            || fs.readdirSync(operations.directory).some(name => name !== path.basename(operations.file))) conflict();
+        const working = reviewRoot(current, gameId, group);
+        const main = working.versions.find(file => file.info.role === "main");
+        if (!main || registry !== objectKey(operations.file)) conflict();
+        fs.accessSync(main.info.path, fs.constants.W_OK);
+        fs.accessSync(current, fs.constants.W_OK);
+        const evidence = { working, parents, registry, digest: fingerprint(operations.file), group };
+        const proof = JSON.stringify([evidence, this.activity, this.rootGeneration, this.state(gameId)]);
+        return { evidence, proof, main, files: working.versions.map(file => file.info) };
+    }
+
+    beginReview(gameId: string, settings: string): SaveLocationReview {
+        this.cancelReview();
+        const { proof, files } = this.inspectLocation(gameId);
+        const id = randomUUID();
+        this.review = { id, expires: Date.now() + 120_000, deadline: performance.now() + 120_000, gameId, proof: JSON.stringify([proof, settings]) };
+        return { id, destination: this.directory, gameId, files };
+    }
+
+    confirmReview(id: string, settings: () => string) {
+        const review = this.review;
+        this.cancelReview();
+        if (!review || review.id !== id || Date.now() >= review.expires || performance.now() >= review.deadline) conflict();
+        const { gameId } = review;
+        const result = this.inspectLocation(gameId);
+        const setting = settings();
+        if (JSON.stringify([result.proof, setting]) !== review.proof || Date.now() >= review.expires || performance.now() >= review.deadline) conflict();
+        // The pending record protects all ordinary access through the rebind and second inspection.
+        this.bindDirectory(this.directory);
+        const bound = this.inspectLocation(gameId);
+        if (JSON.stringify(bound.evidence) !== JSON.stringify(result.evidence) || settings() !== setting
+            || Date.now() >= review.expires || performance.now() >= review.deadline) conflict();
+        const group = result.evidence.group;
+        const versions = new Map(bound.evidence.working.versions.map(({ info, key }) => [info.path, key]));
+        for (const [file, key] of versions) if (objectKey(file) !== key) changed();
+        if (objectKey(this.operations.file) !== bound.evidence.registry || objectKey(group.root, true) !== group.rootId
+            || (group.backupId && objectKey(this.backupsDirectory, true) !== group.backupId)) changed();
+        this.operations.resolve(group, group.originals.map(({ file }) => versions.get(file)!.split(":", 2).join(":")));
         this.scanRecovery();
     }
 
@@ -849,6 +1041,7 @@ export class SaveStoreRegistry {
     }
 
     locationDecision() {
+        this.cancelReview();
         const activity = this.activity;
         const root = this.directory;
         const identity = this.isAvailable() ? objectKey(root, true) : null;
@@ -866,10 +1059,32 @@ export class SaveStoreRegistry {
             const pending = this.operations.pending().filter(op => roots.some(root => within(op.target, root)
                 || ((op.kind === "candidate" || op.kind === "backup") && within(op.version.main, root))));
             for (const root of roots) {
+                const reviewed = this.operations.retained(root, true);
+                const registered = this.operations.retained(root);
+                if ((target && reviewed.length) || (!entry(root) && registered.length)) {
+                    this.interrupted = recoveryConflict([...registered, ...reviewed].flatMap(group =>
+                        group.originals.flatMap(item => item.alias ? [item.file, item.alias] : [item.file])));
+                    return;
+                }
                 if (!entry(root)) continue;
                 this.interrupted = linkedRecovery(this.operations, root);
                 if (this.interrupted) return;
                 const paths = recoveryFiles(root);
+                if (root === this.directory) {
+                    for (const file of paths) {
+                        if (!migrationLink(file)) continue;
+                        const role = path.dirname(file) === root ? "main" : "backup";
+                        const id = migrationGame({ role, path: file, status: "unchecked" }, root);
+                        if (id) this.observeLinks(id);
+                    }
+                }
+                const retained = this.operations.retained(root);
+                if (retained.length) {
+                    this.interrupted = recoveryConflict(retained.flatMap(group => group.originals.map(item => item.file)),
+                        retained.length === 1 && root === this.directory ? retained[0]!.gameId : undefined);
+                    return;
+                }
+                if (!paths.length) paths.push(...unassignedNames(root, reviewed));
                 if (paths.length) {
                     const previous = paths.find(file => /\.nlsave(?:\.old(?:-|$)|-(?:journal|wal|shm)$)/.test(file));
                     const main = previous?.slice(0, previous.lastIndexOf(SAVE_FILE_EXTENSION) + SAVE_FILE_EXTENSION.length);
@@ -947,7 +1162,7 @@ export class SaveStoreRegistry {
                     item.reason = error.reason;
                     continue;
                 }
-                if (group.length || !error.recovery) continue;
+                if (group.length || !error.recovery || migrationName.test(path.basename(file))) continue;
                 const identity = objectKey(file);
                 if ([...this.stores.values()].some(s => s.isOpen() && fileId(s.filePath) === fileId(file))) {
                     item.reason = "save_busy";
@@ -965,11 +1180,33 @@ export class SaveStoreRegistry {
                 } finally { db.close(); }
             } catch (cause) { item.reason = storeError(cause).reason; }
         }
-        return recoveryReport(this.savesDir, error, files, gameId);
+        let review: "linked" | "current" | "settings" | undefined;
+        if (error.reason === "save_recovery_required") {
+            try {
+                const group = this.operations.retained(this.directory).find(item => item.gameId === gameId);
+                if (!group && this.operations.retained(this.directory, true).some(item => item.gameId === gameId)) {
+                    try { this.checkSetting?.(this.directory); } catch { review = "settings"; }
+                }
+                if (group) {
+                    review = "current";
+                    for (const { file, alias } of group.originals) {
+                        add(file, file === this.filePathFor(gameId) ? "main" : "backup");
+                        if (!alias) continue;
+                        if (migrationLink(file) || migrationLink(alias)) review = "linked";
+                        if (!migrationLink(alias)) add(alias, "original");
+                        for (const side of companions(alias)) add(side, "companion");
+                    }
+                }
+            } catch { /* Keep the file diagnostics when the registry is unavailable. */ }
+        }
+        const report = recoveryReport(this.savesDir, error, files, gameId);
+        if (review && report.recovery) Object.assign(report.recovery, { locationReview: review });
+        return report;
     }
 
     /** Recheck both roots before migration. Orphans remain at their original paths. */
     checkRelocation(target: string): void {
+        this.cancelReview();
         this.scanRecovery(target);
         if (this.interrupted) throw this.interrupted;
         if (within(target, this.operations.directory)) conflict();
@@ -978,6 +1215,8 @@ export class SaveStoreRegistry {
     private checkPending(gameId: string): void {
         const main = this.filePathFor(gameId);
         this.get(gameId).hasManagedSource();
+        const reviewed = this.operations.retained(this.directory, true).find(group => group.gameId === gameId);
+        if (reviewed) throw recoveryConflict(reviewed.originals.map(item => item.file), gameId);
         const pending = this.operations.pending().filter(op => op.target === main ||
             (op.kind === "candidate" && op.version.main === main) ||
             (op.kind === "backup" && op.version.gameId === gameId && within(op.target, this.backupsDirectory)));
@@ -1004,6 +1243,10 @@ export class SaveStoreRegistry {
     /** Points at another directory. Closes every open file first; callers move the files. */
     setDirectory(savesDir: string): void {
         this.checkRelocation(savesDir);
+        this.bindDirectory(savesDir);
+    }
+
+    private bindDirectory(savesDir: string) {
         this.closeAll();
         this.activity++;
         this.rootGeneration++;
@@ -1037,6 +1280,7 @@ export class SaveStoreRegistry {
             () => this.installed(gameId),
             () => this.rootGeneration,
             () => { this.activity++; },
+            () => this.checkRetained(gameId),
             id => Array.from(this.stores.values()).some(store => store.isOpen() && fileId(store.filePath) === id),
         );
         this.stores.set(gameId, store);

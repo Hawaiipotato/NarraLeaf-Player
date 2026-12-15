@@ -156,7 +156,11 @@ function SaveLocationRow(props: {
             const result = await action();
             if (!result.ok) {
                 const notice = saveError(result.error);
-                setDiagnostics([notice.message, ...notice.details]);
+                const mode = result.error.recovery?.locationReview;
+                setDiagnostics([notice.message, ...notice.details,
+                    ...(mode === "both" || mode === "settings" ? [t("saves.locationReview.settings")] : []),
+                    ...(mode === "both" || mode === "linked" ? [t("saves.locationReview.linked")] : []),
+                    ...(mode === "current" ? [t("saves.locationReview.guide")] : [])]);
                 props.notify("error", notice.message);
             } else if (result.value) {
                 props.notify(

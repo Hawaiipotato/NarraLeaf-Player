@@ -12,6 +12,7 @@ import { formatDate, formatPlaytime, saveSlotTitle } from "../format";
 import { Modal } from "../ui/Modal";
 import { Badge, Button, IconButton, dialogFooterButtonClass } from "../ui/controls";
 import { cn } from "../ui/cn";
+import { LocationReview } from "./LocationReview";
 import { GameArt } from "./GameArt";
 import { AppBarButton } from "../layout/MobileShell";
 import { useTouchLayout } from "../layout/touch";
@@ -240,6 +241,13 @@ export function SaveManager(props: {
                 <SaveDiagnostics lines={[t("saves.main"), props.game.saveFilePath]} warning={false} />
             )}
             {error && <SaveMessage notice={error} />}
+            {listing && !listing.ok && listing.error.recovery?.locationReview && !props.running && !busy &&
+                <LocationReview key={`${gameId}-${revision}-${listing.error.recovery.locationReview}`} gameId={gameId}
+                    mode={listing.error.recovery.locationReview} onResolved={() => {
+                        props.notify("success", t("saves.locationReview.resumed"));
+                        setRevision(value => value + 1);
+                        props.onChanged();
+                    }} />}
             {recovery && !recovery.ok && <SaveMessage notice={saveError(recovery.error)} />}
             {recovery?.ok && recovery.value.map(record => (
                 <SaveDiagnostics key={record.operationId} lines={publicationLines(record)}
