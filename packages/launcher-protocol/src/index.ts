@@ -36,6 +36,8 @@ export const LAUNCHER_CHANNEL = {
     revealSave: "launcher:revealSave",
     revealGameFolder: "launcher:revealGameFolder",
     revealDataFolder: "launcher:revealDataFolder",
+    listGameVersions: "launcher:listGameVersions",
+    activateGameVersion: "launcher:activateGameVersion",
     openExternal: "launcher:openExternal",
     libraryChanged: "launcher:libraryChanged",
     gameStateChanged: "launcher:gameStateChanged",
@@ -102,6 +104,11 @@ export type BoothSettings = {
     idleTimeoutSeconds: number;
     /** Seconds the warning counts down, during which the reset can be cancelled. */
     warningSeconds: number;
+    /**
+     * Games a booth session rotates through, in order. Each idle reset moves to the next one;
+     * an empty list keeps the game the session started with.
+     */
+    queue: string[];
     /** An idle reset deletes save slots and persistence. */
     clearSaves: boolean;
     /** An idle reset deletes the title's story progress document. */
@@ -118,11 +125,14 @@ export const BOOTH_LIMITS = {
     idleTimeoutSeconds: { min: 30, max: 3600 },
     warningSeconds: { min: 5, max: 120 },
     pinLength: { min: 4, max: 32 },
+    /** A stand shows a handful of titles; a longer list is a mistake. */
+    queueLength: { max: 32 },
 } as const;
 
 export const DEFAULT_BOOTH_SETTINGS: BoothSettings = {
     idleTimeoutSeconds: 300,
     warningSeconds: 30,
+    queue: [],
     clearSaves: true,
     clearProgress: false,
     keepScreenAwake: true,
@@ -285,6 +295,8 @@ export type LauncherFeatures = {
     boothMode?: boolean;
     /** Whether import can switch the file, inspect a selection only, or has no picker. */
     saveImport?: "switch" | "check" | "unavailable";
+    /** Hosts that keep earlier installed versions and can switch back to one. */
+    versionRollback?: boolean;
 };
 
 export type LauncherSnapshot = {
@@ -470,6 +482,18 @@ export type GameRuntimeState = {
     windowId: number | null;
 };
 
+/**
+ * One extracted version of an installed game. Saves are shared by every version: only the
+ * program files change when a version is activated.
+ */
+export type GameVersion = {
+    installId: string;
+    version: string;
+    installedAt: string;
+    active: boolean;
+    signer: { fingerprint: string } | null;
+};
+
 export type LauncherToast = {
     kind: "info" | "success" | "error";
     message: string;
@@ -518,6 +542,10 @@ export interface LauncherApi {
     revealSave(gameId: string): Promise<Result<null>>;
     revealGameFolder(gameId: string): Promise<Result<null>>;
     revealDataFolder(): Promise<Result<null>>;
+    /** Earlier extracted versions, newest first. Present when `features.versionRollback` is set. */
+    listGameVersions?(gameId: string): Promise<Result<GameVersion[]>>;
+    /** Makes an extracted version live again. Refused while the game runs. */
+    activateGameVersion?(gameId: string, installId: string): Promise<Result<{ version: string }>>;
     openExternal(url: string): Promise<Result<null>>;
     /** Electron only; mobile hosts use their own picker and never need a dropped file's path. */
     pathForFile(file: unknown): string;

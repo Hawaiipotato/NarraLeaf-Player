@@ -100,7 +100,7 @@ describe("install and update", () => {
         expect(conflict).toBe(true);
     });
 
-    it("removes every old version directory on cleanup", async () => {
+    it("keeps the current version and its recorded history through cleanup", async () => {
         const packagePath = await buildPackage("@mewbaka/game", "1.0.0", "My Game");
         await library.installFile(packagePath, { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true });
         await library.installFile(packagePath, { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true });
@@ -108,7 +108,26 @@ describe("install and update", () => {
         const versionsDir = path.join(installed!.gameDir, "versions");
         expect(fs.readdirSync(versionsDir)).toHaveLength(2);
         library.cleanupOldVersions();
-        expect(fs.readdirSync(versionsDir)).toEqual([installed!.current.installId]);
+        const kept = library.versions("@mewbaka/game").map(version => version.installId).sort();
+        expect(fs.readdirSync(versionsDir).sort()).toEqual(kept);
+    });
+
+    it("lists earlier versions and switches back to one", async () => {
+        const first = await buildPackage("@mewbaka/game", "1.0.0", "My Game");
+        await library.installFile(first, { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true });
+        const second = await buildPackage("@mewbaka/game", "2.0.0", "My Game");
+        await library.installFile(second, { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true });
+
+        const versions = library.versions("@mewbaka/game");
+        expect(versions.map(version => version.version).sort()).toEqual(["1.0.0", "2.0.0"]);
+        expect(versions.filter(version => version.active)).toHaveLength(1);
+        expect(versions.find(version => version.active)?.version).toBe("2.0.0");
+
+        const old = versions.find(version => version.version === "1.0.0");
+        expect(old).toBeDefined();
+        expect(library.activateVersion("@mewbaka/game", old!.installId)).toEqual({ version: "1.0.0" });
+        expect(library.get("@mewbaka/game")?.manifest.version).toBe("1.0.0");
+        expect(library.versions("@mewbaka/game").find(version => version.active)?.installId).toBe(old!.installId);
     });
 
     it("refuses a package that lacks a runtime file", async () => {

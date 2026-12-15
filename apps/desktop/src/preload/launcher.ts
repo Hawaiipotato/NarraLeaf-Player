@@ -41,6 +41,8 @@ const CHANNEL = {
     revealSave: "launcher:revealSave",
     revealGameFolder: "launcher:revealGameFolder",
     revealDataFolder: "launcher:revealDataFolder",
+    listGameVersions: "launcher:listGameVersions",
+    activateGameVersion: "launcher:activateGameVersion",
     openExternal: "launcher:openExternal",
     libraryChanged: "launcher:libraryChanged",
     gameStateChanged: "launcher:gameStateChanged",
@@ -81,6 +83,9 @@ const api: LauncherApi = {
     revealSave: gameId => ipcRenderer.invoke(CHANNEL.revealSave, gameId),
     revealGameFolder: gameId => ipcRenderer.invoke(CHANNEL.revealGameFolder, gameId),
     revealDataFolder: () => ipcRenderer.invoke(CHANNEL.revealDataFolder),
+    listGameVersions: gameId => ipcRenderer.invoke(CHANNEL.listGameVersions, gameId),
+    activateGameVersion: (gameId, installId) =>
+        ipcRenderer.invoke(CHANNEL.activateGameVersion, gameId, installId),
     openExternal: url => ipcRenderer.invoke(CHANNEL.openExternal, url),
     pathForFile: file => webUtils.getPathForFile(file as File),
     onLibraryChanged: listener => subscribe<void>(CHANNEL.libraryChanged, () => listener()),
