@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import type { SaveEvidence, SaveFileState, SaveLocationReview } from "@narraleaf/player-launcher-protocol";
-import { isValidGameId, type PlayerSaveHeader, type PlayerSaveRecord } from "@narraleaf/player-protocol";
+import { isValidGameId, type PlayerSaveHeader, type PlayerSaveRecord, type PlayerSaveOperation } from "@narraleaf/player-protocol";
 import {
     buildStoredRecord,
     MAX_PERSISTENCE_VALUE_BYTES,
@@ -23,6 +23,7 @@ import {
     SaveInputError,
     type StoredSaveHeader,
 } from "./save-format";
+import { requireOperationId, StaleInstallationError, type NumberedWrite, type WriteScope, type WriteTarget } from "./save-requests";
 import { SaveOperations, type RetainedGroup, type SaveVersion, type SaveProof, type SaveOperation } from "./save-operations";
 import { SaveImportUnavailableError, SaveStoreError, saveError, restrictedStatus, storeError, type RecoveryFile, type SaveReason } from "./save-errors";
 export { SaveImportUnavailableError, SaveStoreError, type SaveStoreErrorCode } from "./save-errors";
@@ -118,7 +119,7 @@ export class SaveStore {
         private readonly installation: () => string | null = () => null,
         private readonly generation: () => number = () => 0,
         private readonly committed: () => void = () => {},
-        private readonly checkGroup: () => void = () => {},
+        private readonly checkGroup: (observe: boolean) => void = () => {},
         private readonly openElsewhere: (id: string) => boolean = () => false,
     ) {
         this.rootId = objectKey(path.dirname(filePath), true);
@@ -167,14 +168,30 @@ export class SaveStore {
         return this;
     }
 
-    private mutate<T>(write: (database: Database.Database) => T, allowCreate = true): T {
+    private mutate<T>(write: (database: Database.Database) => T, allowCreate = true,
+        target?: WriteTarget & { operationId: string }): T {
+        if (!target) return this.applyMutation(write, allowCreate);
+        const installation = this.installedVersion;
+        if (!installation) conflict();
+        requireOperationId(target.operationId);
+        try {
+            return this.operations.requests.exclusive(this.gameId, () =>
+                this.applyMutation(write, allowCreate, { ...target, gameId: this.gameId, installation }));
+        } catch (error) {
+            throw storeError(error, this.filePath);
+        }
+    }
+
+    private applyMutation<T>(write: (database: Database.Database) => T, allowCreate: boolean,
+        request?: NumberedWrite): T {
         const isNew = !this.hasSource();
         if (isNew && !allowCreate) throw new SaveStoreError("save_changed");
         let database = this.database;
         try {
             const operation = isNew ? this.operations.begin({
                 kind: "create", target: this.filePath, parent: this.rootId, version: this.version(),
-            }) : undefined;
+            }, request) : undefined;
+            if (!isNew && request) this.operations.requests.register(request);
             operation?.writing();
             if (!database) {
                 if (!isNew) validateCurrent(this.filePath, this.gameId);
@@ -241,7 +258,7 @@ export class SaveStore {
     }
 
     listHeaders(): PlayerSaveHeader[] {
-        return this.readExisting([], db => inspectSave(db, this.gameId).headers.map(headerToPublic));
+        return this.readExisting([], db => inspectSave(db, this.gameId).headers.map(headerToPublic), "game");
     }
 
     listForLauncher(): SaveListing {
@@ -251,7 +268,7 @@ export class SaveStore {
             const visible = headers.map(headerToPublic);
             if (evidence.issues.length) return { headers: visible, fileState: "incomplete", evidence, reason: inspectionFailure(result)! };
             return { headers: visible, fileState: visible.length ? "slots" : evidence.validPersistence ? "persistence" : "empty" };
-        }, true);
+        }, "diagnostics");
     }
 
     read(id: string): PlayerSaveRecord | null {
@@ -259,7 +276,7 @@ export class SaveStore {
         return this.readExisting(null, db => {
             const slot = readSlot(db, safeKey);
             return slot ? headerToSaveRecord(slot.header, slot.payload, slot.capture) : null;
-        });
+        }, "game");
     }
 
     readPreviewDataUrl(id: string): string | null {
@@ -267,7 +284,7 @@ export class SaveStore {
         return this.readExisting(null, db => {
             const capture = readSlot(db, safeKey)?.capture;
             return capture ? captureToDataUrl(capture) : null;
-        });
+        }, "game");
     }
 
     write(input: {
@@ -277,7 +294,7 @@ export class SaveStore {
         metadata: unknown;
         compatibility: unknown;
         playtimeSeconds: unknown;
-    }): void {
+    }, operationId?: string): void {
         const id = normalizeSaveId(input.id);
         const capture = parseCaptureDataUrl(input.capture);
         const user = normalizeUserMetadata(input.metadata);
@@ -316,7 +333,7 @@ export class SaveStore {
                 capture_mime: record.capture?.mime ?? null,
                 updated_at: record.updatedAtMs,
             });
-        });
+        }, true, operationId === undefined ? undefined : { operationId, kind: "slot", target: id });
     }
 
     delete(id: string): boolean {
@@ -345,15 +362,15 @@ export class SaveStore {
     }
 
     getAllPersistence(): Record<string, unknown> {
-        return this.readExisting({}, db => Object.fromEntries(readPersistence(db)));
+        return this.readExisting({}, db => Object.fromEntries(readPersistence(db)), "game");
     }
 
     getPersistence(key: string): unknown {
         const safeKey = requirePersistenceKey(key);
-        return this.readExisting(null, db => readPersistence(db, safeKey).get(safeKey) ?? null);
+        return this.readExisting(null, db => readPersistence(db, safeKey).get(safeKey) ?? null, "game");
     }
 
-    setPersistence(key: string, value: unknown): void {
+    setPersistence(key: string, value: unknown, operationId?: string): void {
         const safeKey = requirePersistenceKey(key);
         const normalized = normalizeJsonValue(value, "persistence value", MAX_PERSISTENCE_VALUE_BYTES);
         this.mutate((database) => {
@@ -361,7 +378,7 @@ export class SaveStore {
                 INSERT INTO persistence (key, value_json) VALUES (?, ?)
                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
             `).run(safeKey, JSON.stringify(normalized));
-        });
+        }, true, operationId === undefined ? undefined : { operationId, kind: "persistence", target: safeKey });
     }
 
     removePersistence(key: string): void {
@@ -475,7 +492,7 @@ export class SaveStore {
         return this.hasSource();
     }
 
-    private hasSource(): boolean {
+    private hasSource(observe = true): boolean {
         if (this.generation() !== this.rootGeneration || this.state.lifecycle !== this.lifecycle
             || this.installation() !== this.installedVersion) conflict();
         const stat = entry(this.filePath);
@@ -502,7 +519,7 @@ export class SaveStore {
             throw recoveryConflict([this.filePath, ...companions(this.filePath), ...pending.map(op => op.target),
                 ...leftovers.map(name => path.join(directory, name))], this.gameId, new Map(pending.map(op => [op.target, op])));
         }
-        this.checkGroup();
+        this.checkGroup(observe);
         if ((stat && (!stat.isFile() || stat.nlink !== 1 || !stat.size))
             || (this.database && (!stat || this.boundId !== fileId(this.filePath)))) throw recoveryConflict([this.filePath], this.gameId);
         if (stat && !this.database) {
@@ -512,15 +529,16 @@ export class SaveStore {
         return !!stat;
     }
 
-    private readExisting<T>(empty: T, read: (database: Database.Database) => T, diagnostics = false): T {
+    private readExisting<T>(empty: T, read: (database: Database.Database) => T,
+        mode: "game" | "diagnostics" | "managed" = "managed"): T {
         try {
-            if (!this.hasSource()) return empty;
+            if (!this.hasSource(mode !== "game")) return empty;
             const database = this.database ?? new Database(this.filePath, { readonly: true, fileMustExist: true });
             try {
                 // A damaged index can make COMMIT fail even after a successful table scan.
                 database.exec("BEGIN");
                 try {
-                    if (!diagnostics) verifyDatabaseIdentity(database, this.gameId);
+                    if (mode !== "diagnostics") verifyDatabaseIdentity(database, this.gameId);
                     return read(database);
                 } finally {
                     if (database.inTransaction) database.exec("ROLLBACK");
@@ -887,6 +905,60 @@ export class SaveStoreRegistry {
         this.scanRecovery();
     }
 
+    assertInstalled(scope: WriteScope) {
+        if (!scope.installation || this.installed(scope.gameId) !== scope.installation) throw new StaleInstallationError();
+    }
+
+    private request(scope: WriteScope, operationId: string) {
+        this.assertInstalled(scope);
+        return { gameId: scope.gameId, installation: scope.installation, operationId: requireOperationId(operationId) };
+    }
+
+    getWriteStatus(scope: WriteScope, operationId: string) {
+        return this.operations.requests.status(this.request(scope, operationId));
+    }
+
+    listPendingWrites(scope: WriteScope) {
+        this.assertInstalled(scope);
+        return this.operations.requests.list(scope);
+    }
+
+    closeOperation(scope: WriteScope, operationId: string) {
+        return this.operations.requests.close(this.request(scope, operationId), () => this.assertInstalled(scope));
+    }
+
+    acknowledgeWrite(scope: WriteScope, operationId: string) {
+        return this.operations.requests.acknowledge(this.request(scope, operationId), () => this.assertInstalled(scope));
+    }
+
+    getOperation(scope: WriteScope, operationId: string): PlayerSaveOperation | null {
+        const op = this.operations.requests.operation(this.request(scope, operationId));
+        if (!op) return null;
+        const phases = { registered: "INTENT", writing: "WRITING", written: "SWITCHED", synced: "SYNCED", checked: "COMPLETE" } as const;
+        return { operationId, phase: phases[op.phase], current: this.observePublication(op) };
+    }
+
+    private observePublication(op: SaveOperation): PlayerSaveOperation["current"] {
+        const file = this.filePathFor(op.version.gameId);
+        try {
+            if (op.target !== file || objectKey(this.directory, true) !== op.parent || hasCompanions(file)) return "unknown";
+            const stat = entry(file);
+            if (!stat) return "absent";
+            if (!stat.isFile() || stat.nlink !== 1) return "unknown";
+            const proof = op.proof;
+            if (!proof) return "unknown";
+            checkJournalHeader(file);
+            const before = objectKey(file);
+            const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+            try {
+                const matches = db.transaction(() => checkedManifest(db, op.version.gameId) === proof.manifest
+                    && createHash("sha256").update(db.serialize()).digest("hex") === proof.sha256)();
+                if (hasCompanions(file) || objectKey(file) !== before || objectKey(this.directory, true) !== proof.directory) return "unknown";
+                return matches && before === proof.identity ? "matches" : "changed";
+            } finally { db.close(); }
+        } catch { return "unknown"; }
+    }
+
     private review?: { id: string; expires: number; deadline: number; gameId: string; proof: string };
 
     private observeLinks(gameId: string) {
@@ -896,7 +968,7 @@ export class SaveStoreRegistry {
         if (group) this.operations.retain(group);
     }
 
-    private checkRetained(gameId: string) {
+    private checkRetained(gameId: string, observe: boolean) {
         const main = this.filePathFor(gameId);
         const backups = this.backupsDirectory;
         try {
@@ -907,7 +979,7 @@ export class SaveStoreRegistry {
             const detached = entries.filter(name => /-(journal|wal|shm)$/.test(name)
                 && backupStem(name.replace(/-(journal|wal|shm)$/, "")) === stem);
             if (detached.length) throw recoveryConflict([main, ...detached.map(name => path.join(backups, name))], gameId);
-            if (!pending && [main, ...related].some(file => migrationLink(file))) this.observeLinks(gameId);
+            if (observe && !pending && [main, ...related].some(file => migrationLink(file))) this.observeLinks(gameId);
             if (pending || related.some(file => entry(file)?.nlink !== 1 || hasCompanions(file))) throw recoveryConflict([main], gameId);
             const reviewed = this.operations.retained(this.directory, true);
             const group = reviewed.find(item => item.gameId === gameId);
@@ -1280,7 +1352,7 @@ export class SaveStoreRegistry {
             () => this.installed(gameId),
             () => this.rootGeneration,
             () => { this.activity++; },
-            () => this.checkRetained(gameId),
+            observe => this.checkRetained(gameId, observe),
             id => Array.from(this.stores.values()).some(store => store.isOpen() && fileId(store.filePath) === id),
         );
         this.stores.set(gameId, store);

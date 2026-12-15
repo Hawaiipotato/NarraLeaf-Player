@@ -409,7 +409,8 @@ async function review() {
 
 async function writeThroughHost(ok: boolean) {
     const host = new HostApi({ saves: registry } as ConstructorParameters<typeof HostApi>[0]);
-    Object.assign(controller, { hostApi: host, resolveGameSender: () => ({ context: { gameId } as GameContext }) });
+    const context = { gameId, installation: registry["installed"](gameId) } as GameContext;
+    Object.assign(controller, { hostApi: host, resolveGameSender: () => ({ context }) });
     const storage = new Map<string, string>();
     const client = createPlayerSaveClient(ipc.bridge!, gameId, {
         get length() { return storage.size; }, key: index => [...storage.keys()][index] ?? null,

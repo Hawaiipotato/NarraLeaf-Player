@@ -42,7 +42,7 @@ function makeApi() {
         removePersistence: vi.fn(),
     };
     const savesGet = vi.fn(() => store);
-    const saves = { get: savesGet } as unknown as SaveStoreRegistry;
+    const saves = { get: savesGet, assertInstalled: vi.fn() } as unknown as SaveStoreRegistry;
     const progress = {
         read: vi.fn(() => ({ outcome: "missing", document: null, error: null })),
         write: vi.fn(() => ({ outcome: "written", error: null })),
@@ -56,6 +56,7 @@ function makeApi() {
 }
 
 const context: GameContext = {
+    installation: "v1",
     gameId: manifest.gameId,
     manifest,
     installDir: "/tmp/nl/games/mewbaka__game/versions/1.0.0-test",
@@ -74,7 +75,8 @@ describe("Host API", () => {
             result: {
                 protocol: 1,
                 playerVersion: "0.1.0",
-                capabilities: expect.arrayContaining(["progress.transfer"]),
+                capabilities: expect.arrayContaining(["progress.transfer", "saves.getWriteStatus", "saves.closeOperation",
+                    "saves.acknowledgeWrite", "saves.listPendingWrites"]),
             },
         });
     });

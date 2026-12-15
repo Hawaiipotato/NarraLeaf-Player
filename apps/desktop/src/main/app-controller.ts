@@ -137,8 +137,7 @@ export class AppController {
             path.join(this.paths.dataDir, "save-operations"),
             gameId => {
                 const game = this.library.get(gameId);
-                return game ? JSON.stringify([game.installDir, game.current.installId,
-                    game.current.installedAt, game.current.version]) : null;
+                return game?.gameId === gameId ? installationOf(game) : null;
             },
             root => this.locationSetting(root),
         );
@@ -1184,6 +1183,7 @@ export class AppController {
             window.setKiosk(true);
         }
         const context: GameContext = {
+            installation: installationOf(game),
             gameId: game.gameId,
             manifest: game.manifest,
             installDir: game.installDir,
@@ -1737,4 +1737,8 @@ function parseBoothAction(value: unknown): BoothAction | null {
 
 function describeError(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+function installationOf(game: InstalledGame) {
+    return JSON.stringify([game.installDir, game.current.installId, game.current.installedAt, game.current.version]);
 }
