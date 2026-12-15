@@ -41,3 +41,63 @@ and `saves.file` alone do not guarantee receipt support. Existing calls remain v
   `response`. Each call stores a UUID and target before dispatch. Unresolved targets remain
   reserved across page loads. `client.lookup(operationId)` queries a receipt without writing.
   The client stores no payload and never resends a write.
+
+## Reconciling numbered writes
+
+These optional Host API v1 methods cover `saves.write` and `persistence.setValue` with an
+`operationId`. The ID is case-sensitive and must match `[A-Za-z0-9_.-]{1,128}` in full.
+Unnumbered calls and their replies stay unchanged. Hosts can advertise each new method in
+`capabilities` by its full method name. An unavailable method returns `unsupported`.
+Neither the protocol version nor receipt support implies these methods.
+
+| Method | JSON parameters | Successful `result` |
+|---|---|---|
+| `saves.getOperation` | `{operationId}` | Existing first-write `{operationId, phase, current, refusal?}` or `null` |
+| `saves.getWriteStatus` | `{operationId}` | `{operationId, state}` with the exact requested ID |
+| `saves.closeOperation` | `{operationId}` | Same shape, with `pending`, `ended` or `closed` |
+| `saves.listPendingWrites` | `{}` | An array of `{operationId, kind, target, state}` or `[]` |
+| `saves.acknowledgeWrite` | `{operationId}` | `null`, including repeat acknowledgements |
+
+`getOperation`, `getWriteStatus` and `listPendingWrites` are read-only. Looking up a request
+never registers, closes, acknowledges, publishes or rolls it back.
+
+- `unseen` means the host has no evidence for this ID. A delayed request can still arrive.
+- `pending` covers accepted work and any unresolved possibility of publication.
+- `ended` means processing has finished and no further commit is possible. The historical
+  outcome of an ordinary write stays unknown.
+- `closed` means the host durably barred admission of this ID before accepting the write.
+
+Scope all IDs to the authenticated game and installation across host restarts and desktop
+origin changes. Both write kinds share one ID namespace. Before accepting a numbered write,
+durably associate its ID, kind and target under the same lock as admission and close. Reject
+reused IDs with `conflict`, even for a different target or after acknowledgement. Keep the
+association available for reconciliation without recording ordinary transaction outcomes.
+
+`closeOperation` atomically checks that evidence and bars a previously unseen ID, including
+one whose request has yet to arrive. Return `closed` only after the bar is durable or already
+in force. Return `ended` for finished work and `pending` for active or unresolved work.
+Preserve accepted writes, first-write evidence, other IDs and concurrent instances. A close
+with no known target has no list entry. Its status remains queryable.
+
+List each unacknowledged association once by ID, in any order, including distinct IDs for the
+same target. States are `pending`, `ended` or `closed`. For `kind: "slot"`, `target` is the
+slot ID after ECMAScript `trim()` (1–200 UTF-16 code units, excluding `.` and `..`, slashes,
+backslashes, U+0000–001F and U+007F). For `kind: "persistence"`, use the exact key including
+whitespace (1–512 UTF-16 code units). Return only the four fields above. Keep payloads,
+installation details and storage paths out of replies and errors.
+
+A received definitive write reply can be acknowledged immediately. After a lost reply, check
+the original ID, including IDs rediscovered through the list. First-write evidence takes
+precedence. Recheck `getOperation` after a terminal status or close to catch a racing first
+write. Review the current slot or key independently. Only `acknowledgeWrite` removes a listed
+association, and only for `ended` or `closed`. It preserves the status, ID protection and
+receipt. An empty lookup, matching content, restart or timeout never clears an outstanding
+request. Keep unresolved requests for later review. These methods do not resend writes,
+clear saves, stop instances or change installations.
+
+Use `{ok:true, result}` or `{ok:false, error:{code, message, data?}}`. For the four new methods,
+reject malformed or extra parameters with `invalid_argument`. Use `conflict` for contention
+or acknowledgement of `unseen` or `pending`, `denied` for access failures, `io_error` for
+storage failures and `internal` for unexpected failures. An explicit `unsupported` permits
+legacy use without replaying the original write. Errors, missing or malformed replies
+and mismatched IDs never confirm finality or acknowledgement.
