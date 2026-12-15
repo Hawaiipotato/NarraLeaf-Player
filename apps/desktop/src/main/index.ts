@@ -23,10 +23,17 @@ import {
     type Result,
 } from "@narraleaf/player-launcher-protocol";
 import { AppController } from "./app-controller";
+import { parsePlayerCliOptions } from "./cli-options";
 import { initMainI18n, t, tn } from "./i18n";
-import { APP_DISPLAY_NAME } from "./paths";
+import { APP_DISPLAY_NAME, configurePlayerCli } from "./paths";
 
 app.setName(APP_DISPLAY_NAME);
+try {
+    configurePlayerCli(parsePlayerCliOptions(process.argv.slice(1)));
+} catch (error) {
+    dialog.showErrorBox(APP_DISPLAY_NAME, error instanceof Error ? error.message : String(error));
+    app.exit(1);
+}
 if (process.platform === "win32") {
     app.setAppUserModelId("cn.mewbaka.narraleaf.player");
 }
@@ -164,6 +171,34 @@ async function flushPendingPackages(): Promise<void> {
     active.focusLauncher();
     const reports = await active.installFromFiles(files);
     reportInstallResults(active, reports);
+    await launchInstalledPackage(active, reports);
+}
+
+/**
+ * A package that arrived from outside the launcher (file association, argv, drop) is a request
+ * to play it now, not to add it to a collection. One package: open it in the default mode.
+ */
+async function launchInstalledPackage(active: AppController, reports: InstallReport[]): Promise<void> {
+    const succeeded = reports.filter((report): report is Extract<InstallReport, { ok: true }> => report.ok);
+    if (succeeded.length !== 1) {
+        return;
+    }
+    const report = succeeded[0];
+    if (!report) {
+        return;
+    }
+    try {
+        const game = active.snapshot().games.find(entry => entry.gameId === report.gameId);
+        const result = await active.launchGame({
+            gameId: report.gameId,
+            mode: game?.effectiveLaunchMode ?? "start",
+        });
+        if (!result.ok) {
+            active.toast({ kind: "error", message: result.error.message });
+        }
+    } catch (error) {
+        active.toast({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+    }
 }
 
 function reportInstallResults(active: AppController, reports: InstallReport[]): void {
@@ -250,12 +285,14 @@ function registerIpc(active: AppController): void {
         }
         return active.installFromDialog();
     });
-    ipcMain.handle(LAUNCHER_CHANNEL.installPaths, (event: IpcMainInvokeEvent, paths: unknown) => {
+    ipcMain.handle(LAUNCHER_CHANNEL.installPaths, async (event: IpcMainInvokeEvent, paths: unknown) => {
         if (!active.isLauncherSender(event)) {
             return [];
         }
         const list = Array.isArray(paths) ? paths.filter((value): value is string => typeof value === "string") : [];
-        return active.installFromFiles(list);
+        const reports = await active.installFromFiles(list);
+        void launchInstalledPackage(active, reports);
+        return reports;
     });
     ipcMain.handle(LAUNCHER_CHANNEL.removeGame,
         resultHandler(active, (event, gameId: unknown) => active.removeGame(requireString(gameId))));
@@ -298,6 +335,11 @@ function registerIpc(active: AppController): void {
         resultHandler(active, (event, gameId: unknown) => active.revealGameFolder(requireString(gameId))));
     ipcMain.handle(LAUNCHER_CHANNEL.revealDataFolder,
         resultHandler(active, () => active.revealDataFolder()));
+    ipcMain.handle(LAUNCHER_CHANNEL.listGameVersions,
+        resultHandler(active, (event, gameId: unknown) => active.listGameVersions(requireString(gameId))));
+    ipcMain.handle(LAUNCHER_CHANNEL.activateGameVersion,
+        resultHandler(active, (event, gameId: unknown, installId: unknown) =>
+            active.activateGameVersion(requireString(gameId), requireString(installId))));
     ipcMain.handle(LAUNCHER_CHANNEL.openExternal,
         resultHandler(active, (event, url: unknown) => active.openExternal(requireString(url))));
 }

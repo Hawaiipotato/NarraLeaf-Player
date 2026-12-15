@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
+import { DEFAULT_PLAYER_CLI_OPTIONS, resolvePlayerDataDir, type PlayerCliOptions } from "./cli-options";
 import { resolveProgressDirectory } from "./progress-paths";
 
 export const APP_DISPLAY_NAME = "NarraLeaf Player";
@@ -21,20 +22,34 @@ export type PlayerPaths = {
 };
 
 let cached: PlayerPaths | null = null;
+let cliOptions: PlayerCliOptions = DEFAULT_PLAYER_CLI_OPTIONS;
+
+/** Call once from the main entry after parsing the command line. */
+export function configurePlayerCli(options: PlayerCliOptions): void {
+    cliOptions = options;
+    cached = null;
+}
 
 /**
  * Where this install keeps its data.
  *
- * Windows portable builds (an exe next to a file named `portable`, as electron-builder's portable
- * target produces) keep everything beside the executable. Everywhere else the platform's user data
- * directory is the only place a signed app bundle may write to.
+ * Portable builds keep everything beside the executable: Windows' electron-builder portable
+ * target sets `PORTABLE_EXECUTABLE_DIR`, and any platform can put a `portable` marker next to the
+ * executable. `--portable` forces the same layout without the marker; `--data-dir` and `--profile`
+ * pick a directory directly for a throwaway test session.
  */
 export function getPlayerPaths(): PlayerPaths {
     if (cached) {
         return cached;
     }
-    const portableRoot = findPortableRoot();
-    const dataDir = portableRoot ?? app.getPath("userData");
+    const portableRoot = findPortableRoot(cliOptions.portable);
+    const dataDir = resolvePlayerDataDir(cliOptions, {
+        userDataDir: app.getPath("userData"),
+        portableRoot,
+    });
+    if (cliOptions.clean) {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    }
     const gamesDir = path.join(dataDir, "games");
     const savesDir = path.join(dataDir, "saves");
     cached = {
@@ -67,13 +82,33 @@ export function getPlayerPaths(): PlayerPaths {
     return cached;
 }
 
-function findPortableRoot(): string | null {
-    if (process.platform !== "win32") {
+function findPortableRoot(force: boolean): string | null {
+    const envDir = process.env.PORTABLE_EXECUTABLE_DIR;
+    const folder = envDir || executableFolder();
+    if (!force && !envDir && !fs.existsSync(path.join(folder, "portable"))) {
         return null;
     }
-    const executableDir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath("exe"));
-    if (!process.env.PORTABLE_EXECUTABLE_DIR && !fs.existsSync(path.join(executableDir, "portable"))) {
-        return null;
+    return path.join(folder, "data");
+}
+
+/** The folder the running executable should treat as its own on every platform. */
+function executableFolder(): string {
+    const executable = app.getPath("exe");
+    if (process.platform !== "darwin") {
+        return path.dirname(executable);
     }
-    return path.join(executableDir, "data");
+    // A mac app is `<parent>/NarraLeaf Player.app/Contents/MacOS/NarraLeaf Player`: the folder
+    // holding the bundle is the one a portable copy can write beside.
+    let candidate = path.dirname(executable);
+    for (let depth = 0; depth < 5; depth += 1) {
+        if (candidate.endsWith(".app")) {
+            return path.dirname(candidate);
+        }
+        const next = path.dirname(candidate);
+        if (next === candidate) {
+            break;
+        }
+        candidate = next;
+    }
+    return path.dirname(executable);
 }

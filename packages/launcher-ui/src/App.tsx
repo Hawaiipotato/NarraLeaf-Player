@@ -528,6 +528,7 @@ export function App() {
                     canReveal={snapshot.features.revealInFileManager}
                     notify={notify}
                     onClose={() => setDialog(null)}
+                    onChanged={() => void refresh()}
                 />
             ) : null}
 
