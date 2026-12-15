@@ -32,6 +32,10 @@ mac:
 win:
   target:
     - nsis
+    - portable
+
+portable:
+  artifactName: ${productName}-${version}-portable-${arch}.${ext}
 
 linux:
   target:

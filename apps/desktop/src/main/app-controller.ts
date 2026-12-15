@@ -1109,6 +1109,25 @@ export class AppController {
             }
         });
         window.webContents.on("will-attach-webview", event => event.preventDefault());
+        if (!boothActive) {
+            // A test session can open the console and reload the page without restarting the app.
+            window.webContents.on("before-input-event", (event, input) => {
+                if (input.type !== "keyDown") {
+                    return;
+                }
+                const key = input.key.toLowerCase();
+                const modified = input.control || input.meta;
+                if (input.key === "F12" || (modified && input.shift && (key === "i" || input.code === "KeyI"))) {
+                    event.preventDefault();
+                    window.webContents.toggleDevTools();
+                    return;
+                }
+                if (input.key === "F5" || (modified && key === "r")) {
+                    event.preventDefault();
+                    window.webContents.reloadIgnoringCache();
+                }
+            });
+        }
         if (boothActive) {
             window.webContents.on("before-input-event", (event, input) => {
                 if (input.type !== "keyDown") {

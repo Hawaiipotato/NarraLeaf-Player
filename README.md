@@ -43,6 +43,15 @@ yarn dev:desktop
 
 `rebuild:native` builds `better-sqlite3` against the installed Electron ABI. Repeat it after an Electron upgrade.
 
+### Desktop command line
+
+- `--portable`: keep data in `data/` beside the executable (any platform; a `portable` file there is equivalent)
+- `--data-dir <path>`: use that directory for all Player data
+- `--profile <name>`: use an isolated test profile under the user data directory's `profiles/<name>/`
+- `--clean`: clear the directory named by `--profile` or `--data-dir` before starting
+
+A `.nlgame` passed as a command-line argument or opened from the file manager installs and opens the game in the default launch mode. In a non-booth game window, F12 or Ctrl/Cmd+Shift+I toggles DevTools; F5 or Ctrl/Cmd+R reloads the page.
+
 ```sh
 yarn build
 yarn test

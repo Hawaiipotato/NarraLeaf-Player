@@ -43,6 +43,15 @@ yarn dev:desktop
 
 `rebuild:native` 把 `better-sqlite3` 编译到当前 Electron 的 ABI；升级 Electron 后需要重新执行。
 
+### 桌面端命令行
+
+- `--portable`：把数据写到程序旁的 `data/`（任何平台；在可执行文件旁放一个 `portable` 文件等效）
+- `--data-dir <path>`：把数据放到指定目录
+- `--profile <name>`：在用户数据目录的 `profiles/<name>/` 下建独立测试档案
+- `--clean`：启动前清空 `--profile` 或 `--data-dir` 指定的目录
+
+把 `.nlgame` 作为命令行参数或双击打开时，安装成功后直接按默认启动方式进入游戏。非展台游戏窗口按 F12 或 Ctrl/Cmd+Shift+I 打开 DevTools，按 F5 或 Ctrl/Cmd+R 重新载入。
+
 ```sh
 yarn build
 yarn test
