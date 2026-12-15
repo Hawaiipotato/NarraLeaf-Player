@@ -24,6 +24,7 @@ class HostApiTest {
     private lateinit var api: HostApi
 
     private class Session(override val manifest: GameManifest, override val launchOptions: LaunchOptions = LaunchOptions("start")) : GameSession {
+        override val installId = "install"
         override val gameId: String get() = manifest.gameId
         var closed = 0
         var restarted = 0
@@ -40,7 +41,7 @@ class HostApiTest {
     fun setUp() {
         root = createTempDirectory("hostapi-kt-").toFile()
         saves = SaveStoreRegistry(File(root, "saves"), "0.1.0", BundledSQLiteDriver(), { key, _ -> key }, JvmSavePlatform(root))
-        api = HostApi(saves, File(root, "logs"), "0.1.0")
+        api = HostApi(saves, File(root, "logs"), "0.1.0") { "install" }
         session = Session(manifest())
     }
 
@@ -63,7 +64,10 @@ class HostApiTest {
         assertEquals(1, info["protocol"]!!.jsonPrimitive.content.toInt())
         assertEquals("android", info["platform"]!!.jsonPrimitive.content)
         val capabilities = info["capabilities"]!!.jsonArray.map { it.jsonPrimitive.content }
-        assertEquals(listOf("saves.file", "saves.capture", "persistence.store", "launch.quickStart"), capabilities)
+        assertEquals(listOf(
+            "saves.file", "saves.capture", "persistence.store", "launch.quickStart",
+            "saves.getWriteStatus", "saves.closeOperation", "saves.listPendingWrites", "saves.acknowledgeWrite",
+        ), capabilities)
         val withoutQuickStart = call("host.info", on = Session(manifest(quickStart = false))).result().jsonObject
         assertFalse(withoutQuickStart["capabilities"]!!.jsonArray.any { it.jsonPrimitive.content == "launch.quickStart" })
     }
@@ -111,7 +115,7 @@ class HostApiTest {
         assertEquals(JsonPrimitive(true), call("saves.write", params).result().jsonObject["written"])
         saves.closeAll()
         saves = SaveStoreRegistry(File(root, "saves"), "0.1.0", BundledSQLiteDriver(), { key, _ -> key }, JvmSavePlatform(root))
-        api = HostApi(saves, File(root, "logs"), "0.1.0")
+        api = HostApi(saves, File(root, "logs"), "0.1.0") { "install" }
         val receipt = call("saves.getOperation", lookup).result().jsonObject
         assertEquals(JsonPrimitive("COMPLETE"), receipt["phase"])
         assertEquals(JsonPrimitive("matches"), receipt["current"])
@@ -134,7 +138,7 @@ class HostApiTest {
                 override fun publish(temporary: File, sealed: FileIdentity, target: File, original: FileIdentity?) = failure
             }
             saves = SaveStoreRegistry(File(dir, "saves"), "test", BundledSQLiteDriver(), { k, _ -> k }, platform)
-            api = HostApi(saves, File(dir, "logs"), "test")
+            api = HostApi(saves, File(dir, "logs"), "test") { "install" }
             val response = call("persistence.setValue", """{"key":"k","value":1,"operationId":"a"}""")
             assertEquals(code, response.errorCode())
             assertEquals(JsonPrimitive(key), response.getValue("error").jsonObject["message"])
@@ -143,6 +147,83 @@ class HostApiTest {
             assertEquals(JsonPrimitive("RETAINED"), result["phase"])
             assertFalse(saves.fileFor(session.gameId).exists())
         }
+    }
+
+    @Test
+    fun `write recovery validates exact shapes before touching storage`() {
+        for (method in listOf("saves.getWriteStatus", "saves.closeOperation", "saves.acknowledgeWrite")) {
+            for (params in listOf(null, "null", "1", "[]", "{}", """{"operationId":"a","extra":0}""",
+                """{"operationId":null}""", """{"operationId":1}""", """{"operationId":""}""",
+                """{"operationId":" a"}""", """{"operationId":"a/b"}""", """{"operationId":"${"x".repeat(129)}"}""",
+            )) assertEquals("invalid_argument", call(method, params).errorCode())
+        }
+        for (params in listOf(null, "null", "[]", """{"installation":"b"}""")) {
+            assertEquals("invalid_argument", call("saves.listPendingWrites", params).errorCode())
+        }
+        val probe = """{"operationId":"${"A".repeat(128)}"}"""
+        assertEquals(JsonPrimitive("unseen"), call("saves.getWriteStatus", probe).result().jsonObject["state"])
+        assertTrue(call("saves.listPendingWrites", "{}").result().jsonArray.isEmpty())
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun `reopened page gets only real targets with their exact IDs and distinct kinds`() {
+        val other = Session(manifest())
+        val lookup = """{"operationId":"Op_19.A-b"}"""
+        val slot = """{"id":"\ufeff 序章 \u00a0","savedGame":{"data":"private"},"operationId":"Op_19.A-b"}"""
+        val key = """{"key":" flag ","value":false,"operationId":"ref.2"}"""
+        val late = """{"operationId":"late"}"""
+        assertEquals("conflict", call("saves.acknowledgeWrite", lookup).errorCode())
+        assertEquals(JsonPrimitive("closed"), call("saves.closeOperation", late, other).result().jsonObject["state"])
+        assertEquals(JsonNull, call("saves.acknowledgeWrite", late).result())
+        assertEquals("conflict", call("saves.write", slot.replace("Op_19.A-b", "late")).errorCode())
+        assertEquals("invalid_argument", call("saves.write", slot.replace("序章", "\\u001c序章")).errorCode())
+        assertEquals(JsonPrimitive(true), call("saves.write", slot).result().jsonObject["written"])
+        assertEquals(JsonNull, call("persistence.setValue", key, other).result())
+        val second = slot.replace("Op_19.A-b", "op_19.a-b")
+        assertEquals(JsonPrimitive(true), call("saves.write", second).result().jsonObject["written"])
+        val rows = call("saves.listPendingWrites", "{}", Session(manifest())).result().jsonArray
+        assertEquals(3, rows.size)
+        assertEquals(Json.parseToJsonElement("""[
+            {"operationId":"Op_19.A-b","kind":"slot","target":"序章","state":"ended"},
+            {"operationId":"op_19.a-b","kind":"slot","target":"序章","state":"ended"},
+            {"operationId":"ref.2","kind":"persistence","target":" flag ","state":"ended"}
+        ]""").jsonArray.toSet(), rows.toSet())
+        assertEquals(Json.parseToJsonElement("""{"operationId":"Op_19.A-b","state":"ended"}"""),
+            call("saves.closeOperation", lookup).result())
+        repeat(2) { assertEquals(JsonNull, call("saves.acknowledgeWrite", lookup, other).result()) }
+        assertEquals(2, call("saves.listPendingWrites", "{}").result().jsonArray.size)
+        assertEquals("conflict", call("persistence.setValue", key.replace("ref.2", "Op_19.A-b")).errorCode())
+        assertEquals("conflict", call("saves.write", slot).errorCode())
+        assertEquals(JsonPrimitive("COMPLETE"), call("saves.getOperation", lookup).result().jsonObject["phase"])
+        assertEquals(JsonNull, call("saves.getOperation", """{"operationId":"ref.2"}""").result())
+        assertEquals(JsonPrimitive(false), call("persistence.getValue", """{"key":" flag "}""").result())
+        assertEquals(0, session.closed + session.restarted + other.closed + other.restarted)
+    }
+
+    @Test
+    fun `a busy session cannot claim a live request and diagnostics stay local`() {
+        val query = """{"operationId":"held"}"""
+        val observer = Session(manifest())
+        val platform = object : JvmSavePlatform(root) {
+            override fun publish(temporary: File, sealed: FileIdentity, target: File, original: FileIdentity?): Publication {
+                assertEquals("conflict", call("saves.closeOperation", query, observer).errorCode())
+                assertEquals("conflict", call("saves.listPendingWrites", "{}", observer).errorCode())
+                assertEquals("conflict", call("saves.acknowledgeWrite", query, observer).errorCode())
+                return super.publish(temporary, sealed, target, original)
+            }
+        }
+        saves = SaveStoreRegistry(File(root, "saves"), "test", BundledSQLiteDriver(), { k, params -> "$k $params" }, platform)
+        api = HostApi(saves, File(root, "logs"), "test") { "install" }
+        assertEquals(JsonNull, call("persistence.setValue", """{"key":"k","value":1,"operationId":"held"}""").result())
+        assertEquals(JsonPrimitive("ended"), call("saves.closeOperation", query, observer).result().jsonObject["state"])
+        assertEquals(JsonNull, call("persistence.setValue", """{"key":"k","value":2,"operationId":"next"}""").result())
+        val journal = File(saves.fileFor(session.gameId).path + "-journal")
+        journal.writeText("retained")
+        val response = call("persistence.setValue", """{"key":"k","value":3,"operationId":"later"}""")
+        assertEquals("conflict", response.errorCode())
+        assertFalse(response.toString().contains(root.path))
+        assertEquals("retained", journal.readText())
     }
 
     @Test

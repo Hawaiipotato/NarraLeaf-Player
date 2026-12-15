@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_CREATE
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_NOFOLLOW
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READWRITE
 import androidx.sqlite.execSQL
 import java.io.File
@@ -168,19 +169,44 @@ internal class SaveCoordinator(
         return exclusive { action(it, observedMissing) }
     }
 
-    fun <T> exclusive(action: (Journal) -> T): T {
+    fun <T> exclusive(action: (Journal) -> T): T = locked { channel, checkLock ->
+        openJournal(channel, readOnly = false, checkLock).use(action)
+    }
+
+    // Install and remove share the owner lock without depending on a usable save database.
+    fun <T> changeInstallation(action: () -> T): T = locked { _, _ -> action() }
+
+    fun <T> inspect(empty: () -> T, action: (Journal) -> T): T = locked(empty) { channel, checkLock ->
+        if (entry(ledger) == null) {
+            check(channel.size() == 0L && !hasCompanions(ledger))
+            return@locked empty()
+        }
+        openJournal(channel, readOnly = true, checkLock).use { journal ->
+            val result = action(journal)
+            journal.checkLock()
+            result
+        }
+    }
+
+    private fun <T> locked(
+        empty: (() -> T)? = null,
+        action: (FileChannel, () -> Unit) -> T,
+    ): T {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         try {
             if (queue.isHeldByCurrentThread || !queue.tryLock(5, TimeUnit.SECONDS)) busy()
             try {
-                platform.checkDirectory(state)
+                if (empty == null) {
+                    platform.checkDirectory(state)
+                } else if (entry(state) == null) return empty()
                 val stateId = platform.identify(state, true)
                 if (entry(lockFile) == null) {
-                    if (entry(ledger) != null && entry(lockFile) == null) {
+                    if (empty != null && entry(ledger) == null && !hasCompanions(ledger)) return empty()
+                    if ((empty != null || entry(ledger) != null) && entry(lockFile) == null) {
                         throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveJournal"))
                     }
                     try {
-                        platform.createExclusive(lockFile)
+                        if (empty == null) platform.createExclusive(lockFile)
                     } catch (_: java.nio.file.FileAlreadyExistsException) {
                         // Another process initialized the namespace. Join its lock below.
                     }
@@ -199,8 +225,7 @@ internal class SaveCoordinator(
                                 platform.identify(lockFile).sameObject(lockId))
                         }
                         checkLock()
-                        val journal = openJournal(channel, ::checkLock)
-                        journal.use { action(it) }
+                        action(channel, ::checkLock)
                     }
                 }
             } finally {
@@ -214,10 +239,10 @@ internal class SaveCoordinator(
         }
     }
 
-    private fun openJournal(channel: FileChannel, checkLock: () -> Unit): Journal = try {
+    private fun openJournal(channel: FileChannel, readOnly: Boolean, checkLock: () -> Unit): Journal = try {
         val fresh = entry(ledger) == null
         val marker = java.nio.ByteBuffer.allocate(16)
-        if (fresh) check(channel.size() == 0L && !hasCompanions(ledger)) else {
+        if (fresh) check(!readOnly && channel.size() == 0L && !hasCompanions(ledger)) else {
             val existing = platform.identify(ledger)
             check(channel.size() == 16L && channel.read(marker) == 16)
             check(marker.getLong(0) == existing.device && marker.getLong(8) == existing.inode)
@@ -228,7 +253,11 @@ internal class SaveCoordinator(
             if (entry(rollback) != null) platform.identify(rollback)
             checkJournalHeader(ledger, messages)
         }
-        val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW or (if (fresh) SQLITE_OPEN_CREATE else 0)
+        val flags = SQLITE_OPEN_NOFOLLOW or when {
+            readOnly -> SQLITE_OPEN_READONLY
+            fresh -> SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE
+            else -> SQLITE_OPEN_READWRITE
+        }
         val db = driver.open(sqlitePath(ledger), flags)
         try {
             val id = platform.identify(ledger)
@@ -239,11 +268,18 @@ internal class SaveCoordinator(
                 transaction(db) {
                     db.execSQL("CREATE TABLE operations(id TEXT PRIMARY KEY, game TEXT, data TEXT NOT NULL, completed INTEGER)")
                     db.execSQL("CREATE TABLE generations(game TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
-                    db.execSQL("PRAGMA user_version = 1")
+                    WriteRequests.create(db)
                 }
             }
-            check(pragmaLong(db, "user_version") == 1L)
-            if (channel.size() == 0L) {
+            val version = pragmaLong(db, "user_version")
+            check(version == 1L || version == 2L)
+            if (version == 1L && !readOnly) {
+                checkLock()
+                transaction(db) { WriteRequests.create(db) }
+                platform.syncDirectory(state)
+                checkLock()
+            }
+            if (fresh) {
                 platform.syncDirectory(state)
                 marker.putLong(0, id.device).putLong(8, id.inode)
                 check(channel.write(marker) == 16)
@@ -259,7 +295,7 @@ internal class SaveCoordinator(
             throw e
         }
     } catch (e: Exception) {
-        throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveJournal"), e)
+        throw journalError(e, messages)
     }
 }
 
@@ -270,6 +306,16 @@ internal class Journal(
     val checkLock: () -> Unit,
 ) : AutoCloseable {
     override fun close() = db.close()
+
+    val requests = WriteRequests(db)
+
+    fun register(game: String, id: String, installation: String, target: WriteTarget?) = persist {
+        requests.register(game, id, installation, target)
+    }
+
+    fun acknowledge(game: String, id: String, installation: String) = persist {
+        requests.acknowledge(game, id, installation)
+    }
 
     fun pendingGames(): List<String> = buildList {
         db.prepare("SELECT DISTINCT game FROM operations WHERE completed IS NULL").use {
@@ -288,9 +334,9 @@ internal class Journal(
         }
     }
 
-    fun firstWrite(game: String, operationId: String): Operation? = records(game).singleOrNull {
+    fun firstWrite(game: String, operationId: String): Operation? = records(game).filter {
         it.purpose == Purpose.FIRST && (it.requestId == operationId || it.id == operationId)
-    }
+    }.also { check(it.size <= 1) }.singleOrNull()
 
     fun registered(name: String): Boolean = db.prepare("SELECT data FROM operations WHERE completed IS NULL").use {
         while (it.step()) {
@@ -305,8 +351,11 @@ internal class Journal(
         if (it.step()) it.getLong(0) else 0L
     }
 
+    fun finishWriter(game: String) = persist { requests.setWriter(game, null) }
+
     // Reserve before in-place commits. Gaps after rollback safely invalidate prior observations.
-    fun advance(game: String) = persist {
+    fun advance(game: String, writer: String? = null) = persist {
+        requests.setWriter(game, writer)
         db.prepare("INSERT INTO generations VALUES (?,1) ON CONFLICT(game) DO UPDATE SET revision=revision+1").use {
             it.bindText(1, game)
             it.step()
@@ -316,9 +365,11 @@ internal class Journal(
     fun record(op: Operation) = persist {
         val now = System.currentTimeMillis()
         if (op.phase == Phase.INTENT) {
-            // Keep backup receipts while their import is still awaiting review.
+            // First receipts can be queried by client ID or publication UUID.
+            // Backup receipts remain available while the import awaits review.
             db.execSQL("""
                 DELETE FROM operations WHERE completed < ${now - TimeUnit.DAYS.toMillis(7)}
+                AND json_extract(data, '$.purpose') <> 'FIRST'
                 AND game NOT IN (SELECT game FROM operations WHERE completed IS NULL)
             """.trimIndent())
         }
@@ -338,7 +389,15 @@ internal class Journal(
             platform.syncDirectory(platform.stateDirectory)
             checkLock()
         } catch (e: Exception) {
-            throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveJournal"), e)
+            throw journalError(e, messages)
         }
+    }
+}
+
+private fun journalError(error: Exception, messages: Translator): SaveStoreException {
+    val mapped = storeError(error, messages)
+    return when (mapped.code) {
+        SaveStoreErrorCode.BUSY, SaveStoreErrorCode.PERMISSION -> mapped
+        else -> SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveJournal"), error)
     }
 }

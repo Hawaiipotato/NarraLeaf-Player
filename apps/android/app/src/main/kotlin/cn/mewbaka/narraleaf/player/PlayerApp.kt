@@ -74,11 +74,11 @@ class PlayerApp : Application() {
         val data = filesDir.canonicalFile
         val paths = LauncherPaths(data, File(data, "games"), File(data, "saves"))
         messages = CatalogTranslator(loadCatalogs(), Locale.getDefault().toLanguageTag())
-        library = GameLibrary(paths.gamesDir, messages)
         saves = SaveStoreRegistry(
             paths.savesDir, BuildConfig.VERSION_NAME, BundledSQLiteDriver(),
             saveMessages(messages), AndroidSavePlatform(this),
         )
+        library = GameLibrary(paths.gamesDir, messages, saves)
         settings = SettingsStore(File(data, "launcher-settings.json"))
         service = LauncherService(
             library = library,
@@ -91,7 +91,7 @@ class PlayerApp : Application() {
             iconUrl = { gameId, variant, version -> "${LauncherAssets.ORIGIN}/icons/${encode(gameId)}/$variant?v=$version" },
             runningGameIds = { launching.toSet() + listOfNotNull(runningGameId) },
         )
-        hostApi = HostApi(saves, File(data, "logs"), BuildConfig.VERSION_NAME)
+        hostApi = HostApi(saves, File(data, "logs"), BuildConfig.VERSION_NAME, library::currentInstallation)
         // No game can be running yet, so versions an update replaced can go now.
         io.execute {
             service.recoverSavesAtStartup()

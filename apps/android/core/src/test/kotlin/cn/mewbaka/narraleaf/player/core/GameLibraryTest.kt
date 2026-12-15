@@ -1,8 +1,10 @@
 package cn.mewbaka.narraleaf.player.core
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 
 class GameLibraryTest {
     private lateinit var root: File
@@ -214,5 +217,33 @@ class GameLibraryTest {
         assertEquals("1.0.0-mi3k2x-a1b2c3", current.installId)
         assertNull(current.signer)
         assertEquals(Json.parseToJsonElement(desktop), GameLibrary.encodeCurrent(current))
+    }
+
+    @Test
+    fun `reinstall changes admission identity while concurrent pages share current installation`() {
+        val messages = Translator { key, _ -> key }
+        val saves = SaveStoreRegistry(File(root, "saves"), "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root))
+        library = GameLibrary(File(root, "games"), messages, saves)
+        val game = "@mewbaka/game"
+        fun page() = saves.forInstallation(game, library.get(game)!!.current.installId, library::currentInstallation)
+        install(pkg())
+        val a = page()
+        val b = page()
+        a.setPersistence("one", JsonPrimitive(1), "old")
+        b.closeOperation("closed")
+        assertEquals("old", b.pendingWrites().single().operationId)
+        a.setPersistence("two", JsonPrimitive(2), "also-old")
+        install(pkg())
+        val c = page()
+        assertTrue(c.pendingWrites().isEmpty())
+        assertThrows<SaveStoreException> { a.pendingWrites() }
+        assertThrows<SaveStoreException> { b.closeOperation("fresh") }
+        assertThrows<SaveStoreException> { a.setPersistence("one", JsonPrimitive(3), "fresh") }
+        assertThrows<SaveStoreException> { c.setPersistence("one", JsonPrimitive(3), "old") }
+        assertThrows<SaveStoreException> { c.setPersistence("one", JsonPrimitive(3), "closed") }
+        assertEquals(JsonPrimitive(1), c.getPersistence("one"))
+        c.setPersistence("three", JsonPrimitive(3), "fresh")
+        assertTrue(library.remove(game))
+        assertThrows<SaveStoreException> { c.acknowledgeWrite("fresh") }
     }
 }
