@@ -6,7 +6,8 @@ import { dialog, nativeTheme } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppController } from "./app-controller";
 import { initMainI18n } from "./i18n";
-import { SettingsStore } from "./state";
+import { closeCustody, createCustody, custodyName } from "./custody";
+import { SettingsStore, SettingsUnconfirmedError } from "./state";
 
 const { choose, confirm } = vi.hoisted(() => ({ choose: vi.fn(), confirm: vi.fn() }));
 vi.mock("electron", () => ({
@@ -90,6 +91,183 @@ function expectRestored(message?: string): void {
 
 describe("settings rollback notices", () => {
     afterEach(() => initMainI18n(["en"]));
+
+    function failedSave(): string[] {
+        vi.mocked(dialog.showErrorBox).mockClear();
+        let message = "";
+        try { controller.setSettings({ theme: "light" }); } catch (error) {
+            expect(error).toBeInstanceOf(SettingsUnconfirmedError);
+            message = (error as Error).message;
+        }
+        expect(message).not.toBe("");
+        expect(dialog.showErrorBox).toHaveBeenCalledTimes(1);
+        const popup = vi.mocked(dialog.showErrorBox).mock.calls[0]![1];
+        expect(message).toContain(popup.slice(popup.indexOf("\n") + 1));
+        return [message, popup];
+    }
+
+    function identityAt(file: string): string {
+        const { dev, ino, size, mtimeNs } = fs.lstatSync(file, { bigint: true });
+        return `dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs}`;
+    }
+
+    function keepPrior(): string {
+        const { linkSync, lstatSync } = fs;
+        const before = identityAt(settings);
+        let prior = "";
+        vi.spyOn(fs, "linkSync").mockImplementation((from, to) => {
+            if (to === settings && String(from).endsWith(".tmp")) throw new Error("publish refused");
+            linkSync(from, to);
+            if (to === settings && String(from).endsWith(".prior")) prior = String(from);
+        });
+        vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+            if (prior && args[0] === settings) throw new Error("restore lookup failed");
+            return lstatSync(...args);
+        });
+        for (const text of failedSave()) {
+            expect(text.indexOf("publish refused")).toBeGreaterThanOrEqual(0);
+            expect(text.indexOf("restore lookup failed")).toBeGreaterThan(text.indexOf("publish refused"));
+            expect(text).toContain(`${settings} (Current identity unknown; Identity before saving ${before}; Error: restore lookup failed)`);
+            expect(text).toContain("Current file location unknown");
+            expect(text).toContain(`${prior} (${before})`);
+            expect(text).not.toContain("Same file as");
+        }
+        vi.restoreAllMocks();
+        expect(identityAt(prior)).toBe(identityAt(settings));
+        controller = new AppController("reopened");
+        return prior;
+    }
+
+    it.each([
+        ["en", "Same file as the settings file"],
+        ["zh", "与设置文件是同一文件"],
+        ["ja", "設定ファイルと同じファイル"],
+    ])("identifies the verified prior on both blocked saves in %s", (locale, relation) => {
+        const prior = keepPrior();
+        initMainI18n([locale]);
+        const identity = identityAt(settings);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            for (const text of failedSave()) {
+                expect(text.match(/Outside link to/g)).toHaveLength(1);
+                expect(text).toContain(`${settings} (${identity})`);
+                expect(text).toContain(`${prior} (${identity}) ${relation}`);
+                expect(text).not.toContain(".held");
+            }
+            expect(fs.readFileSync(settings)).toEqual(original);
+            expect(identityAt(prior)).toBe(identity);
+            expect(fs.lstatSync(settings).nlink).toBe(2);
+            expect(fs.readdirSync(root).filter(name => name.startsWith(".cleanup-"))).toEqual([path.basename(path.dirname(prior))]);
+        }
+    });
+
+    it("identifies both current names after a failed prior release", () => {
+        const { linkSync, unlinkSync } = fs;
+        let prior = "";
+        vi.spyOn(fs, "linkSync").mockImplementation((from, to) => {
+            if (to === settings && String(from).endsWith(".tmp")) throw new Error("publish refused");
+            linkSync(from, to);
+            if (to === settings && String(from).endsWith(".prior")) prior = String(from);
+        });
+        vi.spyOn(fs, "unlinkSync").mockImplementation(name => {
+            if (name === prior) throw new Error("release refused");
+            unlinkSync(name);
+        });
+        for (const text of failedSave()) {
+            expect(text.match(/publish refused/g)).toHaveLength(1);
+            expect(text.indexOf("release refused")).toBeGreaterThan(text.indexOf("publish refused"));
+            expect(text).toContain(`${settings} (${identityAt(settings)})`);
+            expect(text).toContain(`${prior} (${identityAt(settings)}) Same file as the settings file`);
+            expect(text).not.toContain(".held");
+        }
+        expect(identityAt(prior)).toBe(identityAt(settings));
+        expect(fs.readFileSync(settings)).toEqual(original);
+    });
+
+    it("leaves the alias unknown on persistent prior lookup failure", () => {
+        const prior = keepPrior();
+        const { lstatSync } = fs;
+        vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+            if (args[0] === prior) throw new Error("prior lookup failed");
+            return lstatSync(...args);
+        });
+        for (const text of failedSave()) {
+            expect(text).toContain(`${settings} (${identityAt(settings)})`);
+            expect(text).toContain("Location of an additional hard link unknown");
+            expect(text).toContain(`Unverified link to settings ${prior} (Current identity unknown; Error: prior lookup failed)`);
+            expect(text).not.toContain(`${prior} (dev=`);
+            expect(text).not.toContain("Last known");
+            expect(text).not.toContain("Same file as");
+            expect(text).not.toContain(".held");
+        }
+    });
+
+    it("reports only the original name after releasing an unused reservation", () => {
+        const { renameSync } = fs;
+        let slot = "";
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (from !== settings) return renameSync(from, to);
+            slot = String(to);
+            throw new Error("rename refused");
+        });
+        for (const text of failedSave()) {
+            expect(text.match(/rename refused/g)).toHaveLength(1);
+            expect(text).toContain(`${settings} (${identityAt(settings)})`);
+            expect(text).not.toContain(slot);
+        }
+        expect(slot).toMatch(/\.held$/);
+        expect(fs.existsSync(slot)).toBe(false);
+        expect(fs.readFileSync(settings)).toEqual(original);
+    });
+
+    it("does not inspect unregistered directories for additional names", () => {
+        const dir = fs.mkdtempSync(path.join(root, ".cleanup-"));
+        const external = custodyName(dir, ".prior");
+        fs.linkSync(settings, external);
+        const list = vi.spyOn(fs, "readdirSync");
+        const lookup = vi.spyOn(fs, "lstatSync");
+        for (const text of failedSave()) {
+            expect(text).toContain(`Outside link to ${settings}`);
+            expect(text).toContain(`${settings} (${identityAt(settings)})`);
+            expect(text).toContain("Location of an additional hard link unknown");
+            expect(text).not.toContain(dir);
+            expect(text).not.toContain("Same file as");
+            expect(text).not.toContain(".held");
+        }
+        expect(list.mock.calls.some(([name]) => name === dir)).toBe(false);
+        expect(lookup.mock.calls.some(([name]) => name === external)).toBe(false);
+        expect(fs.readFileSync(settings)).toEqual(original);
+    });
+
+    it("reports a retained reservation separately from unrelated hard links", () => {
+        const external = path.join(source, "backup");
+        fs.linkSync(settings, external);
+        const dir = createCustody(root, "other recovery");
+        const unrelated = custodyName(dir, ".prior");
+        fs.writeFileSync(unrelated, original);
+        closeCustody(dir, "other recovery");
+        const { unlinkSync } = fs;
+        let slot = "";
+        vi.spyOn(fs, "unlinkSync").mockImplementation(name => {
+            if (!slot && String(name).endsWith(".held")) slot = String(name);
+            if (name === slot) throw new Error("release refused");
+            unlinkSync(name);
+        });
+        const list = vi.spyOn(fs, "readdirSync");
+        const lookup = vi.spyOn(fs, "lstatSync");
+        for (const text of failedSave()) {
+            expect(text).toContain(`Outside link to ${settings}; release refused`);
+            expect(text).toContain(`${slot} (${identityAt(slot)})`);
+            expect(text).toContain(`${settings} (${identityAt(settings)})`);
+            expect(text).toContain("Location of an additional hard link unknown");
+            expect(text).not.toContain("Same file as");
+            expect(text).not.toContain(external);
+            expect(text).not.toContain(unrelated);
+        }
+        expect(list.mock.calls.some(([name]) => name === source)).toBe(false);
+        expect(lookup.mock.calls.some(([name]) => name === external)).toBe(false);
+        expect(fs.lstatSync(slot).size).toBe(0);
+        expect(fs.readFileSync(settings)).toEqual(original);
+    });
 
     it.each([
         ["compound", "en", "Files kept for recovery", "", ""],

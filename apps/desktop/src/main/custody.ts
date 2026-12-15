@@ -65,22 +65,97 @@ function formatIdentity({ dev, ino, size, mtimeNs }: Identity): string {
     return `dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs}`;
 }
 
-function describe(file: string): string {
+type SettingsNotice = { file: string; previous: fs.BigIntStats | undefined };
+
+function describe(file: string, current: fs.BigIntStats): string {
+    return `${path.resolve(file)} (${formatIdentity(identity(current))})`;
+}
+
+function unknown(file: string, error: unknown, history?: string): string {
+    const details = [t("errors.currentIdentityUnknown")];
+    if (history) details.push(history);
+    details.push(String(error));
+    return `${path.resolve(file)} (${details.join("; ")})`;
+}
+
+// Shared settings are deliberately absent from the scratch deletion allowlist. Only inspect
+// prior names inside validated, preserved workspaces. A marker alone proves no file identity.
+function* priorNames(file: string, lines: string[]): Generator<string> {
     try {
-        return `${path.resolve(file)} (${formatIdentity(identity(stat(file)))})`;
-    } catch (error) {
-        const observation = inUse.get(path.dirname(file))?.observations.get(file);
-        const details = [t("errors.currentIdentityUnknown")];
-        if (observation) {
-            const label = t(observation.origin === "linkSource" ? "errors.lastKnownLinkSource" : "errors.lastKnownIdentity");
-            details.push(`${label} ${formatIdentity(observation.last)}`);
+        for (const dir of listCustody(path.dirname(file))) {
+            try {
+                const record = readRecord(dir);
+                if (record.marker.purpose !== "preserved") continue;
+                for (const name of fs.readdirSync(dir)) {
+                    if (/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.prior$/.test(name)) {
+                        checkMarker(dir, record);
+                        yield path.join(dir, name);
+                    }
+                }
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") lines.push(String(error));
+            }
         }
-        details.push(String(error));
-        return `${path.resolve(file)} (${details.join("; ")})`;
+    } catch (error) {
+        lines.push(String(error));
     }
 }
 
-export function reportRetention(file: string, reason: string): string {
+function retentionDetails(names: string[], settings?: SettingsNotice): string[] {
+    const lines: string[] = [];
+    let current: fs.BigIntStats | undefined;
+    if (settings) {
+        const { file, previous } = settings;
+        try {
+            current = stat(file);
+            lines.push(describe(file, current));
+        } catch (error) {
+            const history = previous && `${t("errors.identityBeforeSave")} ${formatIdentity(identity(previous))}`;
+            lines.push(unknown(file, error, history), t("errors.currentLocationUnknown"));
+        }
+    }
+    let missing = current?.isFile() ? current.nlink - 1n : 0n;
+    function add(file: string, candidate = false): void {
+        const observation = inUse.get(path.dirname(file))?.observations.get(file);
+        try {
+            const entry = stat(file);
+            if (current && missing > 0n && (candidate || observation) && entry.isFile() &&
+                entry.dev === current.dev && entry.ino === current.ino && entry.nlink === current.nlink &&
+                entry.size === current.size && entry.mtimeNs === current.mtimeNs) {
+                lines.push(`${describe(file, entry)} ${t("errors.sameSettingsFile")}`);
+                missing--;
+            } else if (!candidate) lines.push(describe(file, entry));
+        } catch (error) {
+            if (candidate) {
+                lines.push(`${t("errors.unverifiedSettingsLink")} ${unknown(file, error)}`);
+                return;
+            }
+            const label = t(observation?.origin === "linkSource" ? "errors.lastKnownLinkSource" : "errors.lastKnownIdentity");
+            lines.push(unknown(file, error, observation && `${label} ${formatIdentity(observation.last)}`));
+        }
+    }
+    for (const name of names) add(name);
+    if (settings && missing > 0n) {
+        for (const file of priorNames(settings.file, lines)) {
+            add(file, true);
+            if (!missing) break;
+        }
+        if (missing) lines.push(t("errors.otherLinkUnknown"));
+    }
+    return lines;
+}
+
+function sendNotice(reason: string, names: string[], settings?: SettingsNotice): string {
+    const detail = [reason, ...retentionDetails(names, settings)].join("\n");
+    try {
+        notify(detail);
+    } catch (error) {
+        console.error(detail, error);
+    }
+    return detail;
+}
+
+export function reportRetention(file: string, reason: string, settings?: SettingsNotice): string {
     const names = [file];
     try {
         if (stat(file).isDirectory() && path.basename(file).startsWith(CUSTODY_PREFIX)) {
@@ -89,13 +164,7 @@ export function reportRetention(file: string, reason: string): string {
     } catch (error) {
         reason += ` (${String(error)})`;
     }
-    const detail = [reason, ...names.map(describe)].join("\n");
-    try {
-        notify(detail);
-    } catch (error) {
-        console.error(detail, error);
-    }
-    return detail;
+    return sendNotice(reason, names, settings);
 }
 
 // Pin the marker before updating it. An interrupted write leaves an invalid marker, which
@@ -192,7 +261,7 @@ function finish(dir: string, record: RecordOnDisk): void {
     fs.rmdirSync(dir);
 }
 
-function preserve(dir: string, record: RecordOnDisk, reason: string): string {
+function preserve(dir: string, record: RecordOnDisk, reason: string, settings?: SettingsNotice): string {
     try {
         record.marker.purpose = "preserved";
         record.marker.reason = reason;
@@ -200,20 +269,20 @@ function preserve(dir: string, record: RecordOnDisk, reason: string): string {
     } catch (error) {
         reason += ` (${String(error)})`;
     }
-    return reportRetention(dir, reason);
+    return reportRetention(dir, reason, settings);
 }
 
-export function closeCustody(dir: string, reason: string): string | undefined {
+export function closeCustody(dir: string, reason: string, settings?: SettingsNotice): string | undefined {
     const record = inUse.get(dir);
     if (!record) throw new Error(`Inactive custody at ${dir}`);
     try {
         checkDirectory(dir, record.directory);
         if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
-        if (fs.readdirSync(dir).some(name => name !== MARKER)) return preserve(dir, record, reason);
+        if (fs.readdirSync(dir).some(name => name !== MARKER)) return preserve(dir, record, reason, settings);
         finish(dir, record);
-        return undefined;
+        return settings ? sendNotice(reason, [], settings) : undefined;
     } catch (error) {
-        return reportRetention(dir, `${reason} (${String(error)})`);
+        return reportRetention(dir, `${reason} (${String(error)})`, settings);
     } finally {
         inUse.delete(dir);
     }

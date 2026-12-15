@@ -215,9 +215,6 @@ export function captureFile(file: string, check: (slot: string) => void, options
         if (!errors.includes(describe(error))) errors.push(describe(error));
         if (error instanceof OutsideLinkError) {
             retention = OutsideLinkError;
-            // Not ours to remove and not ours to put back. The caller keeps the directory and says
-            // where the object is; nothing here may touch it again.
-            errors.push(`Kept at ${slot}`);
         } else {
             try {
                 const remaining = inspect(slot);

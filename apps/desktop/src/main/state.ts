@@ -310,7 +310,6 @@ function installSettings(file: string, data: string, previous: SettingsVersion |
                 releaseLinked(name, file, () => verify(name, version, 2n));
             });
         }
-        if (uncertain && fs.existsSync(file)) errors.push(reportRetention(file, errors.join("; ")));
     } finally {
         if (!installed && fd !== undefined && !temporaryExposed) {
             try {
@@ -327,8 +326,9 @@ function installSettings(file: string, data: string, previous: SettingsVersion |
                 errors.push(`Closing settings for ${file}: ${describe(error)}`);
             }
         }
-        const detail = closeCustody(custody, errors.join("; ") || `Publishing ${file}`);
-        if (detail) errors.push(detail);
+        const reason = errors.join("; ") || `Publishing ${file}`;
+        const detail = closeCustody(custody, reason, uncertain ? { file, previous: previous?.owner } : undefined);
+        if (detail) errors.splice(0, errors.length, detail);
     }
     if (uncertain) throw new SettingsUnconfirmedError(`${t("errors.settingsUnconfirmed", { file })} ${errors.join("; ")}`, conflict);
     if (!installed) throw new Error(errors.join("; "));
