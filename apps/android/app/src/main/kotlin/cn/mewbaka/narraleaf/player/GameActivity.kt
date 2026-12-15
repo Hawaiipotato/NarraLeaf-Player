@@ -68,7 +68,7 @@ class GameActivity : Activity() {
         }
         val mode = intent.getStringExtra(EXTRA_MODE)?.takeIf { it in LaunchOptions.MODES } ?: "start"
         val options = LaunchOptions(mode, intent.getStringExtra(EXTRA_SAVE_ID)?.takeIf { mode == "continue" })
-        session = Session(game.gameId, game.manifest, options)
+        session = Session(game.gameId, game.current.installId, game.manifest, options)
         val hostname = GameId.hostname(game.gameId)
         origin = "https://$hostname"
         entryUrl = "$origin/" + game.manifest.entry.split('/').joinToString("/") { PlayerApp.encode(it) }
@@ -232,6 +232,7 @@ class GameActivity : Activity() {
 
     private inner class Session(
         override val gameId: String,
+        override val installId: String,
         override val manifest: GameManifest,
         override val launchOptions: LaunchOptions,
     ) : GameSession {

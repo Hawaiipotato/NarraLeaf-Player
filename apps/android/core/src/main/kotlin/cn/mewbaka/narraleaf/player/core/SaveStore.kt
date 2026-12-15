@@ -54,6 +54,8 @@ class SaveStore(
     private val driver: BundledSQLiteDriver,
     private val messages: Translator,
     private val platform: SavePlatform,
+    private val installation: String = "local",
+    private val currentInstallation: (String) -> String? = { installation },
 ) {
     private val coordinator = SaveCoordinator(platform, driver, messages)
     private val publication = SavePublication(gameId, file, coordinator, driver, messages)
@@ -85,17 +87,26 @@ class SaveStore(
         write: (SQLiteConnection) -> T,
     ): T {
         return coordinator.mutation(file) { journal, observedMissing ->
-            reconcile(journal, writing = true)
             if (operationId != null) {
-                if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
-                if (journal.firstWrite(gameId, operationId) != null) conflict()
+                checkRequest(operationId)
+                if (journal.requests.find(gameId, operationId) != null ||
+                    journal.firstWrite(gameId, operationId) != null) conflict()
             }
+            reconcile(journal, writing = true)
             val isNew = !hasSource()
             if (isNew && absent != null) return@mutation absent()
             if (!isNew) SaveFiles.validate(file, gameId, driver, messages)
             val payloadBytes = 3L * ((slot?.savedGameJson?.length ?: 0) + (persistence?.second?.length ?: 0)) +
                 (slot?.capture?.bytes?.size ?: 0)
             publication.checkSpace(file.parentFile!!, payloadBytes)
+            if (operationId != null) {
+                val target = if (slot != null) {
+                    WriteTarget(WriteKind.SLOT, slot.header.id)
+                } else {
+                    WriteTarget(WriteKind.PERSISTENCE, checkNotNull(persistence).first)
+                }
+                journal.register(gameId, operationId, installation, target)
+            }
             val op = if (isNew) try {
                 publication.begin(journal, Purpose.FIRST, file, requestId = operationId)
             } catch (_: NameOccupied) {
@@ -106,7 +117,7 @@ class SaveStore(
                 "createdAt" to IsoTime.now(), "lastPlayerVersion" to playerVersion,
             ) else emptyMap()
             val destination = op?.work ?: file
-            if (!isNew) journal.advance(gameId)
+            if (!isNew) journal.advance(gameId, operationId)
             val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW
             val result = driver.open(sqlitePath(destination), flags).use { db ->
                 if (isNew) db.execSQL("PRAGMA journal_mode = DELETE")
@@ -136,6 +147,7 @@ class SaveStore(
                     }
                 }
             }
+            if (!isNew && operationId != null && !hasCompanions(file)) journal.finishWriter(gameId)
             if (op != null) {
                 val verified = publication.verify(journal, op, result.second)
                 try {
@@ -155,10 +167,67 @@ class SaveStore(
         }
     }
 
+    private fun checkInstallation() {
+        if (currentInstallation(gameId) != installation) denied()
+    }
+
+    private fun denied(): Nothing =
+        throw SaveStoreException(SaveStoreErrorCode.PERMISSION, messages.t("errors.noPermission"))
+
+    private fun checkRequest(id: String) {
+        if (!validOperationId(id)) throw SaveInputException("Invalid operationId")
+        checkInstallation()
+    }
+
+    // Taking the owner lock proves any earlier synchronous SQLite writer has exited.
+    // A retained SQLite file group or a first publication can still require recovery.
+    private fun state(journal: Journal, id: String): WriteState {
+        checkRequest(id)
+        val request = journal.requests.find(gameId, id)
+        if (request != null && request.installation != installation) denied()
+        val first = journal.firstWrite(gameId, id)
+        if (first?.pending == true) return WriteState.PENDING
+        if (first != null) return WriteState.ENDED
+        if (request == null) return WriteState.UNSEEN
+        if (request.destination == null) return WriteState.CLOSED
+        if (journal.requests.writer(gameId) == id && hasCompanions(file)) return WriteState.PENDING
+        return WriteState.ENDED
+    }
+
+    internal fun writeStatus(id: String): WriteState = coordinator.inspect({
+        checkRequest(id)
+        WriteState.UNSEEN
+    }) { state(it, id) }
+
+    internal fun closeOperation(id: String): WriteState = coordinator.exclusive { journal ->
+        val status = state(journal, id)
+        if (status != WriteState.UNSEEN) return@exclusive status
+        journal.register(gameId, id, installation, null)
+        WriteState.CLOSED
+    }
+
+    internal fun pendingWrites(): List<PendingWrite> = coordinator.inspect({
+        checkInstallation()
+        emptyList()
+    }) { journal ->
+        checkInstallation()
+        val pending = journal.records(gameId).filter { it.purpose == Purpose.FIRST && it.pending }
+            .mapNotNullTo(mutableSetOf()) { it.requestId }
+        journal.requests.writer(gameId)?.let { if (hasCompanions(file)) pending.add(it) }
+        journal.requests.list(gameId, installation, pending)
+    }
+
+    internal fun acknowledgeWrite(id: String): WriteState = coordinator.exclusive { journal ->
+        val status = state(journal, id)
+        if (status != WriteState.ENDED && status != WriteState.CLOSED) conflict()
+        journal.acknowledge(gameId, id, installation)
+        status
+    }
+
     fun operationResult(operationId: String): JsonObject? {
         if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
-        return coordinator.exclusive { journal ->
-            val op = journal.firstWrite(gameId, operationId) ?: return@exclusive null
+        return coordinator.inspect({ null }) { journal ->
+            val op = journal.firstWrite(gameId, operationId) ?: return@inspect null
             publication.receipt(op, operationId)
         }
     }
@@ -218,7 +287,11 @@ class SaveStore(
         nowMillis: Long = System.currentTimeMillis(),
         operationId: String? = null,
     ) {
-        val slotId = SaveFormat.normalizeSaveId(id)
+        val slotId = if (operationId == null) {
+            SaveFormat.normalizeSaveId(id)
+        } else {
+            normalizedSlot(id.asStringOrNull() ?: throw SaveInputException("Save id must be a string"))
+        }
         val parsedCapture = SaveFormat.parseCaptureDataUrl(capture)
         val user = SaveFormat.normalizeJsonValue(metadata, "metadata", SaveFormat.MAX_USER_METADATA_BYTES)
         val stamp = SaveFormat.readCompatibilityStamp(compatibility)
@@ -798,6 +871,14 @@ class SaveStoreRegistry(
         remove
     }
 
+    internal fun <T> changeInstallation(action: () -> T): T = coordinator.changeInstallation(action)
+
+    // Private recovery paths belong to the launcher. Game responses use the same localized text.
+    private val gameMessages = Translator { key, params -> messages.t(key, params - "path") }
+
+    internal fun forInstallation(gameId: String, installation: String, current: (String) -> String?) =
+        SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, gameMessages, platform, installation, current)
+
     @Synchronized
     fun get(gameId: String): SaveStore {
         stores[gameId]?.let { return it }
@@ -863,6 +944,9 @@ internal fun requireComplete(result: SaveInspection, messages: Translator) {
 
 internal fun storeError(error: Exception, messages: Translator): SaveStoreException {
     if (error is SaveStoreException) return error
+    if (error is java.nio.file.AccessDeniedException || error is SecurityException) {
+        return SaveStoreException(SaveStoreErrorCode.PERMISSION, messages.t("errors.noPermission"), error)
+    }
     // AndroidX exposes the bundled driver's result code only in the exception message.
     val reason = error.message.orEmpty()
     if (error is SQLiteException && Regex("SQLITE_(BUSY|LOCKED)|database (table |schema )?is (locked|busy)").containsMatchIn(reason)) {
