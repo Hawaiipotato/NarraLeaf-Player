@@ -50,12 +50,13 @@ it.each(["absent", "empty", "persistence", "slots"])("checks import before any w
     const initialize = vi.spyOn(SaveOperations.prototype, "initialize");
     const copy = vi.spyOn(fs, "copyFileSync");
     const mkdir = vi.spyOn(fs, "mkdirSync");
-    const reason = state === "absent" ? "save_import_atomic_create_unavailable" : "save_import_exclusive_replace_unavailable";
     for (let attempt = 0; attempt < 3; attempt++) {
         const consume = store.select("import");
-        expect(() => consume().importFrom(source)).toThrowError(expect.objectContaining({
-            code: "unsupported", reason, details: [],
-        }));
+        const { incoming, current } = consume().prepareImport(source);
+        expect(incoming).toMatchObject({ path: source, slots: 0, persistence: 0 });
+        if (state === "absent") expect(current).toBeNull();
+        else expect(current).toMatchObject({ path: store.filePath, slots: Number(state === "slots"),
+            persistence: Number(state === "persistence") });
         expect(consume).toThrowError(expect.objectContaining({ code: "conflict" }));
         expect(begin).not.toHaveBeenCalled();
         expect(initialize).not.toHaveBeenCalled();
@@ -66,7 +67,7 @@ it.each(["absent", "empty", "persistence", "slots"])("checks import before any w
         expect(store.listForLauncher()).toEqual(listing);
     }
     const previous = store.select("import");
-    expect(() => store.importFrom(source)).toThrowError(expect.objectContaining({ reason }));
+    expect(store.prepareImport(source).incoming.path).toBe(source);
     expect(previous).toThrowError(expect.objectContaining({ code: "conflict" }));
     expect(inventory()).toEqual(before);
     saves.closeAll();
@@ -86,7 +87,7 @@ it("consumes a selection even when the source requires a newer player", () => {
     expect(inventory()).toEqual(before);
 });
 
-it("creates no copies across repeated imports after cold restarts", () => {
+it("creates no copies across repeated import reviews after cold restarts", () => {
     const source = createSave(root);
     saves.get(gameId).setPersistence("score", 17);
     saves.closeAll();
@@ -94,16 +95,14 @@ it("creates no copies across repeated imports after cold restarts", () => {
     for (let attempt = 0; attempt < 3; attempt++) {
         saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
         const store = saves.get(gameId);
-        expect(() => store.select("import")().importFrom(source)).toThrowError(expect.objectContaining({
-            code: "unsupported", reason: "save_import_exclusive_replace_unavailable",
-        }));
+        expect(store.select("import")().prepareImport(source).current?.persistence).toBe(1);
         expect(store.getPersistence("score")).toBe(17);
         saves.closeAll();
         expect(inventory()).toEqual(before);
     }
 });
 
-it("diagnoses damaged main data before reporting import capability", () => {
+it("diagnoses damaged main data before offering import", () => {
     const file = createSave(root);
     const store = saves.get(gameId);
     store.setPersistence("score", 17);
@@ -116,4 +115,45 @@ it("diagnoses damaged main data before reporting import capability", () => {
     expect(consume).toThrowError(expect.objectContaining({ code: "conflict" }));
     expect(store.listForLauncher().fileState).toBe("incomplete");
     expect(inventory()).toEqual(before);
+});
+
+it("keeps a newly arrived main when publishing to an absent destination", () => {
+    const file = createSave(root);
+    const store = saves.get(gameId);
+    const { confirm } = store.prepareImport(file);
+    const link = fs.linkSync;
+    vi.spyOn(fs, "linkSync").mockImplementationOnce((candidate, destination) => {
+        fs.writeFileSync(store.filePath, "arrived", { flag: "wx" });
+        link(candidate, destination);
+    });
+    expect(confirm).toThrow();
+    expect(fs.readFileSync(store.filePath, "utf8")).toBe("arrived");
+    expect(fs.existsSync(saves.backupsDirectory)).toBe(false);
+    expect(confirm).toThrowError(expect.objectContaining({ code: "conflict" }));
+});
+
+it.each(["backup", "switch"])("retains the original across a failed %s and cold restart", phase => {
+    const file = createSave(root);
+    const source = fs.readFileSync(file);
+    const store = saves.get(gameId);
+    store.setPersistence("score", 17);
+    const original = fs.readFileSync(store.filePath);
+    const copy = fs.copyFileSync;
+    vi.spyOn(fs, "copyFileSync").mockImplementation((from, to, mode) => {
+        copy(from, to, mode);
+        if (phase === "backup" && from === store.filePath) fs.appendFileSync(to, "changed");
+    });
+    const publish = vi.spyOn(fs, "renameSync").mockImplementation(() => { throw new Error("switch failed"); });
+    expect(() => store.importFrom(file)).toThrow();
+    expect(publish).toHaveBeenCalledTimes(phase === "backup" ? 0 : 1);
+    expect(fs.readFileSync(store.filePath)).toEqual(original);
+    expect(fs.readFileSync(file)).toEqual(source);
+    const backups = fs.readdirSync(saves.backupsDirectory);
+    expect(backups).toHaveLength(1);
+    const backup = path.join(saves.backupsDirectory, backups[0]!);
+    expect(fs.statSync(backup).ino).not.toBe(fs.statSync(store.filePath).ino);
+    if (phase === "switch") expect(fs.readFileSync(backup)).toEqual(original);
+    saves.closeAll();
+    saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
+    expect(saves.get(gameId).getPersistence("score")).toBe(17);
 });

@@ -329,6 +329,10 @@ export const zh = {
         dialog: {
             exportTitle: "导出存档",
             exportFilter: "NarraLeaf 存档",
+            contents: "存档槽位 {slots} 个 · 持久数据 {keys} 项",
+            replaceSave: "要备份 {gameId} 的当前存档并替换全部槽位和持久数据吗？",
+            createSave: "要将此文件导入为 {gameId} 的主存档吗？",
+            replace: "备份并替换",
             importTitle: "导入存档",
         },
     },

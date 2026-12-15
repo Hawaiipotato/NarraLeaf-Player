@@ -178,7 +178,7 @@ export class SaveOperations {
                 const candidate = JSON.parse(row.candidate) as SaveOperation;
                 if (candidate.kind !== "candidate" || candidate.version.main !== backup.version.main
                     || candidate.version.gameId !== backup.version.gameId || candidate.id !== backup.candidateId
-                    || path.dirname(candidate.target) !== this.directory
+                    || ![this.directory, candidate.version.root].includes(path.dirname(candidate.target))
                     || !/^\.import-[a-f0-9-]+\.tmp$/.test(path.basename(candidate.target))) return [];
                 return [{ backup, candidate }];
             });

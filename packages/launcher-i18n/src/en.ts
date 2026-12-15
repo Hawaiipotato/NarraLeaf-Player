@@ -346,6 +346,10 @@ export const en = {
         dialog: {
             exportTitle: "Export saves",
             exportFilter: "NarraLeaf save file",
+            contents: "Slots: {slots} · Persistent data items: {keys}",
+            replaceSave: "Back up the current save for {gameId} and replace all slots and persistent data?",
+            createSave: "Import this file as the main save for {gameId}?",
+            replace: "Back up and replace",
             importTitle: "Import saves",
         },
     },

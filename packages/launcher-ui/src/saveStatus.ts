@@ -4,7 +4,7 @@ import type {
 } from "@narraleaf/player-launcher-protocol";
 import { t, tn } from "./i18n";
 
-/** The document picker switches saves. The desktop picker ends after source and target checks. */
+/** Use the host capability when available. Older desktop hosts only check files. */
 export function importMode({ features, platform }: Pick<LauncherSnapshot, "features" | "platform">) {
     if (features.saveImport) return features.saveImport;
     switch (platform) {

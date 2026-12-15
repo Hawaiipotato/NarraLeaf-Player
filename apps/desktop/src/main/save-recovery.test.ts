@@ -119,7 +119,7 @@ it("delivers the same recovery group through start, continue, list, location cha
     expect(error).toMatchObject({ code: "conflict", recovery });
     expect(await api.listSaves(gameId)).toEqual({ ok: false, error });
     expect(await api.resetSaveLocation()).toMatchObject({ ok: false, error: { recovery } });
-    expect(await api.getSnapshot()).toMatchObject({ features: { saveImport: "check" }, games: [
+    expect(await api.getSnapshot()).toMatchObject({ features: { saveImport: "switch" }, games: [
         { saveFilePath: main, saveStatus: { recovery, fileState: "slots" } },
     ] });
 });

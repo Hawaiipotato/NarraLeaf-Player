@@ -329,6 +329,10 @@ export const ja = {
         dialog: {
             exportTitle: "セーブをエクスポート",
             exportFilter: "NarraLeaf セーブファイル",
+            contents: "セーブスロット {slots} 件 · 永続データ {keys} 件",
+            replaceSave: "{gameId} の現在のセーブをバックアップして、すべてのスロットと永続データを置き換えますか？",
+            createSave: "このファイルを {gameId} のメインセーブとしてインポートしますか？",
+            replace: "バックアップして置き換える",
             importTitle: "セーブをインポート",
         },
     },

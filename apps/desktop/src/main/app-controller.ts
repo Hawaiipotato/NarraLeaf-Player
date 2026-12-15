@@ -285,7 +285,7 @@ export class AppController {
             games,
             layout: this.currentLayout(),
             runningGameIds: [...this.running.keys()],
-            features: { ...{ saveImport: "check" as const }, revealInFileManager: true, dragAndDrop: true, boothMode: true },
+            features: { saveImport: "switch", revealInFileManager: true, dragAndDrop: true, boothMode: true },
         };
     }
 
@@ -705,7 +705,27 @@ export class AppController {
             if (this.running.has(gameId)) {
                 return failure("conflict", t("errors.gameRunningImport"));
             }
-            return consume().importFrom(result.filePaths[0]);
+            const store = consume();
+            const { incoming, current, confirm } = store.prepareImport(result.filePaths[0]);
+            const describe = (file: typeof incoming) => [
+                file.path,
+                t("saves.dialog.contents", { slots: file.slots, keys: file.persistence }),
+                t("saves.locationReview.version", { version: file.version, sha256: file.sha256.slice(0, 16) }),
+            ].join("\n");
+            const response = await this.showMessage({
+                type: "warning", title: t("saves.dialog.importTitle"),
+                message: t(current ? "saves.dialog.replaceSave" : "saves.dialog.createSave", { gameId }),
+                detail: [t("saves.candidate"), describe(incoming), "", t("saves.main"),
+                    current ? describe(current) : `${store.filePath}\n${t("saves.fileAbsent")}`].join("\n"),
+                buttons: [t(current ? "saves.dialog.replace" : "common.import"), t("common.cancel")],
+                defaultId: 1, cancelId: 1, noLink: true,
+            });
+            if (response.response !== 0) return { ok: true, value: null };
+            if (!this.library.get(gameId)) return failure("not_found", t("errors.notInstalled"));
+            if (this.running.has(gameId)) return failure("conflict", t("errors.gameRunningImport"));
+            const summary = confirm();
+            this.notifyLibraryChanged(true);
+            return { ok: true, value: { imported: true, slotCount: summary.count } };
         } catch (error) {
             return { ok: false, error: this.saves.launcherError(error, gameId) };
         }

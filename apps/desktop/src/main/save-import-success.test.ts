@@ -13,7 +13,7 @@ import { SaveStore, SaveStoreRegistry, type SaveSummary, validateSaveFile } from
 
 vi.mock("electron", () => ({
     app: { getPath: () => os.tmpdir() },
-    dialog: { showOpenDialog: vi.fn() },
+    dialog: { showOpenDialog: vi.fn(), showMessageBox: vi.fn() },
 }));
 
 let root: string;
@@ -210,6 +210,7 @@ describe("desktop import success", () => {
             saves, library: { get: () => ({ gameId: id }) }, running: new Map(), notifyLibraryChanged,
         });
         vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [file] });
+        vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false });
         try {
             expect(await controller.importSave(id)).toEqual({ ok: true, value: { imported: true, slotCount: 2 } });
             expect(notifyLibraryChanged).toHaveBeenCalledExactlyOnceWith(true);

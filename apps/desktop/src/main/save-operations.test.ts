@@ -226,9 +226,7 @@ it("locates both the verified backup and its candidate when the main goes missin
     const history = records();
     const [, , candidate, backup] = history;
     registry = start();
-    expect(() => registry.get(game).select("import")().importFrom(selected)).toThrowError(expect.objectContaining({
-        code: "unsupported", reason: "save_import_exclusive_replace_unavailable",
-    }));
+    expect(registry.get(game).select("import")().prepareImport(selected).current?.persistence).toBe(1);
     expect(registry.get(game).getPersistence("progress")).toBe(2);
     expect(records()).toEqual(history);
     expect(fs.readdirSync(registry.backupsDirectory)).toEqual([path.basename(backup!.target)]);
