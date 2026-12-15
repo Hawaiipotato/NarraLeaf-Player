@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { admit, SaveRequests, type NumberedWrite } from "./save-requests";
 import { t } from "./i18n";
 
 export type SaveVersion = {
@@ -62,7 +63,12 @@ export class SaveOperations {
     readonly file: string;
     private identity: string | undefined;
 
+    readonly requests: SaveRequests;
+
     constructor(readonly directory: string) {
+        this.requests = new SaveRequests(directory,
+            () => !this.identity && !fs.lstatSync(this.directory, { throwIfNoEntry: false }),
+            (write, run) => this.access(write, run));
         this.file = path.join(directory, "operations.sqlite");
     }
 
@@ -197,12 +203,13 @@ export class SaveOperations {
         });
     }
 
-    begin(intent: Intent) {
+    begin(intent: Intent, request?: NumberedWrite) {
         let record: SaveOperation = { ...intent, id: randomUUID(), creator: this.creator, started: Date.now(), phase: "registered" };
-        this.access(true, db => {
+        this.access(true, db => db.transaction(() => {
+            if (request) admit(db, request, record.id);
             db.prepare("INSERT INTO operations VALUES (?, ?, ?, ?)")
                 .run(record.id, record.target, record.phase, JSON.stringify(record));
-        });
+        })());
         const advance = (update: Partial<SaveOperation>) => {
             const next = { ...record, ...update };
             this.access(true, db => {
