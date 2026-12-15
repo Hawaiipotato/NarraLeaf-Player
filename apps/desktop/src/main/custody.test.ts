@@ -38,6 +38,33 @@ function interrupted(age: number, size = 1, purpose = "transient") {
 }
 
 describe("custody lifetime", () => {
+    it("keeps identity history and lookup failures specific to each retained path", () => {
+        const dir = createCustody(root, "testing");
+        const known = custodyName(dir, ".tmp");
+        const extra = `${known}.extra`;
+        fs.writeFileSync(known, "pending");
+        const { lstatSync } = fs;
+        const prior = lstatSync(known, { bigint: true });
+        recordScratch(known, prior);
+        fs.appendFileSync(known, " edited");
+        fs.writeFileSync(extra, "untracked");
+        vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+            if (args[0] === known) throw new Error("EIO querying scratch");
+            if (args[0] === extra) throw new Error("EIO querying extra");
+            return lstatSync(...args);
+        });
+
+        const detail = closeCustody(dir, "retain");
+        expect(notify).toHaveBeenCalledWith(detail);
+        const { dev, ino, size, mtimeNs } = prior;
+        const history = `dev=${dev} ino=${ino} size=${size} mtimeNs=${mtimeNs}`;
+        const lines = detail?.split("\n").filter(line => line.startsWith(`${known} (`) || line.startsWith(`${extra} (`));
+        expect(lines?.sort()).toEqual([
+            `${known} (Current identity unknown; Last known identity ${history}; Error: EIO querying scratch)`,
+            `${extra} (Current identity unknown; Error: EIO querying extra)`,
+        ].sort());
+    });
+
     it("skips active names and never exposes them through the marker", () => {
         const dir = createCustody(root, "testing");
         const temp = custodyName(dir, ".tmp");
