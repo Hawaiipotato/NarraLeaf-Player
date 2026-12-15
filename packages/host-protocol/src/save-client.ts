@@ -93,6 +93,7 @@ export function createPlayerSaveClient(host: Pick<PlayerHostBridge, "request">, 
     return {
         write: (input: Omit<PlayerHostParams<"saves.write">, "operationId">) => start("saves.write", input.id.trim(), input),
         setValue: (key: string, value: unknown) => start("persistence.setValue", key, { key, value }),
+        hasPending: (method: SaveMethod, target: string) => storage.getItem(keyOf({ method, target })) !== null,
         lookup,
         recoverPending: () => Promise.allSettled(pending().map(recover)),
     };
