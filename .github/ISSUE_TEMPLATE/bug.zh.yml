@@ -1,0 +1,108 @@
+name: 🐛 报告 Bug
+description: 报告 NarraLeaf Player 中的问题
+title: "[Bug] "
+labels: ["bug"]
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你花时间报告问题。提交前请先搜索[已有的 Issue](https://github.com/NarraLeaf/NarraLeaf-Player/issues)
+
+        NarraLeaf Player 只运行编译后的 `.nlgame` 游戏包。Studio 编辑器本身或导出过程的问题，请到 [NarraLeaf Studio](https://github.com/NarraLeaf/NarraLeaf-Studio/issues/new/choose) 提交
+
+        **安全漏洞请勿在此公开提交**，请改用[私密漏洞报告](https://github.com/NarraLeaf/NarraLeaf-Player/security/advisories/new)
+  - type: input
+    id: version
+    attributes:
+      label: Player 版本
+      description: 在「设置 → 关于」中查看
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行平台
+      options:
+        - Windows
+        - macOS（Apple 芯片）
+        - Android
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: 系统版本
+      placeholder: "Windows 11 24H2 / macOS 26.1 / Android 15"
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及的功能
+      multiple: true
+      options:
+        - 游戏库与启动器
+        - 游戏窗口与运行时
+        - 存档与进度
+        - 游戏包安装与签名
+        - 展台模式
+        - 设置与外观
+        - Android 应用
+        - 构建与发布
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 发生了什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 出现频率
+      options:
+        - 每次都会
+        - 有时会
+        - 只出现过一次
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: |
+        桌面端：设置 → 数据 → 打开文件夹，进入其中的 `logs` 文件夹。Android：请附上相关的 `adb logcat` 输出。粘贴前请删去个人信息和未公开的游戏内容
+      render: text
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图、录屏或示例游戏包
+      description: 能复现问题的最小 `.nlgame` 游戏包可以拖到这里
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认事项
+      options:
+        - label: 我已搜索过已有的 Issue
+          required: true
+        - label: 我已在最新版本上确认过
+        - label: 我愿意提交 PR 修复
