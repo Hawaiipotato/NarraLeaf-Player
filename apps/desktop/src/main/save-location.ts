@@ -16,7 +16,9 @@ export { BACKUPS_DIR_NAME, backupsDirFor, isDirectoryAvailable } from "./save-pa
  * 1. Copy every file into the target under a hidden temporary name and check its size. Any error
  *    initiates cleanup of identified staged copies.
  * 2. Rename the temporaries into place (same volume, so each rename is atomic), restoring completed
- *    renames on failure. Recheck the originals before removal and report incomplete cleanup.
+ *    renames on failure. Once every target is committed and the originals are rechecked, source
+ *    removal is best-effort: cleanup failures stop removal and leave remaining source copies in
+ *    place without reversing the completed relocation.
  *
  * Files present in both places are conflicts. The caller picks which side wins; the other copy is
  * renamed into the target's `backups/`, so choosing wrong loses nothing.
@@ -198,17 +200,23 @@ export function relocateSaves(plan: RelocationPlan, policy: ConflictPolicy, stam
         throw error;
     }
 
-    for (const { name, identity } of plan.backups) {
-        const source = path.join(sourceBackups, name);
-        const copy = copies.get(name)!;
-        verifyBackup(copy.file, copy.identity);
-        verifyBackup(source, identity);
-        fs.unlinkSync(source);
-    }
-    for (const entry of staged) {
-        if (entry.kind === "backup") continue;
-        if (!unchanged(entry.source, originals.get(entry.source)!)) throw new Error(`Source changed: ${entry.name}`);
-        fs.unlinkSync(entry.source);
+    // Commit point: the target set is complete and every original was verified above. Cleanup
+    // failures must not make the caller keep using a partially emptied source directory.
+    try {
+        for (const { name, identity } of plan.backups) {
+            const source = path.join(sourceBackups, name);
+            const copy = copies.get(name)!;
+            verifyBackup(copy.file, copy.identity);
+            verifyBackup(source, identity);
+            fs.unlinkSync(source);
+        }
+        for (const entry of staged) {
+            if (entry.kind === "backup") continue;
+            if (!unchanged(entry.source, originals.get(entry.source)!)) throw new Error(`Source changed: ${entry.name}`);
+            fs.unlinkSync(entry.source);
+        }
+    } catch {
+        // Leave any not-yet-removed source files as copies; the completed target is authoritative.
     }
     try {
         fs.rmdirSync(sourceBackups);

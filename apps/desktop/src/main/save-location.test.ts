@@ -295,6 +295,26 @@ describe("relocateSaves", () => {
             "backups/a__one-replaced-T.nlsave": "target a",
         });
     });
+
+    it("keeps the committed target and remaining source copies when cleanup fails", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        const realUnlink = fs.unlinkSync;
+        let removals = 0;
+        vi.spyOn(fs, "unlinkSync").mockImplementation(file => {
+            removals += 1;
+            if (removals === 2) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+            realUnlink(file);
+        });
+
+        expect(relocateSaves(planRelocation(from, to), "keepTarget", "T")).toEqual({ moved: 2, conflicts: 0 });
+        expect(snapshot(to)).toEqual({
+            "a__one.nlsave": "old a",
+            "backups/": null,
+            "b__two.nlsave": "old b",
+        });
+        expect(snapshot(from)).toEqual({ "b__two.nlsave": "old b" });
+    });
 });
 
 describe("checkSaveDirectory", () => {
