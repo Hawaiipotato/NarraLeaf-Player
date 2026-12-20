@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, develop_wangzixu]
   pull_request:
   workflow_dispatch:
 

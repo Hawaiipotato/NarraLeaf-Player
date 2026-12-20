@@ -1,9 +1,9 @@
 name: Release
 
-# Cuts a downloadable GitHub Release from a version tag. Push a tag like v0.1.1
+# Cuts a downloadable GitHub Release from a version tag. Push a tag like v1.0.1
 # and the desktop installers are built for Windows x64 and macOS Apple Silicon,
 # then attached to a Release named for the tag. A version with a suffix
-# (v0.2.0-beta.1) is published as a pre-release.
+# (v1.1.0-beta.1) is published as a pre-release.
 #
 # workflow_dispatch is a dry run: there is no tag, so only the installers are
 # produced as run artifacts and no Release is published.
@@ -22,8 +22,41 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Verify release source
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - run: corepack enable
+      - run: yarn install --immutable
+
+      # The tag, root package, desktop package, workspace dependencies and
+      # Android version must describe the same release before any installer is built.
+      - name: Check release versions
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            yarn version:check --tag "${GITHUB_REF_NAME}"
+          else
+            yarn version:check
+          fi
+
+      - name: Typecheck and build
+        run: yarn typecheck
+      - name: Style ratchet
+        run: yarn style:ratchet
+      - name: Unit tests
+        run: yarn test
+
   build:
     name: Build (${{ matrix.name }})
+    needs: verify
     strategy:
       # One broken target must not hide the results of the other.
       fail-fast: false
@@ -51,17 +84,6 @@ jobs:
       - run: corepack enable
 
       - run: yarn install --immutable
-
-      # The tag, root package, desktop package, workspace dependencies and
-      # Android version must describe the same release before any installer is built.
-      - name: Check release versions
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            yarn version:check --tag "${GITHUB_REF_NAME}"
-          else
-            yarn version:check
-          fi
 
       # better-sqlite3 is a native module: install gives the Node ABI, the
       # packaged app needs Electron's.
