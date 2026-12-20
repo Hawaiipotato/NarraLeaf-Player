@@ -421,6 +421,18 @@ describe("removeStaleTemporaries", () => {
         expect(list(from)).toEqual(["a__one.nlsave", "backups"]);
         expect(list(path.join(from, "backups"))).toEqual([]);
     });
+
+    it("retains temporaries while another process holds the backups directory lock", () => {
+        write(path.join(from, ".a__one.nlsave.ab12cd34.relocating"), "partial");
+        write(path.join(from, "backups", ".x.nlsave.00000000.relocating"), "partial");
+        fs.writeFileSync(path.join(from, "backups", ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: Date.now(),
+        }));
+        removeStaleTemporaries(from);
+        expect(fs.readFileSync(path.join(from, ".a__one.nlsave.ab12cd34.relocating"), "utf8")).toBe("partial");
+        expect(fs.readFileSync(path.join(from, "backups", ".x.nlsave.00000000.relocating"), "utf8")).toBe("partial");
+        expect(fs.existsSync(path.join(from, ".nlplayer-lock"))).toBe(false);
+    });
 });
 
 describe("relocation races", () => {
@@ -725,5 +737,17 @@ describe("save cleanup", () => {
         write(file, "original");
         expect(() => captureFile(file, slot => replaceInChild(slot, "new"))).toThrow(/File changed/);
         expect(read(file)).toBe("new");
+    });
+
+    it("does not relocate saves while another process holds the source directory lock", () => {
+        const name = "a__one.nlsave";
+        write(path.join(from, name), "mine");
+        fs.writeFileSync(path.join(from, ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: Date.now(),
+        }));
+        expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T")).toThrow(/Another NarraLeaf operation/);
+        expect(read(path.join(from, name))).toBe("mine");
+        expect(fs.existsSync(path.join(to, name))).toBe(false);
+        expect(fs.existsSync(path.join(to, ".nlplayer-lock"))).toBe(false);
     });
 });

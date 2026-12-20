@@ -79,25 +79,32 @@ export function checkSaveDirectory(target: string, forbidden: readonly string[])
     if (forbidden.some(root => isWithin(target, root))) {
         return "forbidden";
     }
-    return withDirectoryLocks([target], () => {
-        const probe = path.join(target, `.nlplayer-probe-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
-        let fd: number;
-        try {
-            fd = fs.openSync(probe, "wx");
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Probe name occupied: ${probe}`);
-            return "notWritable";
-        }
-        try {
-            const owner = fs.fstatSync(fd, { bigint: true });
-            captureFile(probe, slot => {
-                if (!sameObject(slot, owner) || fs.lstatSync(slot).size !== 0) throw new Error(`Probe changed: ${probe}`);
-            }, { strictLinks: true });
-            return null;
-        } finally {
-            fs.closeSync(fd);
-        }
-    });
+    try {
+        return withDirectoryLocks([target], () => {
+            const probe = path.join(target, `.nlplayer-probe-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+            let fd: number;
+            try {
+                fd = fs.openSync(probe, "wx");
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Probe name occupied: ${probe}`);
+                return "notWritable";
+            }
+            try {
+                const owner = fs.fstatSync(fd, { bigint: true });
+                captureFile(probe, slot => {
+                    if (!sameObject(slot, owner) || fs.lstatSync(slot).size !== 0) throw new Error(`Probe changed: ${probe}`);
+                }, { strictLinks: true });
+                return null;
+            } finally {
+                fs.closeSync(fd);
+            }
+        });
+    } catch (error) {
+        if (error instanceof DirectoryLockedError) throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "notWritable";
+        throw error;
+    }
 }
 
 export function listSaveFiles(directory: string): string[] {
@@ -627,12 +634,16 @@ function describeError(error: unknown): string {
 /** Temporaries a crash left behind; removed on startup so they never look like saves. */
 export function removeStaleTemporaries(savesDir: string): void {
     const backups = backupsDirFor(savesDir);
-    const directories = isDirectoryAvailable(savesDir) ? [savesDir] : isDirectoryAvailable(backups) ? [backups] : [];
+    // Lock each existing directory explicitly: another operation can target backups/ directly.
+    const directories = [savesDir, backups].filter(directory => isDirectoryAvailable(directory));
     if (directories.length === 0) return;
     try {
         withDirectoryLocks(directories, () => removeStaleTemporariesLocked(savesDir));
     } catch (error) {
-        if (!(error instanceof DirectoryLockedError)) throw error;
+        if (!(error instanceof DirectoryLockedError)) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (!code || !["EACCES", "EPERM", "EROFS", "ENOENT"].includes(code)) throw error;
+        }
         reportRetention(savesDir, String(error));
     }
 }

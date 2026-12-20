@@ -126,23 +126,20 @@ export function withDirectoryLocks<T>(directories: readonly string[], fn: () => 
     missing.sort((a, b) => a.canonical.localeCompare(b.canonical));
     const acquired: ActiveLock[] = [];
     try {
-        for (const request of missing) acquired.push(acquire(request.directory));
-        activeLocks.push(...acquired);
-        try {
-            return fn();
-        } finally {
-            for (const lock of acquired.reverse()) {
-                try {
-                    release(lock);
-                } finally {
-                    const index = activeLocks.lastIndexOf(lock);
-                    if (index >= 0) activeLocks.splice(index, 1);
-                }
-            }
+        for (const request of missing) {
+            const lock = acquire(request.directory);
+            acquired.push(lock);
+            activeLocks.push(lock);
         }
+        return fn();
     } finally {
-        for (const lock of acquired) {
-            if (!activeLocks.includes(lock)) release(lock);
+        for (const lock of acquired.reverse()) {
+            try {
+                release(lock);
+            } finally {
+                const index = activeLocks.lastIndexOf(lock);
+                if (index >= 0) activeLocks.splice(index, 1);
+            }
         }
     }
 }

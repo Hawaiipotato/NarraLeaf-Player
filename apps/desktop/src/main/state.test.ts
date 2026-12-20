@@ -675,3 +675,17 @@ describe("settings custody under contention", () => {
         }
     });
 });
+
+describe("cooperative settings lock", () => {
+    it("refuses to publish while another process holds the settings directory lock", () => {
+        const file = path.join(dir, "settings.json");
+        const store = new SettingsStore(file);
+        store.update({ theme: "dark" });
+        const before = fs.readFileSync(file);
+        fs.writeFileSync(path.join(dir, ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: Date.now(),
+        }));
+        expect(() => store.update({ theme: "light" })).toThrow(/Another NarraLeaf operation/);
+        expect(fs.readFileSync(file)).toEqual(before);
+    });
+});
