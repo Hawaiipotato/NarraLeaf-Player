@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { t } from "./i18n";
+import { quarantineFile, restoreQuarantined } from "./safe-removal";
 
 type Identity = { dev: string; ino: string; size: string; mtimeNs: string };
 export type CustodyMarker = {
@@ -254,9 +255,23 @@ export function recordScratch(file: string, owner: fs.BigIntStats): void {
     writeMarker(dir, record);
 }
 
+function removeVerified(file: string, verify: (stat: fs.BigIntStats) => boolean, label: string): void {
+    const quarantined = quarantineFile(file);
+    if (!verify(quarantined.stat)) {
+        const restored = restoreQuarantined(quarantined);
+        throw new Error(`${label} changed at ${file}${restored ? "" : `; retained at ${quarantined.path}`}`);
+    }
+    try {
+        fs.unlinkSync(quarantined.path);
+    } catch (error) {
+        restoreQuarantined(quarantined);
+        throw error;
+    }
+}
+
 function finish(dir: string, record: RecordOnDisk): void {
     checkMarker(dir, record);
-    fs.unlinkSync(path.join(dir, MARKER));
+    removeVerified(path.join(dir, MARKER), stat => matches(stat, identity(record.stamp)), "Marker");
     checkDirectory(dir, record.directory);
     fs.rmdirSync(dir);
 }
@@ -363,17 +378,42 @@ export function sweepCustody(directory: string, now = Date.now()): { removed: st
     for (const { dir, record, size } of candidates) {
         if (now - record.marker.createdAt < CUSTODY_LIMITS.transientDays * DAY &&
             bytes <= CUSTODY_LIMITS.bytes && count <= CUSTODY_LIMITS.directories) break;
+        let moved: string | undefined;
+        let owned = false;
         try {
-            for (const name of entries(dir, record)) {
-                checkMarker(dir, record);
-                checkEntry(dir, record, name);
-                fs.unlinkSync(path.join(dir, name));
+            // Take the candidate out of the shared listing atomically, then verify the
+            // directory object and every registered entry again at the private name.
+            const target = path.join(path.dirname(dir), `${CUSTODY_PREFIX}${randomUUID()}`);
+            fs.renameSync(dir, target);
+            moved = target;
+            const directory = stat(moved);
+            if (!directory.isDirectory() || directory.dev !== record.directory.dev ||
+                directory.ino !== record.directory.ino) {
+                throw new Error(`Directory changed at ${dir}`);
             }
-            finish(dir, record);
+            owned = true;
+            for (const name of entries(moved, record)) {
+                const expected = record.marker.entries[entryKey(name)];
+                if (!expected) throw new Error(`Unrecognized file at ${path.join(moved, name)}`);
+                removeVerified(path.join(moved, name), stat => matches(stat, expected), "File");
+            }
+            finish(moved, record);
             removed.push(dir);
         } catch (error) {
-            preserved.push(dir);
-            preserve(dir, record, String(error));
+            let kept = moved ?? dir;
+            if (moved) {
+                try {
+                    if (!fs.lstatSync(dir, { throwIfNoEntry: false })) {
+                        fs.renameSync(moved, dir);
+                        kept = dir;
+                    }
+                } catch {
+                    // Keep the private name when the original cannot be restored safely.
+                }
+            }
+            preserved.push(kept);
+            if (owned || !moved) preserve(kept, record, String(error));
+            else reportRetention(kept, String(error));
         }
         bytes -= size;
         count--;

@@ -139,3 +139,87 @@ describe("custody lifetime", () => {
         },
     );
 });
+
+describe("custody removal races", () => {
+    it("preserves a directory whose entry changes while it is quarantined", () => {
+        const { dir, file } = interrupted(31 * day);
+        const rename = fs.renameSync;
+        let swapped = false;
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (!swapped && from === dir) {
+                swapped = true;
+                fs.unlinkSync(file);
+                fs.writeFileSync(file, "foreign");
+            }
+            return rename(from, to);
+        });
+
+        expect(sweepCustody(root, now)).toEqual({ removed: [], preserved: [dir] });
+        expect(swapped).toBe(true);
+        expect(readMarker(dir)?.purpose).toBe("preserved");
+        expect(fs.readFileSync(file, "utf8")).toBe("foreign");
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining(file));
+    });
+
+    it("retains an entry replaced between revalidation and removal", () => {
+        const { dir, file } = interrupted(31 * day);
+        const rename = fs.renameSync;
+        let swapped = false;
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (!swapped && String(from).endsWith("candidate.tmp")) {
+                swapped = true;
+                fs.unlinkSync(from);
+                fs.writeFileSync(from, "foreign");
+            }
+            return rename(from, to);
+        });
+
+        expect(sweepCustody(root, now)).toEqual({ removed: [], preserved: [dir] });
+        expect(swapped).toBe(true);
+        expect(readMarker(dir)?.purpose).toBe("preserved");
+        expect(fs.readFileSync(file, "utf8")).toBe("foreign");
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining(file));
+    });
+
+    it("does not delete a foreign directory substituted before quarantine", () => {
+        const { dir } = interrupted(31 * day);
+        const displaced = path.join(root, ".displaced");
+        const rename = fs.renameSync;
+        let swapped = false;
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (!swapped && from === dir) {
+                swapped = true;
+                rename(dir, displaced);
+                fs.mkdirSync(dir);
+                fs.writeFileSync(path.join(dir, "foreign"), "outside");
+            }
+            return rename(from, to);
+        });
+
+        expect(sweepCustody(root, now)).toEqual({ removed: [], preserved: [dir] });
+        expect(swapped).toBe(true);
+        expect(fs.readFileSync(path.join(dir, "foreign"), "utf8")).toBe("outside");
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining(path.join(dir, "foreign")));
+    });
+
+    it("retains a replaced marker instead of unlinking it when closing an empty custody", () => {
+        const dir = createCustody(root, "testing");
+        const marker = path.join(dir, "marker.json");
+        const rename = fs.renameSync;
+        let swapped = false;
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (!swapped && from === marker) {
+                swapped = true;
+                fs.unlinkSync(marker);
+                fs.writeFileSync(marker, "foreign");
+            }
+            return rename(from, to);
+        });
+
+        const detail = closeCustody(dir, "clean");
+        expect(swapped).toBe(true);
+        expect(detail).toContain("Marker changed");
+        expect(fs.readFileSync(marker, "utf8")).toBe("foreign");
+        expect(notify).toHaveBeenCalledWith(detail);
+    });
+});
