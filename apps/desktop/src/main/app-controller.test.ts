@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppController } from "./app-controller";
 import { initMainI18n } from "./i18n";
 import { closeCustody, createCustody, custodyName } from "./custody";
+import { SaveStore } from "./save-store";
 import { SettingsStore, SettingsUnconfirmedError } from "./state";
 
 const { choose, confirm } = vi.hoisted(() => ({ choose: vi.fn(), confirm: vi.fn() }));
@@ -1189,4 +1190,48 @@ it("pauses saves on a missing settings name before sweeping an interrupted trans
     expect(restarted.saves.isAvailable()).toBe(true);
     expect(restarted.saves.directory).toBe(source);
     expect(fs.readFileSync(prior)).toEqual(original);
+});
+
+describe("removeGame saves cleanup", () => {
+    it.each(["saves", "backups"] as const)("refuses to remove the game while another process holds the %s lock", async directory => {
+        const gameId = "@test/remove";
+        const file = path.join(source, SaveStore.fileNameFor(gameId));
+        const backups = path.join(source, "backups");
+        const store = new SaveStore(gameId, file, backups, "test");
+        store.write({
+            id: "slot-1",
+            savedGame: { chapter: 1 },
+            capture: null,
+            metadata: null,
+            compatibility: undefined,
+            playtimeSeconds: undefined,
+        });
+        const backup = path.join(backups, "test__remove-2026-12-20_00-00-00-000-abcdef.nlsave");
+        fs.copyFileSync(file, backup);
+        const locked = directory === "saves" ? source : backups;
+        const lockFile = path.join(locked, ".nlplayer-lock");
+        fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, token: "other-writer", startedAt: Date.now() }));
+        const remove = vi.spyOn(controller["library"], "remove").mockReturnValue(undefined as never);
+        vi.spyOn(controller["library"], "get").mockReturnValue({ gameId, manifest: { title: "Test" } } as never);
+        Object.assign(controller, { showMessage: vi.fn().mockResolvedValue({ response: 1 }) });
+
+        expect(await controller.removeGame(gameId)).toMatchObject({
+            ok: false, error: { code: "io_error", message: expect.stringContaining("Another NarraLeaf operation") },
+        });
+        expect(remove).not.toHaveBeenCalled();
+        expect(fs.readFileSync(file).length).toBeGreaterThan(0);
+        expect(fs.readFileSync(backup).length).toBeGreaterThan(0);
+        expect(fs.existsSync(path.join(source, ".nlplayer-lock"))).toBe(directory === "saves");
+        expect(fs.existsSync(lockFile)).toBe(true);
+
+        fs.unlinkSync(lockFile);
+        expect(await controller.removeGame(gameId)).toMatchObject({
+            ok: true, value: { removed: true, savesDeleted: true },
+        });
+        expect(remove).toHaveBeenCalledWith(gameId);
+        expect(fs.existsSync(file)).toBe(false);
+        expect(fs.existsSync(backup)).toBe(false);
+        expect(fs.existsSync(path.join(source, ".nlplayer-lock"))).toBe(false);
+        expect(fs.existsSync(path.join(backups, ".nlplayer-lock"))).toBe(false);
+    });
 });

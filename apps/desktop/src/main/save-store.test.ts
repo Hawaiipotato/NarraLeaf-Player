@@ -343,3 +343,81 @@ describe("exportTo", () => {
         store.close();
     });
 });
+
+describe("cooperative directory locks", () => {
+    function externalLock(directory: string): void {
+        fs.writeFileSync(path.join(directory, ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: Date.now(),
+        }));
+    }
+
+    const writeInput = {
+        id: "slot-1",
+        savedGame: { meta: { lastSentence: "Hello" } },
+        capture: null,
+        metadata: null,
+        compatibility: undefined,
+        playtimeSeconds: undefined,
+    };
+
+    it("refuses to open a save while another process holds the saves directory lock", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        externalLock(root);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.open()).toThrow(/Another NarraLeaf operation/);
+        expect(fs.existsSync(file)).toBe(false);
+        expect(fs.existsSync(path.join(backupsDir, ".nlplayer-lock"))).toBe(false);
+    });
+
+    it("refuses writes while another process holds the backups directory lock and releases its partial locks", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        externalLock(backupsDir);
+        expect(() => store.write({ ...writeInput, id: "slot-2" })).toThrow(/Another NarraLeaf operation/);
+        expect(fs.existsSync(path.join(root, ".nlplayer-lock"))).toBe(false);
+        fs.unlinkSync(path.join(backupsDir, ".nlplayer-lock"));
+        expect(store.listHeaders().map(header => header.id)).toEqual(["slot-1"]);
+    });
+
+    it("refuses import while locked and leaves the live save intact", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const before = fs.readFileSync(file);
+        const candidate = createSave();
+        externalLock(root);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.importFrom(candidate)).toThrow(/Another NarraLeaf operation/);
+        expect(fs.readFileSync(file).equals(before)).toBe(true);
+        expect(fs.readdirSync(root).filter(name => name.startsWith(".import-"))).toEqual([]);
+    });
+
+    it("locks export destinations and preserves an existing destination on contention", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const exportDir = path.join(root, "exports");
+        fs.mkdirSync(exportDir);
+        const destination = path.join(exportDir, "export.nlsave");
+        fs.writeFileSync(destination, "existing");
+        externalLock(exportDir);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.exportTo(destination)).toThrow(/Another NarraLeaf operation/);
+        expect(fs.readFileSync(destination, "utf8")).toBe("existing");
+        expect(fs.existsSync(path.join(root, ".nlplayer-lock"))).toBe(false);
+        expect(fs.existsSync(path.join(backupsDir, ".nlplayer-lock"))).toBe(false);
+        fs.unlinkSync(path.join(exportDir, ".nlplayer-lock"));
+        expect(() => store.exportTo(destination)).not.toThrow();
+        expect(isBackupOfGame(destination, gameId)).toBe(true);
+    });
+
+    it("leaves no lock files after normal operations", () => {
+        writeSave(gameId);
+        const store = new SaveStore(gameId, path.join(root, SaveStore.fileNameFor(gameId)), backupsDir, "0.0.0-test");
+        store.write(writeInput);
+        store.setPersistence("seen", true);
+        store.summary();
+        store.exportTo(path.join(root, "export.nlsave"));
+        expect(fs.existsSync(path.join(root, ".nlplayer-lock"))).toBe(false);
+        expect(fs.existsSync(path.join(backupsDir, ".nlplayer-lock"))).toBe(false);
+    });
+});

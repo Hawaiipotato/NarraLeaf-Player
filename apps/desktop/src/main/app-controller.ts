@@ -39,6 +39,7 @@ import { PLAYER_HOST_API_VERSION } from "@narraleaf/player-protocol";
 import { GameLibrary, gameStorageKey, toLauncherError, type InstalledGame, type InstallPrompts } from "./library";
 import { getPlayerPaths, type PlayerPaths } from "./paths";
 import { onRetention } from "./custody";
+import { DirectoryLockedError, removeUnderCooperativeLock, withDirectoryLocks } from "./directory-lock";
 import { LibraryStateStore, SettingsCommittedError, SettingsStore, SettingsUnconfirmedError } from "./state";
 import { SaveStoreRegistry, SaveStoreError, isBackupOfGame } from "./save-store";
 import { GameContentServer } from "./game-server";
@@ -50,6 +51,7 @@ import { isValidBoothPin } from "./booth-pin";
 import { mergeBoothSettings } from "./booth-settings";
 import {
     checkSaveDirectory,
+    isDirectoryAvailable,
     planRelocation,
     relocateSaves,
     removeStaleTemporaries,
@@ -384,31 +386,47 @@ export class AppController {
         }
         const deleteSaves = response.response === 1;
         if (deleteSaves && !this.saves.confirmDirectory()) return failure("io_error", this.settingsStore.pauseReason());
-        this.closeGameWindow(gameId);
+        const savePath = deleteSaves ? this.saves.filePathFor(gameId) : "";
+        const backupsDirectory = deleteSaves ? this.saves.backupsDirectory : "";
+        const directories = deleteSaves
+            ? [path.dirname(savePath), backupsDirectory].filter(isDirectoryAvailable)
+            : [];
+        let removed = false;
+        let savesDeleted = false;
         try {
-            this.library.remove(gameId);
+            withDirectoryLocks(directories, () => {
+                this.closeGameWindow(gameId);
+                this.library.remove(gameId);
+                removed = true;
+                if (!deleteSaves) return;
+                this.saves.close(gameId);
+                if (fs.lstatSync(savePath, { throwIfNoEntry: false })) {
+                    removeUnderCooperativeLock(savePath);
+                }
+                if (isDirectoryAvailable(backupsDirectory)) {
+                    for (const entry of fs.readdirSync(backupsDirectory)) {
+                        const backup = path.join(backupsDirectory, entry);
+                        if (isBackupOfGame(backup, gameId) && fs.lstatSync(backup, { throwIfNoEntry: false })) {
+                            removeUnderCooperativeLock(backup);
+                        }
+                    }
+                }
+                savesDeleted = true;
+            });
         } catch (error) {
+            if (removed) {
+                this.libraryState.forget(gameId);
+                this.persistLayout();
+                this.notifyLibraryChanged(true);
+                return failure("io_error", error instanceof Error ? error.message : t("errors.removeFailed"));
+            }
+            if (error instanceof DirectoryLockedError) {
+                return failure("io_error", error.message);
+            }
             return { ok: false, error: toLauncherError(error, t("errors.removeFailed")) };
         }
         this.libraryState.forget(gameId);
         this.persistLayout();
-        let savesDeleted = false;
-        if (deleteSaves) {
-            this.saves.close(gameId);
-            const savePath = this.saves.filePathFor(gameId);
-            fs.rmSync(savePath, { force: true });
-            try {
-                for (const entry of fs.readdirSync(this.saves.backupsDirectory)) {
-                    const backup = path.join(this.saves.backupsDirectory, entry);
-                    if (isBackupOfGame(backup, gameId)) {
-                        fs.rmSync(backup, { force: true });
-                    }
-                }
-            } catch {
-                // No backups directory yet.
-            }
-            savesDeleted = true;
-        }
         this.notifyLibraryChanged(true);
         return { ok: true, value: { removed: true, savesDeleted } };
     }
