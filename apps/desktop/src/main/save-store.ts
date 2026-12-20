@@ -83,7 +83,7 @@ export class SaveStore {
             database.pragma("journal_mode = DELETE");
             database.pragma("synchronous = NORMAL");
             database.pragma("foreign_keys = ON");
-            if (isNew || isEmptyDatabase(database)) {
+            if (isNew) {
                 database.pragma(`application_id = ${SAVE_APPLICATION_ID}`);
                 database.pragma(`user_version = ${SAVE_SCHEMA_VERSION}`);
                 initializeSchema(database);
@@ -503,13 +503,6 @@ function initializeSchema(database: Database.Database): void {
             value_json TEXT NOT NULL
         );
     `);
-}
-
-function isEmptyDatabase(database: Database.Database): boolean {
-    const row = database.prepare(
-        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-    ).get() as { count: number };
-    return row.count === 0;
 }
 
 function verifyDatabaseIdentity(database: Database.Database, gameId: string): void {
