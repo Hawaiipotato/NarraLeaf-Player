@@ -165,6 +165,29 @@ class SaveStoreTest {
     }
 
     @Test
+    fun `imports over a damaged live save and quarantines the original`() {
+        val seed = SaveStoreRegistry(File(root, "seed"), "test", driver, messages)
+        val imported = File(root, "replacement.nlsave").also { destination ->
+            val source = seed.get(gameId)
+            source.writeSlot("slot-1", """{"v":"recovered"}""", 1_000)
+            source.exportTo(destination)
+        }
+        seed.closeAll()
+
+        val brokenBytes = "truncated sqlite save".toByteArray()
+        val live = registry.fileFor(gameId)
+        live.parentFile.mkdirs()
+        live.writeBytes(brokenBytes)
+
+        val summary = registry.importFrom(gameId, imported)
+        assertEquals(1, summary.count)
+        assertEquals(json("""{"v":"recovered"}"""), registry.get(gameId).read("slot-1")!!["savedGame"])
+        val quarantined = registry.backupsDirectory.listFiles()!!.single { it.name.endsWith(".corrupt") }
+        assertTrue(brokenBytes.contentEquals(quarantined.readBytes()))
+        assertFalse(registry.directory.listFiles()!!.any { it.name.startsWith(".import-") || ".old-" in it.name })
+    }
+
+    @Test
     fun `refuses to import another game's save, a non-save and a damaged save`() {
         val other = SaveStoreRegistry(File(root, "other"), "test", driver, messages).get("@someone/else")
         other.writeSlot("x", "{}", 1)

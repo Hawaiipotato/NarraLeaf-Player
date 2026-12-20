@@ -212,7 +212,7 @@ class LauncherService(
             return fail("conflict", messages.t("errors.gameRunningImport"))
         }
         return guarded {
-            val summary = saves.get(gameId).importFrom(source)
+            val summary = saves.importFrom(gameId, source)
             ok(
                 buildJsonObject {
                     put("imported", JsonPrimitive(true))
