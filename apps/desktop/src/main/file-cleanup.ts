@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { closeCustody, createCustody, custodyName, recordScratch, rememberForNotice, reportRetention } from "./custody";
-import { quarantineFile, restoreQuarantined, sameFileVersion } from "./safe-removal";
+import { removeUnderCooperativeLock, withDirectoryLocks } from "./directory-lock";
+import { quarantineFile, restoreQuarantined, sameFileVersion, type QuarantinedFile } from "./safe-removal";
 
 function describe(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -32,10 +33,21 @@ export class RetainedFileError extends Error {}
  */
 export class OutsideLinkError extends Error {}
 
+function rescueLastLink(fd: number, directory: string): string | undefined {
+    if (fs.fstatSync(fd, { bigint: true }).nlink !== 0n) return undefined;
+    const rescued = custodyName(directory, ".retained");
+    fs.writeFileSync(rescued, fs.readFileSync(fd), { flag: "wx", mode: 0o600 });
+    return rescued;
+}
+
 // Keep a reader until the last link has gone. A writer may still have the inode open.
 // With `strictLinks` the object must carry exactly the names this capture made: an operation that
 // owns every name of its object (the settings publish) asks for it, one that also links the object
 // elsewhere (a save relocation) does not.
+//
+// Callers must hold the cooperating directory lock (or run inside captureFile/releaseLinked).
+// Quarantining first moves the known name out of reach; verification and the final unlink both
+// happen under that lock, while identity mismatches and restore failures retain every object.
 function release(slot: string, guard: () => void, check: () => void, expectedLinks?: number): void {
     const fd = fs.openSync(slot, "r");
     try {
@@ -47,34 +59,56 @@ function release(slot: string, guard: () => void, check: () => void, expectedLin
         if (expectedLinks !== undefined && (before.nlink !== BigInt(expectedLinks) || current.nlink !== before.nlink)) {
             throw new OutsideLinkError(`Outside link to ${slot}: ${before.nlink} links, this operation made ${expectedLinks}`);
         }
-        // Rename first so a writer replacing the known name is quarantined and inspected,
-        // never passed to unlink under the name we checked earlier.
-        const quarantined = quarantineFile(slot);
+        let quarantined: QuarantinedFile;
+        try {
+            // Rename first so a writer replacing the known name is quarantined and inspected,
+            // never passed to unlink under the name we checked earlier.
+            quarantined = quarantineFile(slot);
+        } catch (error) {
+            const rescued = rescueLastLink(fd, path.dirname(slot));
+            if (rescued) throw new RetainedFileError(`${describe(error)}; recovered data at ${rescued}`);
+            throw error;
+        }
         if (!sameFileVersion(quarantined.stat, before)) {
-            throw new RetainedFileError(`File changed at ${slot}; retained at ${quarantined.path}`);
+            const rescued = rescueLastLink(fd, path.dirname(slot));
+            throw new RetainedFileError(`File changed at ${slot}${rescued ? `; recovered data at ${rescued}` : ""}; retained at ${quarantined.path}`);
         }
         if (expectedLinks !== undefined && quarantined.stat.nlink !== before.nlink) {
-            throw new OutsideLinkError(`Outside link to ${slot}: ${quarantined.stat.nlink} links, this operation made ${expectedLinks}`);
+            throw new OutsideLinkError(`Outside link to ${slot}: ${quarantined.stat.nlink} links, this operation made ${expectedLinks}; retained at ${quarantined.path}`);
         }
         let failure: unknown;
+        let restoreFailure: string | undefined;
         try {
-            fs.unlinkSync(quarantined.path);
+            removeUnderCooperativeLock(quarantined.path);
         } catch (error) {
             failure = error;
+            if (inspect(quarantined.path)) {
+                try {
+                    if (!restoreQuarantined(quarantined)) {
+                        restoreFailure = `original name ${slot} is occupied; retained at ${quarantined.path}`;
+                    }
+                } catch (restoreError) {
+                    restoreFailure = `restore failed: ${describe(restoreError)}; retained at ${quarantined.path}`;
+                }
+            }
         }
-        if (failure) {
-            restoreQuarantined(quarantined);
-            throw failure;
-        }
+        if (restoreFailure) throw new RetainedFileError(`${describe(failure)}; ${restoreFailure}`);
         const after = fs.fstatSync(fd, { bigint: true });
         if (after.nlink === 0n && (before.nlink > 1n || after.size !== before.size || after.mtimeNs !== before.mtimeNs)) {
             const rescued = custodyName(path.dirname(slot), ".retained");
             fs.writeFileSync(rescued, fs.readFileSync(fd), { flag: "wx", mode: 0o600 });
             throw new Error(`File changed during cleanup. Recovered data at ${rescued}`);
         }
+        if (failure) throw failure;
         guard();
         if (inspect(slot) || after.nlink !== before.nlink - 1n) {
-            if (after.nlink === before.nlink && inspect(quarantined.path)) restoreQuarantined(quarantined);
+            if (after.nlink === before.nlink && inspect(quarantined.path)) {
+                try {
+                    if (!restoreQuarantined(quarantined)) throw new Error(`original name ${slot} is occupied`);
+                } catch (restoreError) {
+                    throw new RetainedFileError(`Unexpected removal at ${slot}; ${describe(restoreError)}; retained at ${quarantined.path}`);
+                }
+            }
             throw new Error(`Unexpected removal at ${slot}`);
         }
     } finally {
@@ -84,11 +118,13 @@ function release(slot: string, guard: () => void, check: () => void, expectedLin
 
 /** Release a private name only while its published peer still holds the same file. */
 export function releaseLinked(file: string, peer: string, check: () => void): void {
-    const owner = fs.lstatSync(file, { bigint: true });
-    release(file, () => requireObject(peer, owner), () => {
-        requireObject(file, owner);
-        check();
-    }, 2);
+    withDirectoryLocks([path.dirname(file), path.dirname(peer)], () => {
+        const owner = fs.lstatSync(file, { bigint: true });
+        release(file, () => requireObject(peer, owner), () => {
+            requireObject(file, owner);
+            check();
+        }, 2);
+    });
 }
 
 type CaptureOptions = {
@@ -108,10 +144,16 @@ type CaptureOptions = {
 /** Take the current entry off a shared name, then decide what to keep using the captured object.
  * Shared destinations, including rollback, are published exclusively. Only a fresh reservation
  * inside the per-operation directory is replaced. Restrict enumeration while it is in use.
- * The final rename and unlink require exclusive access to the internal names. A process
- * with the same account can still change permissions or replace an entry during a syscall.
+ * The transaction runs under the cooperative directory lock; destructive removals go through
+ * removeUnderCooperativeLock. Processes that ignore the lock are outside that guarantee.
  */
 export function captureFile(file: string, check: (slot: string) => void, options: CaptureOptions = {}): void {
+    const directories = [path.dirname(file)];
+    if (options.custody) directories.push(path.dirname(options.custody));
+    withDirectoryLocks(directories, () => captureFileLocked(file, check, options));
+}
+
+function captureFileLocked(file: string, check: (slot: string) => void, options: CaptureOptions): void {
     const ownsDirectory = options.custody === undefined;
     const directory = options.custody ?? createCustody(path.dirname(file), `capture ${path.basename(file)}`);
     const suffix = options.destination?.endsWith(".recovery") ? ".recovery" : ".held";

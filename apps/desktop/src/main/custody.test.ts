@@ -177,8 +177,11 @@ describe("custody removal races", () => {
         expect(sweepCustody(root, now)).toEqual({ removed: [], preserved: [dir] });
         expect(swapped).toBe(true);
         expect(readMarker(dir)?.purpose).toBe("preserved");
-        expect(fs.readFileSync(file, "utf8")).toBe("foreign");
-        expect(notify).toHaveBeenCalledWith(expect.stringContaining(file));
+        const retained = fs.readdirSync(dir).map(name => path.join(dir, name))
+            .find(candidate => fs.statSync(candidate).isFile() && fs.readFileSync(candidate, "utf8") === "foreign");
+        expect(retained).toBeDefined();
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining(retained!));
+        expect(fs.existsSync(file)).toBe(false);
     });
 
     it("does not delete a foreign directory substituted before quarantine", () => {
@@ -219,7 +222,37 @@ describe("custody removal races", () => {
         const detail = closeCustody(dir, "clean");
         expect(swapped).toBe(true);
         expect(detail).toContain("Marker changed");
-        expect(fs.readFileSync(marker, "utf8")).toBe("foreign");
+        const retained = fs.readdirSync(dir).map(name => path.join(dir, name))
+            .find(candidate => fs.statSync(candidate).isFile() && fs.readFileSync(candidate, "utf8") === "foreign");
+        expect(retained).toBeDefined();
+        expect(detail).toContain(retained!);
         expect(notify).toHaveBeenCalledWith(detail);
+    });
+});
+
+describe("custody cooperative locks", () => {
+    it("preserves expired custody when another writer holds the directory lock", () => {
+        const { dir, file } = interrupted(31 * day);
+        fs.writeFileSync(path.join(root, ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: now,
+        }));
+        const result = sweepCustody(root, now);
+        expect(result.removed).toEqual([]);
+        expect(result.preserved).toContain(dir);
+        expect(fs.readFileSync(file, "utf8")).toBe("x");
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining("Another NarraLeaf operation"));
+    });
+
+    it("retains an empty custody directory when the close lock is held elsewhere", () => {
+        const dir = createCustody(root, "testing");
+        const marker = path.join(dir, "marker.json");
+        fs.writeFileSync(path.join(root, ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: now,
+        }));
+        const detail = closeCustody(dir, "retain");
+        expect(detail).toContain("Another NarraLeaf operation");
+        expect(fs.readFileSync(marker, "utf8")).toContain("testing");
+        expect(fs.lstatSync(dir).isDirectory()).toBe(true);
+        if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
     });
 });

@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { t } from "./i18n";
+import {
+    DirectoryLockedError, removeUnderCooperativeLock, rmdirUnderCooperativeLock, withDirectoryLocks,
+} from "./directory-lock";
 import { quarantineFile, restoreQuarantined } from "./safe-removal";
 
 type Identity = { dev: string; ino: string; size: string; mtimeNs: string };
@@ -213,9 +216,13 @@ export function readMarker(dir: string): CustodyMarker | undefined {
     }
 }
 
-// Restrict enumeration while a publish is active. A process with the same account and
-// knowledge of a name can still reach it. Every destructive step also checks identity.
+// Restrict enumeration while a publish is active. Callers hold the cooperative directory
+// lock; a same-account process that ignores that lock is outside the cooperative threat model.
 export function createCustody(directory: string, reason: string): string {
+    return withDirectoryLocks([directory], () => createCustodyLocked(directory, reason));
+}
+
+function createCustodyLocked(directory: string, reason: string): string {
     const dir = fs.mkdtempSync(path.join(path.resolve(directory), CUSTODY_PREFIX));
     const createdAt = Date.now();
     const marker: CustodyMarker = {
@@ -248,24 +255,34 @@ function entryKey(name: string): string {
 
 export function recordScratch(file: string, owner: fs.BigIntStats): void {
     const dir = path.dirname(file);
-    const record = inUse.get(dir);
-    if (!record) throw new Error(`Inactive custody at ${dir}`);
-    rememberForNotice(file, owner, "file");
-    record.marker.entries[entryKey(path.basename(file))] = identity(owner);
-    writeMarker(dir, record);
+    withDirectoryLocks([path.dirname(dir)], () => {
+        const record = inUse.get(dir);
+        if (!record) throw new Error(`Inactive custody at ${dir}`);
+        rememberForNotice(file, owner, "file");
+        record.marker.entries[entryKey(path.basename(file))] = identity(owner);
+        writeMarker(dir, record);
+    });
 }
 
 function removeVerified(file: string, verify: (stat: fs.BigIntStats) => boolean, label: string): void {
     const quarantined = quarantineFile(file);
     if (!verify(quarantined.stat)) {
-        const restored = restoreQuarantined(quarantined);
-        throw new Error(`${label} changed at ${file}${restored ? "" : `; retained at ${quarantined.path}`}`);
+        throw new Error(`${label} changed at ${file}; retained at ${quarantined.path}`);
     }
     try {
-        fs.unlinkSync(quarantined.path);
+        removeUnderCooperativeLock(quarantined.path);
     } catch (error) {
-        restoreQuarantined(quarantined);
-        throw error;
+        let detail = String(error);
+        if (fs.lstatSync(quarantined.path, { throwIfNoEntry: false })) {
+            try {
+                if (!restoreQuarantined(quarantined)) {
+                    detail += `; original name is occupied; retained at ${quarantined.path}`;
+                }
+            } catch (restoreError) {
+                detail += `; restore failed: ${String(restoreError)}; retained at ${quarantined.path}`;
+            }
+        }
+        throw new Error(detail);
     }
 }
 
@@ -273,7 +290,7 @@ function finish(dir: string, record: RecordOnDisk): void {
     checkMarker(dir, record);
     removeVerified(path.join(dir, MARKER), stat => matches(stat, identity(record.stamp)), "Marker");
     checkDirectory(dir, record.directory);
-    fs.rmdirSync(dir);
+    rmdirUnderCooperativeLock(dir);
 }
 
 function preserve(dir: string, record: RecordOnDisk, reason: string, settings?: SettingsNotice): string {
@@ -288,6 +305,16 @@ function preserve(dir: string, record: RecordOnDisk, reason: string, settings?: 
 }
 
 export function closeCustody(dir: string, reason: string, settings?: SettingsNotice): string | undefined {
+    try {
+        return withDirectoryLocks([path.dirname(dir)], () => closeCustodyLocked(dir, reason, settings));
+    } catch (error) {
+        if (!(error instanceof DirectoryLockedError)) throw error;
+        inUse.delete(dir);
+        return reportRetention(dir, `${reason} (${String(error)})`, settings);
+    }
+}
+
+function closeCustodyLocked(dir: string, reason: string, settings?: SettingsNotice): string | undefined {
     const record = inUse.get(dir);
     if (!record) throw new Error(`Inactive custody at ${dir}`);
     try {
@@ -304,6 +331,15 @@ export function closeCustody(dir: string, reason: string, settings?: SettingsNot
 }
 
 export function reportInterrupted(dir: string, reason: string): string {
+    try {
+        return withDirectoryLocks([path.dirname(dir)], () => reportInterruptedLocked(dir, reason));
+    } catch (error) {
+        if (!(error instanceof DirectoryLockedError)) throw error;
+        return reportRetention(dir, `${reason} (${String(error)})`);
+    }
+}
+
+function reportInterruptedLocked(dir: string, reason: string): string {
     try {
         const record = readRecord(dir);
         if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
@@ -337,8 +373,21 @@ function checkEntry(dir: string, record: RecordOnDisk, name: string): void {
     if (!expected || !matches(stat(file), expected)) throw new Error(`Unrecognized file at ${file}`);
 }
 
-/** Called under the single-instance lock, after resolving the active settings file. */
+/** Called after resolving the active settings file, under the cooperative directory lock. */
 export function sweepCustody(directory: string, now = Date.now()): { removed: string[]; preserved: string[] } {
+    if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return { removed: [], preserved: [] };
+    try {
+        return withDirectoryLocks([directory], () => sweepCustodyLocked(directory, now));
+    } catch (error) {
+        if (!(error instanceof DirectoryLockedError)) throw error;
+        let preserved: string[] = [];
+        try { preserved = listCustody(directory); } catch { /* report the parent anyway */ }
+        reportRetention(directory, String(error));
+        return { removed: [], preserved };
+    }
+}
+
+function sweepCustodyLocked(directory: string, now: number): { removed: string[]; preserved: string[] } {
     const removed: string[] = [];
     const preserved: string[] = [];
     const candidates: { dir: string; record: RecordOnDisk; size: number }[] = [];
@@ -412,8 +461,10 @@ export function sweepCustody(directory: string, now = Date.now()): { removed: st
                 }
             }
             preserved.push(kept);
-            if (owned || !moved) preserve(kept, record, String(error));
-            else reportRetention(kept, String(error));
+            let reason = String(error);
+            if (moved && kept !== moved) reason = reason.split(moved).join(kept);
+            if (owned || !moved) preserve(kept, record, reason);
+            else reportRetention(kept, reason);
         }
         bytes -= size;
         count--;
