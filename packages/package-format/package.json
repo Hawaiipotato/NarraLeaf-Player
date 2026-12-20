@@ -1,6 +1,6 @@
 {
   "name": "@narraleaf/player-format",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Read, write and verify NarraLeaf Player .nlgame packages",
   "license": "MPL-2.0",
   "type": "module",
@@ -29,7 +29,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@narraleaf/player-protocol": "0.1.0"
+    "@narraleaf/player-protocol": "1.0.0"
   },
   "publishConfig": {
     "access": "public"

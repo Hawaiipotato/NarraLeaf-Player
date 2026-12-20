@@ -52,18 +52,16 @@ jobs:
 
       - run: yarn install --immutable
 
-      # A Release whose tag and package.json disagree would name one version and
-      # install another. The tag is the source of the release name, so hold them
-      # together here rather than discovering it after publishing.
-      - name: Check the tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/v')
+      # The tag, root package, desktop package, workspace dependencies and
+      # Android version must describe the same release before any installer is built.
+      - name: Check release versions
         shell: bash
         run: |
-          version=$(node -p "require('./package.json').version")
-          test "${GITHUB_REF_NAME}" = "v${version}" || {
-            echo "::error::tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
-            exit 1
-          }
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            yarn version:check --tag "${GITHUB_REF_NAME}"
+          else
+            yarn version:check
+          fi
 
       # better-sqlite3 is a native module: install gives the Node ABI, the
       # packaged app needs Electron's.

@@ -29,6 +29,8 @@ jobs:
           node-version-file: .nvmrc
       - run: corepack enable
       - run: yarn install --immutable
+      - name: Check release version consistency
+        run: yarn version:check
       # `typecheck` builds every workspace first, so this also proves the full build.
       - name: Typecheck
         run: yarn typecheck

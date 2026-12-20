@@ -1,6 +1,6 @@
 {
   "name": "@narraleaf/player-launcher-protocol",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "IPC contract between the NarraLeaf Player launcher UI and each platform host",
   "license": "MPL-2.0",
   "type": "module",
