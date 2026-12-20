@@ -178,12 +178,26 @@ async function smokeLaunch(app) {
         console.log(`packaged launcher ok: ${state.title || "untitled"} | root children ${state.rootChildren} | buttons ${state.buttons}`);
     } finally {
         if (child.exitCode === null) child.kill();
-        await Promise.race([
-            new Promise(resolve => child.once("exit", resolve)),
-            delay(5_000),
-        ]);
-        if (child.exitCode === null) child.kill("SIGKILL");
-        fs.rmSync(dataDir, { recursive: true, force: true });
+        if (child.exitCode === null) {
+            await Promise.race([
+                new Promise(resolve => child.once("exit", resolve)),
+                delay(5_000),
+            ]);
+        }
+        if (child.exitCode === null) {
+            child.kill("SIGKILL");
+            await Promise.race([
+                new Promise(resolve => child.once("exit", resolve)),
+                delay(1_000),
+            ]);
+        }
+        try {
+            fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+        } catch (error) {
+            // Chromium helper processes can retain files briefly on Windows after the main process exits.
+            // The smoke assertion already passed; leave the temporary directory for the OS/runner to clean.
+            console.warn(`smoke data directory retained: ${dataDir}: ${error instanceof Error ? error.message : String(error)}`);
+        }
     }
 }
 
