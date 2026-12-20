@@ -784,6 +784,9 @@ export class AppController {
         if (!activated) {
             return failure("not_found", t("errors.versionMissing"));
         }
+        // Saves are shared between installed versions, but the cached SQLite handle must be
+        // reopened against the switched version before the next snapshot, read or launch.
+        this.saves.close(gameId);
         this.notifyLibraryChanged(true);
         return { ok: true, value: activated };
     }
