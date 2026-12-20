@@ -104,7 +104,7 @@ jobs:
       - name: Smoke test the packaged app
         run: yarn workspace @narraleaf/player-desktop smoke:packaged
       - name: Record the release size
-        run: yarn measure:release --warn
+        run: yarn measure:release
       - name: Upload Windows installer
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4

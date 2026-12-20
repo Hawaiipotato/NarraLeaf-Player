@@ -158,6 +158,9 @@ jobs:
       - name: Smoke test the packaged app
         run: yarn workspace @narraleaf/player-desktop smoke:packaged
 
+      - name: Enforce release size budgets
+        run: yarn measure:release
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
