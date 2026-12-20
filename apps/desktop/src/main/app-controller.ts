@@ -896,6 +896,7 @@ export class AppController {
         if (!activated) {
             return failure("not_found", t("errors.versionMissing"));
         }
+        this.saves.lifecycleChanged(gameId);
         this.notifyLibraryChanged(true);
         return { ok: true, value: activated };
     }

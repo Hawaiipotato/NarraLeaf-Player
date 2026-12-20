@@ -20,6 +20,7 @@ let copy: string;
 let saves: SaveStoreRegistry;
 let controller: AppController;
 let installation: string | null;
+let activateVersion: ReturnType<typeof vi.fn<(gameId: string, installId: string) => { version: string } | null>>;
 
 beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "controller-saves-"));
@@ -27,8 +28,12 @@ beforeEach(() => {
     fs.mkdirSync(dir);
     installation = "first";
     saves = new SaveStoreRegistry(dir, "test", path.join(root, "private"), () => installation);
+    activateVersion = vi.fn(() => null);
     controller = Object.assign(Object.create(AppController.prototype), {
-        saves, notifyLibraryChanged: vi.fn(), library: { get: () => installation && { gameId: game } }, running: new Map(),
+        saves,
+        notifyLibraryChanged: vi.fn(),
+        library: { get: () => installation && { gameId: game }, activateVersion },
+        running: new Map(),
     });
     main = saves.filePathFor(game);
     copy = path.join(root, "snapshot.nlsave");
@@ -48,6 +53,26 @@ it("invalidates the native save dialog when the installation changes", async () 
     });
     expect(await controller.exportSave(game)).toMatchObject({ ok: false, error: { code: "conflict" } });
     expect(fs.existsSync(copy)).toBe(false);
+});
+
+it("refreshes the cached save store after activating an installed game version", () => {
+    saves.get(game).setPersistence("level", 1);
+    const cached = saves.get(game);
+    activateVersion.mockImplementationOnce((_gameId, installId) => {
+        if (installId !== "second") return null;
+        installation = "second";
+        return { version: "1.0.0" };
+    });
+
+    expect(controller.activateGameVersion(game, "second")).toEqual({ ok: true, value: { version: "1.0.0" } });
+    expect(activateVersion).toHaveBeenCalledWith(game, "second");
+
+    const refreshed = saves.get(game);
+    expect(refreshed).not.toBe(cached);
+    expect(() => refreshed.checkLaunch()).not.toThrow();
+    expect(refreshed.getPersistence("level")).toBe(1);
+    expect(refreshed.listForLauncher()).toMatchObject({ fileState: "persistence" });
+    expect(controller.notifyLibraryChanged).toHaveBeenCalledWith(true);
 });
 
 it("rejects import after a complete game session during selection", async () => {
