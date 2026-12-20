@@ -102,6 +102,27 @@ class SaveStoreTest {
     }
 
     @Test
+    fun `refuses to initialize an existing empty file or empty database`() {
+        val zeroByte = registry.fileFor(gameId)
+        zeroByte.parentFile.mkdirs()
+        zeroByte.writeBytes(ByteArray(0))
+        storeCode(SaveStoreErrorCode.CORRUPT) { registry.get(gameId) }
+        assertTrue(zeroByte.isFile)
+        assertEquals(0L, zeroByte.length())
+
+        val emptyDatabase = registry.fileFor("@narraleaf/empty-db")
+        emptyDatabase.parentFile.mkdirs()
+        driver.open(emptyDatabase.path).use { connection ->
+            connection.execSQL("CREATE TABLE transient (x INTEGER)")
+            connection.execSQL("DROP TABLE transient")
+        }
+        val originalBytes = emptyDatabase.readBytes()
+        assertTrue(originalBytes.isNotEmpty())
+        storeCode(SaveStoreErrorCode.CORRUPT) { registry.get("@narraleaf/empty-db") }
+        assertTrue(originalBytes.contentEquals(emptyDatabase.readBytes()))
+    }
+
+    @Test
     fun `rejects bad input before touching the file`() {
         val store = registry.get(gameId)
         assertThrows<SaveInputException> { store.writeSlot("a/b", "{}", 1) }

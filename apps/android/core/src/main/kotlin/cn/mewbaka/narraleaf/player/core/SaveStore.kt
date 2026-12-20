@@ -55,16 +55,27 @@ class SaveStore(
         file.parentFile?.mkdirs()
         backupsDir.mkdirs()
         val isNew = !file.exists()
+        if (!isNew && file.length() == 0L) {
+            // An existing empty file is a damaged save, not a first run. Never let SQLite turn it
+            // into a fresh database: keep the evidence so the player can recover or report it.
+            throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+        }
         val opened = try {
             driver.open(file.path)
         } catch (error: Exception) {
             throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveReadFailed"), error)
         }
         try {
+            // Only a file that did not exist before this call may be initialized. An existing
+            // SQLite database with no schema is just as damaged as a zero-byte file and must not
+            // be silently replaced with an empty save.
+            if (!isNew && isEmptyDatabase(opened)) {
+                throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+            }
             opened.execSQL("PRAGMA journal_mode = DELETE")
             opened.execSQL("PRAGMA synchronous = NORMAL")
             opened.execSQL("PRAGMA foreign_keys = ON")
-            if (isNew || isEmptyDatabase(opened)) {
+            if (isNew) {
                 opened.execSQL("PRAGMA application_id = ${SaveFormat.APPLICATION_ID}")
                 opened.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
                 initializeSchema(opened)
