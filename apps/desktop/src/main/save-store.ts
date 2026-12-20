@@ -466,7 +466,7 @@ export class SaveStore {
         const current = version.fileId ? inspectImport(this.filePath, this.gameId, false) : null;
         const recheck = (candidate?: string) => {
             if (JSON.stringify(this.version(candidate)) !== JSON.stringify(version)) conflict();
-            this.checkImport(source, version);
+            this.checkImport(source, version, candidate);
             verifyImportFile(incoming);
             if (current) verifyImportFile(current);
         };
@@ -492,7 +492,7 @@ export class SaveStore {
         return this.prepareImport(source).confirm();
     }
 
-    private checkImport(source: string, version: SaveVersion) {
+    private checkImport(source: string, version: SaveVersion, candidate?: string) {
         try {
             if (this.state.running || !path.isAbsolute(source) || path.resolve(source) !== source
                 || path.extname(source).toLowerCase() !== SAVE_FILE_EXTENSION || /\.nlsave\.old-/i.test(source)
@@ -502,10 +502,11 @@ export class SaveStore {
             const real = fs.realpathSync(source);
             const registry = this.operations.directory;
             if (within(source, registry) || (entry(registry) && within(real, fs.realpathSync(registry)))) conflict();
-            const pending = this.operations.pending().filter(op => op.target === source
+            const pending = this.operations.pending().filter(op => op.target !== candidate && (op.target === source
                 || (entry(op.target) && fs.realpathSync(op.target) === real)
-                || (op.version.gameId === this.gameId && (op.kind === "candidate" || op.kind === "backup")));
-            const unresolved = [...pending.map(op => op.target), ...this.operations.interruptedCopies()];
+                || (op.version.gameId === this.gameId && (op.kind === "candidate" || op.kind === "backup"))));
+            const unresolved = [...pending.map(op => op.target),
+                ...this.operations.interruptedCopies().filter(file => file !== candidate)];
             if (unresolved.length) throw recoveryConflict(unresolved, this.gameId, new Map(pending.map(op => [op.target, op])));
             if (this.operations.retained(version.root, true).some(group => group.gameId === this.gameId)) conflict();
             if (version.fileId) checkBackupDirectory(this.backupsDir);
@@ -515,7 +516,7 @@ export class SaveStore {
     }
 
     private importCopy(version: SaveVersion, input: ImportFile, target: string,
-        onUnwritten: () => void, candidateId?: string) {
+        onUnwritten: () => void, candidateId?: string): ImportCopy {
         const directory = path.dirname(target);
         if (!entry(directory)) fs.mkdirSync(directory, { mode: 0o700 });
         const parent = objectKey(directory, true);
@@ -544,8 +545,24 @@ export class SaveStore {
         operation.written(id, manifest);
         const proof = this.verifyOutput(target, id, parent, manifest, operation);
         if (input.version !== 0 && proof.sha256 !== input.sha256) conflict();
-        operation.checked(proof);
-        return { ...proof, path: target, id: operation.id, fileId: id };
+        // A candidate becomes checked only after publication succeeds or its verified copy is
+        // removed on abort. Until then it remains pending and recovery reports it.
+        return { ...proof, path: target, id: operation.id, fileId: id, proof, operation };
+    }
+
+    private discardImportCopy(copy: ImportCopy): void {
+        try {
+            if (entry(copy.path) || hasCompanions(copy.path)) {
+                verifyImportFile(copy);
+                if (hasCompanions(copy.path)) conflict();
+                fs.unlinkSync(copy.path);
+                if (entry(copy.path) || hasCompanions(copy.path)) conflict();
+                if (process.platform !== "win32") syncPath(path.dirname(copy.path));
+            }
+            copy.operation.checked(copy.proof);
+        } catch {
+            // Keep the pending receipt so recovery surfaces the unpublished copy instead of hiding it.
+        }
     }
 
     private publishImport(version: SaveVersion, incoming: ImportFile, current: ImportFile | null, recheck: (candidate: string) => void) {
@@ -561,33 +578,46 @@ export class SaveStore {
             else if (entry(version.main) || hasCompanions(version.main)) conflict();
         };
         const candidate = this.importCopy(version, incoming, path.join(staging, `.import-${randomUUID()}.tmp`), verifyOriginals);
-        const stamp = new Date().toISOString().slice(0, -1).replace("T", "_").replace(/[:.]/g, "-");
-        const name = `${path.parse(this.filePath).name}-${stamp}-${randomUUID().slice(0, 6)}${SAVE_FILE_EXTENSION}`;
-        const backup = current && this.importCopy(version, current, path.join(this.backupsDir, name), () => {
-            verifyOriginals();
-            // A staging file on the save volume would itself block a fresh selection.
+        let published = false;
+        try {
+            const stamp = new Date().toISOString().slice(0, -1).replace("T", "_").replace(/[:.]/g, "-");
+            const name = `${path.parse(this.filePath).name}-${stamp}-${randomUUID().slice(0, 6)}${SAVE_FILE_EXTENSION}`;
+            const backup = current && this.importCopy(version, current, path.join(this.backupsDir, name), () => {
+                verifyOriginals();
+                // A staging file on the save volume would itself block a fresh selection.
+                verifyImportFile(candidate);
+                fs.unlinkSync(candidate.path);
+            }, candidate.id);
+            if (backup) {
+                backup.operation.checked(backup.proof);
+                verifyImportFile(backup);
+            }
+            if (process.platform !== "win32") syncPath(version.root);
             verifyImportFile(candidate);
-            fs.unlinkSync(candidate.path);
-        }, candidate.id);
-        if (process.platform !== "win32") syncPath(version.root);
-        if (backup) verifyImportFile(backup);
-        verifyImportFile(candidate);
-        recheck(candidate.path);
-        if (current) {
-            fs.renameSync(candidate.path, this.filePath);
-        } else {
-            // Claim an absent name atomically. Only the private candidate has a second name here.
-            fs.linkSync(candidate.path, this.filePath);
-            fs.unlinkSync(candidate.path);
+            recheck(candidate.path);
+            if (current) {
+                fs.renameSync(candidate.path, this.filePath);
+                published = true;
+            } else {
+                // Claim an absent name atomically. Only the private candidate has a second name here.
+                fs.linkSync(candidate.path, this.filePath);
+                published = true;
+                fs.unlinkSync(candidate.path);
+            }
+            this.state.commits++;
+            this.committed();
+            if (process.platform !== "win32") {
+                syncPath(version.root);
+                if (staging !== version.root) syncPath(staging);
+            }
+            if (fileId(this.filePath) !== candidate.fileId || fingerprint(this.filePath) !== candidate.sha256) conflict();
+            const summary = validateCurrent(this.filePath, this.gameId);
+            candidate.operation.checked(candidate.proof);
+            return summary;
+        } catch (error) {
+            if (!published) this.discardImportCopy(candidate);
+            throw error;
         }
-        this.state.commits++;
-        this.committed();
-        if (process.platform !== "win32") {
-            syncPath(version.root);
-            if (staging !== version.root) syncPath(staging);
-        }
-        if (fileId(this.filePath) !== candidate.fileId || fingerprint(this.filePath) !== candidate.sha256) conflict();
-        return validateCurrent(this.filePath, this.gameId);
     }
 
     checkLaunch(): void {
@@ -607,8 +637,8 @@ export class SaveStore {
         const leftovers = legacyFiles(directory, path.basename(this.filePath)).filter(name => path.join(directory, name) !== candidate);
         let pending: SaveOperation[];
         try {
-            pending = this.operations.pending().filter(op => op.target === this.filePath
-                || (!stat && (op.kind === "backup" || op.kind === "candidate") && op.version.main === this.filePath));
+            pending = this.operations.pending().filter(op => op.target !== candidate && (op.target === this.filePath
+                || (!stat && (op.kind === "backup" || op.kind === "candidate") && op.version.main === this.filePath)));
             if (!stat) {
                 const recovery = linkedRecovery(this.operations, directory, this.filePath);
                 if (recovery) {
@@ -659,6 +689,12 @@ export class SaveStore {
 }
 
 type ImportFile = SaveProof & { path: string; version: number; slots: number; persistence: number };
+type ImportCopy = ImportFile & {
+    id: string;
+    fileId: string;
+    proof: SaveProof;
+    operation: ReturnType<SaveOperations["begin"]>;
+};
 
 function verifyImportFile(file: SaveProof & { path: string }) {
     if (file.directory !== objectKey(path.dirname(file.path), true) || file.identity !== objectKey(file.path)

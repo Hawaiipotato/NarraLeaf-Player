@@ -148,6 +148,8 @@ it.each(["backup", "switch"])("retains the original across a failed %s and cold 
     expect(publish).toHaveBeenCalledTimes(phase === "backup" ? 0 : 1);
     expect(fs.readFileSync(store.filePath)).toEqual(original);
     expect(fs.readFileSync(file)).toEqual(source);
+    expect(fs.readdirSync(path.join(root, "private")).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    expect(new SaveOperations(path.join(root, "private")).pending().filter(op => op.kind === "candidate")).toEqual([]);
     const backups = fs.readdirSync(saves.backupsDirectory);
     expect(backups).toHaveLength(1);
     const backup = path.join(saves.backupsDirectory, backups[0]!);
@@ -155,6 +157,39 @@ it.each(["backup", "switch"])("retains the original across a failed %s and cold 
     if (phase === "switch") expect(fs.readFileSync(backup)).toEqual(original);
     saves.closeAll();
     saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
+    expect(saves.get(gameId).getPersistence("score")).toBe(17);
+});
+
+it("reports an unpublished candidate when publication and candidate cleanup both fail", () => {
+    const file = createSave(root);
+    const store = saves.get(gameId);
+    store.setPersistence("score", 17);
+    const rename = fs.renameSync;
+    const unlink = fs.unlinkSync;
+    let cleanupFailed = false;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (String(to) === store.filePath && String(from).includes(".import-")) throw new Error("switch failed");
+        rename(from, to);
+    });
+    vi.spyOn(fs, "unlinkSync").mockImplementation(file => {
+        if (String(file).includes(".import-")) {
+            cleanupFailed = true;
+            throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        }
+        unlink(file);
+    });
+
+    expect(() => store.importFrom(file)).toThrow();
+    expect(cleanupFailed).toBe(true);
+    const pending = new SaveOperations(path.join(root, "private")).pending();
+    expect(pending).toEqual([expect.objectContaining({ kind: "candidate", phase: "synced" })]);
+    const candidate = pending[0]!;
+    expect(fs.existsSync(candidate.target)).toBe(true);
+    saves.closeAll();
+    saves = new SaveStoreRegistry(path.join(root, "saves"), "test", path.join(root, "private"));
+    expect(() => saves.get(gameId).importFrom(file)).toThrowError(expect.objectContaining({
+        code: "conflict", details: expect.arrayContaining([candidate.target]),
+    }));
     expect(saves.get(gameId).getPersistence("score")).toBe(17);
 });
 
