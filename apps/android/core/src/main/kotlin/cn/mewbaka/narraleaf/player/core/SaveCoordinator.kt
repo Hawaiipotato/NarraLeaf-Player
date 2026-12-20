@@ -75,6 +75,7 @@ internal data class Operation(
     val selectionBytes: String? = null,
     val requestId: String? = null,
     val refusal: Publication? = null,
+    val installation: String? = null,
 ) {
     val target get() = File(destination)
     val work get() = File(target.parentFile, temporary)
@@ -272,10 +273,10 @@ internal class SaveCoordinator(
                 }
             }
             val version = pragmaLong(db, "user_version")
-            check(version == 1L || version == 2L)
-            if (version == 1L && !readOnly) {
+            check(version == 1L || version == 2L || version == 3L)
+            if (version < 3L && !readOnly) {
                 checkLock()
-                transaction(db) { WriteRequests.create(db) }
+                transaction(db) { WriteRequests.migrate(db, version) }
                 platform.syncDirectory(state)
                 checkLock()
             }
@@ -334,9 +335,16 @@ internal class Journal(
         }
     }
 
-    fun firstWrite(game: String, operationId: String): Operation? = records(game).filter {
-        it.purpose == Purpose.FIRST && (it.requestId == operationId || it.id == operationId)
-    }.also { check(it.size <= 1) }.singleOrNull()
+    fun firstWrite(game: String, operationId: String, installation: String): Operation? {
+        val request = requests.find(game, installation, operationId)
+        val known = requests.known(game, operationId)
+        val matches = records(game).filter {
+            it.purpose == Purpose.FIRST && (it.requestId == operationId || it.id == operationId) &&
+                (it.installation == installation || (it.installation == null && (request != null || !known)))
+        }
+        check(matches.size <= 1)
+        return matches.singleOrNull()
+    }
 
     fun registered(name: String): Boolean = db.prepare("SELECT data FROM operations WHERE completed IS NULL").use {
         while (it.step()) {

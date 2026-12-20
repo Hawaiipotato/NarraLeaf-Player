@@ -147,9 +147,76 @@ class WriteRequestsTest {
         assertTrue(a.pendingWrites().isEmpty())
         assertEquals(before, snapshot())
         registry().get("@demo/another").slot("slot", "legacy")
-        driver.open(ledger.path).use { assertEquals(2L, pragmaLong(it, "user_version")) }
+        driver.open(ledger.path).use { assertEquals(3L, pragmaLong(it, "user_version")) }
         assertEquals(receipt, store().operationResult("legacy"))
         conflict { store().slot("other", "legacy") }
+    }
+
+    @Test fun `operation ids are scoped by installation and old receipts do not block the new install`() {
+        val shared = registry()
+        val old = shared.forInstallation(game, "old-install") { "old-install" }
+        old.slot("slot", "reused")
+        val receipt = checkNotNull(old.operationResult("reused"))
+
+        val current = shared.forInstallation(game, "new-install") { "new-install" }
+        assertEquals(WriteState.UNSEEN, current.writeStatus("reused"))
+        assertNull(current.operationResult("reused"))
+        assertTrue(current.pendingWrites().isEmpty())
+        assertEquals(WriteState.CLOSED, current.closeOperation("reused"))
+        assertEquals(WriteState.CLOSED, current.acknowledgeWrite("reused"))
+        assertEquals(WriteState.CLOSED, shared.forInstallation(game, "new-install") { "new-install" }.writeStatus("reused"))
+        conflict { current.slot("other", "reused") }
+
+        assertEquals(receipt, old.operationResult("reused"))
+        assertEquals(WriteState.ENDED, old.writeStatus("reused"))
+        assertEquals(listOf("reused"), old.pendingWrites().map { it.operationId })
+        old.acknowledgeWrite("reused")
+        assertTrue(old.pendingWrites().isEmpty())
+    }
+
+    @Test fun `version two requests migrate to installation scoped rows and receipts`() {
+        val shared = registry()
+        val old = shared.forInstallation(game, "old-install") { "old-install" }
+        old.slot("slot", "migrated")
+        driver.open(ledger.path).use { db ->
+            db.execSQL("ALTER TABLE write_requests RENAME TO write_requests_v3")
+            db.execSQL("""
+                CREATE TABLE write_requests(
+                    game TEXT NOT NULL, id TEXT NOT NULL, installation TEXT NOT NULL,
+                    destination TEXT, acknowledged INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(game, id)
+                ) WITHOUT ROWID
+            """.trimIndent())
+            db.execSQL("INSERT INTO write_requests SELECT game, id, installation, destination, acknowledged FROM write_requests_v3")
+            db.execSQL("DROP TABLE write_requests_v3")
+            db.execSQL("UPDATE operations SET data=json_remove(data, '$.installation') WHERE json_extract(data, '$.purpose')='FIRST'")
+            db.execSQL("PRAGMA user_version = 2")
+        }
+
+        val current = shared.forInstallation(game, "new-install") { "new-install" }
+        driver.open(ledger.path).use { assertEquals(2L, pragmaLong(it, "user_version")) }
+        assertEquals(WriteState.UNSEEN, current.writeStatus("migrated"))
+        assertNull(current.operationResult("migrated"))
+        assertEquals(WriteState.CLOSED, current.closeOperation("migrated"))
+
+        driver.open(ledger.path).use { db ->
+            assertEquals(3L, pragmaLong(db, "user_version"))
+            db.prepare("SELECT json_extract(data, '$.installation') FROM operations WHERE json_extract(data, '$.purpose')='FIRST'").use {
+                assertTrue(it.step())
+                assertEquals("old-install", it.getText(0))
+            }
+            db.prepare("SELECT installation, destination IS NULL FROM write_requests ORDER BY installation").use {
+                assertTrue(it.step())
+                assertEquals("new-install", it.getText(0))
+                assertEquals(1L, it.getLong(1))
+                assertTrue(it.step())
+                assertEquals("old-install", it.getText(0))
+                assertEquals(0L, it.getLong(1))
+                assertFalse(it.step())
+            }
+        }
+        assertEquals(WriteState.CLOSED, shared.forInstallation(game, "new-install") { "new-install" }.writeStatus("migrated"))
+        assertEquals(WriteState.ENDED, shared.forInstallation(game, "old-install") { "old-install" }.writeStatus("migrated"))
     }
 
     @Test fun `ledger faults never fall through to business writes or empty replies`() {

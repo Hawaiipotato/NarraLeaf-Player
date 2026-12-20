@@ -141,7 +141,7 @@ internal class SavePublication(
 
     fun begin(
         journal: Journal, purpose: Purpose, target: File, original: Seal? = null,
-        source: Seal? = null, related: String? = null, requestId: String? = null,
+        source: Seal? = null, related: String? = null, requestId: String? = null, installation: String? = null,
     ): Operation {
         val parent = target.absoluteFile.parentFile!!
         platform.checkDirectory(parent)
@@ -153,6 +153,7 @@ internal class SavePublication(
                 id, coordinator.owner, game, purpose, platform.identify(root, true), platform.identify(parent, true),
                 target.absolutePath, temporaryName(purpose, id), journal.generation(game), original, source, related,
                 requestId = requestId,
+                installation = installation,
                 snapshotAt = if (purpose == Purpose.EXPORT) IsoTime.now() else null,
             )
             if (hasCompanions(op.work)) return@repeat
@@ -340,6 +341,7 @@ internal class SavePublication(
         val expected = Operation(
             op.id, op.owner, game, Purpose.FIRST, op.root, op.root, main.absolutePath,
             temporaryName(Purpose.FIRST, op.id), journal.generation(game), null, null, null, requestId = op.requestId,
+            installation = op.installation,
         )
         if (op != expected || op.requestId?.let { !validOperationId(it) } == true || !GameId.isValid(game) || main.name != SaveStore.fileNameFor(game) ||
             listOf(op.id, op.owner).any { runCatching { UUID.fromString(it).toString() }.getOrNull() != it } ||

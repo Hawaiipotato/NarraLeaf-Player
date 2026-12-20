@@ -5,6 +5,8 @@ import androidx.sqlite.execSQL
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal enum class WriteState { UNSEEN, PENDING, ENDED, CLOSED }
 
@@ -34,27 +36,85 @@ internal data class PendingWrite(val operationId: String, val destination: Write
 internal class WriteRequests(private val db: SQLiteConnection) {
     companion object {
         fun create(db: SQLiteConnection) {
+            createRequests(db)
+            db.execSQL("CREATE TABLE in_place(game TEXT PRIMARY KEY, id TEXT NOT NULL) WITHOUT ROWID")
+            db.execSQL("PRAGMA user_version = 3")
+        }
+
+        fun migrate(db: SQLiteConnection, version: Long) {
+            when (version) {
+                1L -> create(db)
+                2L -> migrateVersionTwo(db)
+                else -> error("Unsupported write request schema version: $version")
+            }
+        }
+
+        private fun createRequests(db: SQLiteConnection) {
             db.execSQL("""
                 CREATE TABLE write_requests(
                     game TEXT NOT NULL, id TEXT NOT NULL, installation TEXT NOT NULL,
                     destination TEXT, acknowledged INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY(game, id)
+                    PRIMARY KEY(game, installation, id)
                 ) WITHOUT ROWID
             """.trimIndent())
-            db.execSQL("CREATE TABLE in_place(game TEXT PRIMARY KEY, id TEXT NOT NULL) WITHOUT ROWID")
-            db.execSQL("PRAGMA user_version = 2")
+        }
+
+        private fun migrateVersionTwo(db: SQLiteConnection) {
+            val installations = mutableMapOf<Pair<String, String>, String>()
+            db.prepare("SELECT game, id, installation FROM write_requests").use { statement ->
+                while (statement.step()) installations[statement.getText(0) to statement.getText(1)] = statement.getText(2)
+            }
+            db.execSQL("ALTER TABLE write_requests RENAME TO write_requests_v2")
+            createRequests(db)
+            db.execSQL("""
+                INSERT INTO write_requests(game, id, installation, destination, acknowledged)
+                SELECT game, id, installation, destination, acknowledged FROM write_requests_v2
+            """.trimIndent())
+            db.execSQL("DROP TABLE write_requests_v2")
+            val updates = mutableListOf<Pair<String, String>>()
+            db.prepare("SELECT id, game, data FROM operations").use { statement ->
+                while (statement.step()) {
+                    val id = statement.getText(0)
+                    val game = statement.getText(1)
+                    val data = statement.getText(2)
+                    val operation = Json.parseToJsonElement(data) as? JsonObject ?: continue
+                    if ((operation["purpose"] as? JsonPrimitive)?.content != "FIRST" || operation["installation"] != null) continue
+                    val requestId = (operation["requestId"] as? JsonPrimitive)?.content ?: continue
+                    val installation = installations[game to requestId] ?: continue
+                    updates += id to JsonObject(operation + ("installation" to JsonPrimitive(installation))).toString()
+                }
+            }
+            db.prepare("UPDATE operations SET data=? WHERE id=?").use { statement ->
+                for ((id, data) in updates) {
+                    statement.bindText(1, data)
+                    statement.bindText(2, id)
+                    statement.step()
+                    statement.reset()
+                }
+            }
+            db.execSQL("PRAGMA user_version = 3")
         }
     }
 
     // A null destination is a preemptive close. Keep the key across acknowledgements and reinstalls.
     data class Entry(val installation: String, val destination: WriteTarget?)
 
-    fun find(game: String, id: String): Entry? {
+    fun find(game: String, installation: String, id: String): Entry? {
         if (pragmaLong(db, "user_version") == 1L) return null
-        return db.prepare("SELECT installation, destination FROM write_requests WHERE game=? AND id=?").use {
+        return db.prepare("SELECT installation, destination FROM write_requests WHERE game=? AND installation=? AND id=?").use {
+            it.bindText(1, game)
+            it.bindText(2, installation)
+            it.bindText(3, id)
+            if (it.step()) Entry(it.getText(0), if (it.isNull(1)) null else Json.decodeFromString(it.getText(1))) else null
+        }
+    }
+
+    fun known(game: String, id: String): Boolean {
+        if (pragmaLong(db, "user_version") == 1L) return false
+        return db.prepare("SELECT 1 FROM write_requests WHERE game=? AND id=? LIMIT 1").use {
             it.bindText(1, game)
             it.bindText(2, id)
-            if (it.step()) Entry(it.getText(0), if (it.isNull(1)) null else Json.decodeFromString(it.getText(1))) else null
+            it.step()
         }
     }
 

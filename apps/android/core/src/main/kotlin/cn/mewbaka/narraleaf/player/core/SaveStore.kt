@@ -89,8 +89,8 @@ class SaveStore(
         return coordinator.mutation(file) { journal, observedMissing ->
             if (operationId != null) {
                 checkRequest(operationId)
-                if (journal.requests.find(gameId, operationId) != null ||
-                    journal.firstWrite(gameId, operationId) != null) conflict()
+                if (journal.requests.find(gameId, installation, operationId) != null ||
+                    journal.firstWrite(gameId, operationId, installation) != null) conflict()
             }
             reconcile(journal, writing = true)
             val isNew = !hasSource()
@@ -108,7 +108,7 @@ class SaveStore(
                 journal.register(gameId, operationId, installation, target)
             }
             val op = if (isNew) try {
-                publication.begin(journal, Purpose.FIRST, file, requestId = operationId)
+                publication.begin(journal, Purpose.FIRST, file, requestId = operationId, installation = installation)
             } catch (_: NameOccupied) {
                 conflict()
             } else null
@@ -183,9 +183,8 @@ class SaveStore(
     // A retained SQLite file group or a first publication can still require recovery.
     private fun state(journal: Journal, id: String): WriteState {
         checkRequest(id)
-        val request = journal.requests.find(gameId, id)
-        if (request != null && request.installation != installation) denied()
-        val first = journal.firstWrite(gameId, id)
+        val request = journal.requests.find(gameId, installation, id)
+        val first = journal.firstWrite(gameId, id, installation)
         if (first?.pending == true) return WriteState.PENDING
         if (first != null) return WriteState.ENDED
         if (request == null) return WriteState.UNSEEN
@@ -212,8 +211,11 @@ class SaveStore(
     }) { journal ->
         checkInstallation()
         val pending = journal.records(gameId).filter { it.purpose == Purpose.FIRST && it.pending }
-            .mapNotNullTo(mutableSetOf()) { it.requestId }
-        journal.requests.writer(gameId)?.let { if (hasCompanions(file)) pending.add(it) }
+            .mapNotNull { it.requestId }
+            .filterTo(mutableSetOf()) { journal.firstWrite(gameId, it, installation)?.pending == true }
+        journal.requests.writer(gameId)?.let {
+            if (journal.requests.find(gameId, installation, it) != null && hasCompanions(file)) pending.add(it)
+        }
         journal.requests.list(gameId, installation, pending)
     }
 
@@ -227,7 +229,7 @@ class SaveStore(
     fun operationResult(operationId: String): JsonObject? {
         if (!validOperationId(operationId)) throw SaveInputException("Invalid operationId")
         return coordinator.inspect({ null }) { journal ->
-            val op = journal.firstWrite(gameId, operationId) ?: return@inspect null
+            val op = journal.firstWrite(gameId, operationId, installation) ?: return@inspect null
             publication.receipt(op, operationId)
         }
     }
