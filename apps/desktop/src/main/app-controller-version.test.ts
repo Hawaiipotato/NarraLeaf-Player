@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,6 +93,8 @@ beforeEach(async () => {
     electronMock.BrowserWindow.instances = [];
     electronMock.app.getPath.mockReset();
     electronMock.app.setPath.mockReset();
+    electronMock.dialog.showMessageBox.mockReset();
+    electronMock.dialog.showMessageBox.mockResolvedValue({ response: 0, checkboxChecked: false });
     electronMock.app.getPath.mockImplementation((name: string) => {
         switch (name) {
             case "userData":
@@ -167,6 +169,34 @@ describe("version activation with shared saves", () => {
             expect(await controller.launchGame({ gameId, mode: "continue" })).toEqual({ ok: true, value: null });
             expect(controller.snapshot().runningGameIds).toContain(gameId);
             expect(electronMock.BrowserWindow.instances).toHaveLength(1);
+        } finally {
+            controller.quit();
+        }
+    });
+});
+
+describe("settings recovery", () => {
+    it("recovers the save directory and warns with the preserved corrupt copy", async () => {
+        const dataDir = path.join(root, "player-data");
+        configurePlayerCli({ ...DEFAULT_PLAYER_CLI_OPTIONS, dataDir });
+        configurePlayerElectronPaths();
+        const customSaves = path.join(root, "custom-saves");
+        await mkdir(customSaves, { recursive: true });
+        const settingsFile = path.join(dataDir, "launcher-settings.json");
+        const original = `{"defaultLaunchMode":"quickStart","savesDirectory":${JSON.stringify(customSaves)},"booth":`;
+        await writeFile(settingsFile, original);
+
+        const controller = new AppController("0.1.0-test");
+        try {
+            await controller.start();
+            expect(controller.saves.directory).toBe(customSaves);
+            expect(electronMock.dialog.showMessageBox).toHaveBeenCalledTimes(1);
+            const options = electronMock.dialog.showMessageBox.mock.calls[0]?.[0] as { type?: string; detail?: string };
+            expect(options).toMatchObject({ type: "warning", title: "Launcher settings recovered" });
+            expect(options.detail).toContain(customSaves);
+            const backups = (await readdir(dataDir)).filter(name => name.includes("launcher-settings.json.corrupt-"));
+            expect(backups).toHaveLength(1);
+            expect(await readFile(path.join(dataDir, backups[0]!), "utf-8")).toBe(original);
         } finally {
             controller.quit();
         }

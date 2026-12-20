@@ -155,6 +155,21 @@ export class AppController {
 
     async start(): Promise<void> {
         await this.server.start();
+        const settingsRecovery = this.settingsStore.getRecovery();
+        if (settingsRecovery) {
+            const detail = settingsRecovery.recoveredSavesDirectory
+                ? `A copy of the damaged launcher settings file was kept at ${settingsRecovery.backupPath}. Save files were not deleted. Your custom save folder was recovered: ${settingsRecovery.recoveredSavesDirectory}.`
+                : `A copy of the damaged launcher settings file was kept at ${settingsRecovery.backupPath}. Save files were not deleted. If you used a custom save folder, choose it again in Settings.`;
+            await this.showMessage({
+                type: "warning",
+                title: "Launcher settings recovered",
+                message: "Launcher settings recovered",
+                detail,
+                buttons: ["OK"],
+                defaultId: 0,
+                noLink: true,
+            });
+        }
         this.library.cleanupOldVersions();
         this.persistLayout();
         if (this.saves.isAvailable()) {

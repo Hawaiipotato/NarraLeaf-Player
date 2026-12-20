@@ -44,12 +44,59 @@ describe("SettingsStore save directory", () => {
         expect(JSON.parse(fs.readFileSync(file, "utf-8"))).not.toHaveProperty("savesDirectory");
     });
 
-    it("ignores a relative or malformed directory", () => {
+    it.each([
+        ["relative", "saves"],
+        ["non-string", 42],
+    ])("preserves a settings file with a %s saves directory and reports recovery", (_label, value) => {
         const file = path.join(dir, "settings.json");
-        fs.writeFileSync(file, JSON.stringify({ savesDirectory: "saves" }));
-        expect(new SettingsStore(file).getSavesDirectory()).toBeNull();
-        fs.writeFileSync(file, JSON.stringify({ savesDirectory: 42 }));
-        expect(new SettingsStore(file).getSavesDirectory()).toBeNull();
+        const original = JSON.stringify({ theme: "dark", savesDirectory: value }, null, 2);
+        fs.writeFileSync(file, original);
+        const store = new SettingsStore(file);
+        const recovery = store.getRecovery();
+        expect(store.getSavesDirectory()).toBeNull();
+        expect(recovery).toMatchObject({ recoveredSavesDirectory: null });
+        expect(fs.readFileSync(recovery!.backupPath, "utf-8")).toBe(original);
+        expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toMatchObject({ theme: "dark" });
+        expect(JSON.parse(fs.readFileSync(file, "utf-8"))).not.toHaveProperty("savesDirectory");
+    });
+});
+
+describe("SettingsStore recovery", () => {
+    it("keeps a corrupt backup and recovers a readable custom save directory", () => {
+        const file = path.join(dir, "launcher-settings.json");
+        const chosen = path.join(dir, "Synced Saves");
+        const original = `{"defaultLaunchMode":"quickStart","theme":"dark","liveTiles":false,"savesDirectory":${JSON.stringify(chosen)},"booth":`;
+        fs.writeFileSync(file, original);
+
+        const store = new SettingsStore(file);
+        const recovery = store.getRecovery();
+        expect(recovery).not.toBeNull();
+        expect(recovery?.recoveredSavesDirectory).toBe(chosen);
+        expect(store.getSavesDirectory()).toBe(chosen);
+        expect(fs.readFileSync(recovery!.backupPath, "utf-8")).toBe(original);
+        expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toMatchObject({ savesDirectory: chosen });
+
+        const reopened = new SettingsStore(file);
+        expect(reopened.getRecovery()).toBeNull();
+        expect(reopened.getSavesDirectory()).toBe(chosen);
+    });
+
+    it("keeps an unrecoverable corrupt settings backup and reports the recovery once", () => {
+        const file = path.join(dir, "launcher-settings.json");
+        const original = "{ not valid json";
+        fs.writeFileSync(file, original);
+
+        const store = new SettingsStore(file);
+        const recovery = store.getRecovery();
+        expect(recovery?.recoveredSavesDirectory).toBeNull();
+        expect(fs.readFileSync(recovery!.backupPath, "utf-8")).toBe(original);
+        expect(store.get()).toMatchObject({ defaultLaunchMode: "start", theme: "system", liveTiles: true });
+
+        store.update({ theme: "dark" });
+        expect(fs.readFileSync(recovery!.backupPath, "utf-8")).toBe(original);
+        expect(fs.readdirSync(dir).filter(name => name.includes(".corrupt-"))).toHaveLength(1);
+        expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toMatchObject({ theme: "dark" });
+        expect(new SettingsStore(file).getRecovery()).toBeNull();
     });
 });
 

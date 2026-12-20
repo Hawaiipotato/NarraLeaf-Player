@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import {
     DEFAULT_LAUNCHER_SETTINGS,
     type BoothSettings,
@@ -54,6 +55,13 @@ type LibraryStateFile = {
     layout?: unknown;
 };
 
+export type SettingsRecovery = {
+    /** A copy of the file as it was before recovery, kept next to the settings file. */
+    backupPath: string;
+    /** The custom save directory recovered from a damaged document, when its value was readable. */
+    recoveredSavesDirectory: string | null;
+};
+
 export class SettingsStore {
     private settings: LauncherSettings;
     /**
@@ -68,14 +76,49 @@ export class SettingsStore {
      * `BoothSettings`, which the launcher page receives.
      */
     private boothPin: BoothPinRecord | null;
+    private recovery: SettingsRecovery | null = null;
 
     constructor(private readonly file: string) {
-        const raw = readJsonFile<unknown>(file, null);
+        const loaded = readSettingsDocument(file);
+        let raw: unknown = null;
+        let recoveredSavesDirectory: string | null = null;
+        let recovery: SettingsRecovery | null = null;
+        if (loaded.status === "invalid") {
+            recovery = {
+                backupPath: preserveCorruptSettings(file),
+                recoveredSavesDirectory: extractSavesDirectory(loaded.text),
+            };
+            recoveredSavesDirectory = recovery.recoveredSavesDirectory;
+        } else if (loaded.status === "ok") {
+            if (!isSettingsRecord(loaded.value)) {
+                recovery = {
+                    backupPath: preserveCorruptSettings(file),
+                    recoveredSavesDirectory: null,
+                };
+            } else {
+                raw = loaded.value;
+                if (hasInvalidSavesDirectory(loaded.value)) {
+                    recovery = {
+                        backupPath: preserveCorruptSettings(file),
+                        recoveredSavesDirectory: null,
+                    };
+                }
+            }
+        }
         this.settings = normalizeSettings(raw);
-        this.savesDirectory = normalizeSavesDirectory(raw);
-        const record = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+        this.savesDirectory = recoveredSavesDirectory ?? normalizeSavesDirectory(raw);
+        const record = isSettingsRecord(raw) ? raw : {};
         this.boothSettings = normalizeBoothSettings(record.booth);
         this.boothPin = normalizeBoothPinRecord(record.boothPin);
+        this.recovery = recovery;
+        if (recovery) {
+            this.save();
+        }
+    }
+
+    /** The recovery details from construction, or null when the settings file was healthy. */
+    getRecovery(): SettingsRecovery | null {
+        return this.recovery ? { ...this.recovery } : null;
     }
 
     get(): LauncherSettings {
@@ -136,6 +179,62 @@ export class SettingsStore {
 function normalizeSavesDirectory(value: unknown): string | null {
     const directory = value && typeof value === "object" ? (value as Record<string, unknown>).savesDirectory : undefined;
     return typeof directory === "string" && path.isAbsolute(directory) ? path.normalize(directory) : null;
+}
+
+type SettingsDocument =
+    | { status: "missing" }
+    | { status: "ok"; value: unknown; text: string }
+    | { status: "invalid"; text: string };
+
+function readSettingsDocument(file: string): SettingsDocument {
+    let text: string;
+    try {
+        text = fs.readFileSync(file, "utf-8");
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return { status: "missing" };
+        }
+        throw error;
+    }
+    try {
+        return { status: "ok", value: JSON.parse(text), text };
+    } catch {
+        return { status: "invalid", text };
+    }
+}
+
+function isSettingsRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasInvalidSavesDirectory(value: Record<string, unknown>): boolean {
+    if (!Object.prototype.hasOwnProperty.call(value, "savesDirectory")) {
+        return false;
+    }
+    const directory = value.savesDirectory;
+    return directory !== null && (typeof directory !== "string" || !path.isAbsolute(directory));
+}
+
+function extractSavesDirectory(text: string): string | null {
+    const match = /"savesDirectory"\s*:\s*("(?:\\.|[^"\\])*")/.exec(text);
+    if (!match?.[1]) {
+        return null;
+    }
+    try {
+        const value: unknown = JSON.parse(match[1]);
+        return typeof value === "string" && path.isAbsolute(value) ? path.normalize(value) : null;
+    } catch {
+        return null;
+    }
+}
+
+function preserveCorruptSettings(file: string): string {
+    const directory = path.dirname(file);
+    const stem = path.basename(file);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = path.join(directory, `${stem}.corrupt-${stamp}-${randomUUID().slice(0, 8)}`);
+    fs.copyFileSync(file, backupPath, fs.constants.COPYFILE_EXCL);
+    return backupPath;
 }
 
 export class LibraryStateStore {
