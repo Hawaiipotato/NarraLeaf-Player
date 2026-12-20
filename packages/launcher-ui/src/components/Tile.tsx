@@ -41,7 +41,10 @@ export function Tile(props: {
     launchLabel: string;
     liveTiles: boolean;
     draggable: boolean;
-    /** The `⋮` button in the corner; off in the phone layout, where a long press opens the menu. */
+    /**
+     * The `⋮` button in the corner. Desktop small tiles leave it to hover/right-click; touch
+     * layouts always show a 48px target, including on small tiles, because there is no hover.
+     */
     menuButton?: boolean;
     dragging: boolean;
     dropSide: DropSide | null;
@@ -106,7 +109,7 @@ export function Tile(props: {
                 {running ? <RunningBadge small={small} /> : null}
             </button>
 
-            {!small && props.menuButton !== false ? (
+            {props.menuButton !== false && (!small || touch) ? (
                 <button
                     type="button"
                     onClick={event => {
@@ -114,14 +117,17 @@ export function Tile(props: {
                         props.onMenu(event, true);
                     }}
                     className={cn(
-                        "nl-focus-ring absolute right-1.5 top-1.5 grid h-6 w-6 cursor-default place-items-center rounded-md bg-black/40 text-white/85 backdrop-blur-sm transition-opacity hover:bg-black/60 hover:text-white",
-                        "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100",
-                        "focus-visible:pointer-events-auto focus-visible:opacity-100 touch:pointer-events-auto touch:opacity-100",
+                        "nl-focus-ring absolute z-10 grid h-12 w-12 cursor-default place-items-center rounded-md text-white transition-opacity",
+                        touch
+                            ? "right-0 top-0 opacity-100"
+                            : "right-1.5 top-1.5 h-6 w-6 bg-black/40 backdrop-blur-sm hover:bg-black/60 hover:text-white pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
                     )}
                     data-tip={t("launcher.tile.moreActions")}
                     aria-label={t("launcher.tile.moreActions")}
                 >
-                    <MoreVertical className="h-3.5 w-3.5" />
+                    <span className={cn("grid place-items-center", touch && "h-8 w-8 rounded-full bg-black/45 backdrop-blur-sm")}>
+                        <MoreVertical className={touch ? "h-4 w-4" : "h-3.5 w-3.5"} />
+                    </span>
                 </button>
             ) : null}
 
