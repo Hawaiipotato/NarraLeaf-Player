@@ -544,7 +544,7 @@ export const ja = {
         gameRunningDelete: "ゲームを実行中。セーブを削除できない",
         gameRunningImport: "ゲームを実行中。セーブをインポートできない",
         saveReadFailed: "セーブを読み込めなかった",
-        exportFailed: "セーブをエクスポートできなかった。選択した文書は空か、一部だけ書き込まれている可能性があります。",
+        exportFailed: "セーブをエクスポートできなかった。選択した文書は空か、一部だけ書き込まれている可能性がある",
         importFailed: "セーブをインポートできなかった",
         cancelled: "インストールを取り消した",
         invalidSettings: "設定が不正",

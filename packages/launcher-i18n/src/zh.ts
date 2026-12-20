@@ -544,7 +544,7 @@ export const zh = {
         gameRunningDelete: "游戏正在运行，存档无法删除",
         gameRunningImport: "游戏正在运行，存档无法导入",
         saveReadFailed: "存档无法读取",
-        exportFailed: "存档无法导出。所选文档可能为空或只写入了一部分。",
+        exportFailed: "存档无法导出：所选文档可能为空或只写入了一部分",
         importFailed: "存档无法导入",
         cancelled: "已取消安装",
         invalidSettings: "设置不合法",
