@@ -70,10 +70,6 @@ jobs:
             args: --mac dmg zip --arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      # No signing identity in the repository: the Windows installer is unsigned
-      # and the macOS app is unsigned, so Gatekeeper still asks on first open.
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
 
@@ -92,11 +88,70 @@ jobs:
 
       - run: yarn build:packages
 
+      - name: Prepare release signing
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+            echo "Workflow dispatch dry run: signing credentials are optional."
+            exit 0
+          fi
+
+          if [[ "${{ matrix.name }}" == macos-* ]]; then
+            test -n "$MAC_CSC_LINK" || { echo "::error::MAC_CSC_LINK is required for a tagged macOS release"; exit 1; }
+            test -n "$MAC_CSC_KEY_PASSWORD" || { echo "::error::MAC_CSC_KEY_PASSWORD is required for a tagged macOS release"; exit 1; }
+            if [[ -n "$APPLE_API_KEY_BASE64" || -n "$APPLE_API_KEY_ID" || -n "$APPLE_API_ISSUER" ]]; then
+              test -n "$APPLE_API_KEY_BASE64" && test -n "$APPLE_API_KEY_ID" && test -n "$APPLE_API_ISSUER" || {
+                echo "::error::APPLE_API_KEY_BASE64, APPLE_API_KEY_ID and APPLE_API_ISSUER must be set together"
+                exit 1
+              }
+              key_path="$RUNNER_TEMP/AuthKey.p8"
+              APPLE_API_KEY_BASE64="$APPLE_API_KEY_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.APPLE_API_KEY_BASE64, "base64"))' "$key_path"
+              chmod 600 "$key_path"
+              printf 'APPLE_API_KEY=%s\n' "$key_path" >> "$GITHUB_ENV"
+            elif [[ -n "$APPLE_ID" || -n "$APPLE_APP_SPECIFIC_PASSWORD" || -n "$APPLE_TEAM_ID" ]]; then
+              test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || {
+                echo "::error::APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set together"
+                exit 1
+              }
+              printf 'APPLE_ID=%s\n' "$APPLE_ID" >> "$GITHUB_ENV"
+              printf 'APPLE_APP_SPECIFIC_PASSWORD=%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
+              printf 'APPLE_TEAM_ID=%s\n' "$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+            else
+              echo "::error::macOS notarization credentials are required for a tagged release"
+              exit 1
+            fi
+            printf 'CSC_LINK=%s\n' "$MAC_CSC_LINK" >> "$GITHUB_ENV"
+            printf 'CSC_KEY_PASSWORD=%s\n' "$MAC_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            test -n "$WIN_CSC_LINK" || { echo "::error::WIN_CSC_LINK is required for a tagged Windows release"; exit 1; }
+            test -n "$WIN_CSC_KEY_PASSWORD" || { echo "::error::WIN_CSC_KEY_PASSWORD is required for a tagged Windows release"; exit 1; }
+            printf 'WIN_CSC_LINK=%s\n' "$WIN_CSC_LINK" >> "$GITHUB_ENV"
+            printf 'WIN_CSC_KEY_PASSWORD=%s\n' "$WIN_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+          fi
+
       - name: Build and package
         working-directory: apps/desktop
+        shell: bash
         run: |
+          extra=()
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            extra=(-c.forceCodeSigning=true)
+          fi
           yarn electron-vite build
-          yarn electron-builder ${{ matrix.args }} --publish never
+          yarn electron-builder ${{ matrix.args }} --publish never "${extra[@]}"
 
       # Proves the packaged binary loads the bundled native module, which is
       # exactly the class of failure a tag build must not discover after upload.
