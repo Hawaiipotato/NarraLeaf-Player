@@ -93,6 +93,7 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 | BottomSheet 返回行、菜单行 | 48px 行高，16px 文字 |
 | TouchRow（手机设置项） | 56px 行高，16px 标签 |
 | 手机导入 FAB | 56px |
+| 触屏图标按钮、分组操作、Toast 关闭 | 48px 正方形（图标视觉尺寸不变） |
 
 这些值只属于手机布局。桌面页面、菜单与模态继续使用控件刻度（28/36/40）和 page 密度的 item，不用触控值反推桌面尺寸。
 

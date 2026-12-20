@@ -8,6 +8,7 @@
  */
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode, Ref, SelectHTMLAttributes, InputHTMLAttributes } from "react";
 import { ChevronDown } from "lucide-react";
+import { useTouchLayout } from "../layout/touch";
 import { cn } from "./cn";
 
 export type ControlSize = "sm" | "md" | "lg";
@@ -66,6 +67,7 @@ export function IconButton({
     type,
     ...props
 }: Omit<ButtonProps, "fullWidth"> & { "aria-label": string }) {
+    const touch = useTouchLayout();
     return (
         <button
             type={type ?? "button"}
@@ -75,6 +77,7 @@ export function IconButton({
                 "disabled:cursor-not-allowed disabled:opacity-50",
                 BUTTON_VARIANT_CLASS[variant],
                 CONTROL_SQUARE_CLASS[size],
+                touch && "h-12 w-12",
                 className,
             )}
             {...props}

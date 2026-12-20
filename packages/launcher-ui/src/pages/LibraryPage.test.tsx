@@ -91,3 +91,36 @@ describe("LibraryPage touch menu", () => {
         expect(onLaunch).not.toHaveBeenCalled();
     });
 });
+
+describe("LibraryPage touch group targets", () => {
+    it("gives the group name and action buttons a 48px hit area", () => {
+        render(
+            <TouchLayoutContext.Provider value>
+                <LibraryPage
+                    games={[game]}
+                    layout={{ groups: [{ id: "main", name: "Main", tiles: [{ gameId: game.gameId, size: "medium" }] }] }}
+                    running={new Set()}
+                    installing={false}
+                    dragAndDrop={false}
+                    liveTiles={false}
+                    launchLabel={() => "Start"}
+                    renamingGroupId={null}
+                    onRenamingGroupChange={vi.fn()}
+                    onImport={vi.fn()}
+                    onOpenSettings={vi.fn()}
+                    onLaunch={vi.fn()}
+                    onMenu={vi.fn()}
+                    onLayoutChange={vi.fn()}
+                />
+            </TouchLayoutContext.Provider>,
+        );
+
+        const rename = screen.getByRole("button", { name: "Main" });
+        const actions = screen.getByRole("button", { name: t("launcher.group.actions") });
+        expect(rename.className).toContain("h-12");
+        expect(actions.className).toContain("h-12");
+        expect(actions.className).toContain("w-12");
+        expect(actions.querySelector("svg")?.getAttribute("class")).toContain("h-4");
+        expect(actions.querySelector("svg")?.getAttribute("class")).toContain("w-4");
+    });
+});

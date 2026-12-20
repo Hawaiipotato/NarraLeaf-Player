@@ -276,7 +276,7 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
                 <Button
                     size={props.touch ? "md" : "sm"}
                     variant="danger"
-                    className={cn("shrink-0", props.touch && "min-h-11")}
+                    className={cn("shrink-0", props.touch && "min-h-12")}
                     disabled={props.locked}
                     onClick={props.onDelete}
                 >
@@ -285,11 +285,7 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
             ) : (
                 <IconButton
                     size={props.touch ? "lg" : "sm"}
-                    className={cn(
-                        "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger",
-                        // The touch layout asks for a 44px target; the desktop keeps its 28px square.
-                        props.touch && "h-11 w-11",
-                    )}
+                    className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger"
                     disabled={props.locked}
                     onClick={() => setArmed(true)}
                     aria-label={t("common.delete")}

@@ -4,6 +4,7 @@ import type { GameVersion, LibraryGame } from "@narraleaf/player-launcher-protoc
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatRelative } from "../format";
+import { useTouchLayout } from "../layout/touch";
 import { Modal } from "../ui/Modal";
 import { Badge, Button, IconButton, InfoField, TEXT, dialogFooterButtonClass } from "../ui/controls";
 import { cn } from "../ui/cn";
@@ -114,6 +115,7 @@ function VersionsSection(props: {
     onChanged: () => void;
 }) {
     const api = getLauncher();
+    const touch = useTouchLayout();
     const [versions, setVersions] = useState<GameVersion[] | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
     const supported = typeof api.listGameVersions === "function";
@@ -176,8 +178,9 @@ function VersionsSection(props: {
                             <Badge tone="success">{t("info.versionActive")}</Badge>
                         ) : (
                             <Button
-                                size="sm"
+                                size={touch ? "lg" : "sm"}
                                 variant="secondary"
+                                className={touch ? "min-h-12" : undefined}
                                 disabled={props.running || busy !== null}
                                 onClick={() => void activate(version)}
                             >
