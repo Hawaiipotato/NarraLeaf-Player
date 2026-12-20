@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { closeCustody, createCustody, custodyName, recordScratch, rememberForNotice, reportRetention } from "./custody";
+import { quarantineFile, restoreQuarantined, sameFileVersion } from "./safe-removal";
 
 function describe(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -42,18 +43,28 @@ function release(slot: string, guard: () => void, check: () => void, expectedLin
         check();
         guard();
         const current = inspect(slot);
-        if (!current?.isFile() || current.dev !== before.dev || current.ino !== before.ino ||
-            current.size !== before.size || current.mtimeNs !== before.mtimeNs || current.mode !== before.mode) {
-            throw new Error(`File changed at ${slot}`);
-        }
+        if (!current || !sameFileVersion(current, before)) throw new Error(`File changed at ${slot}`);
         if (expectedLinks !== undefined && (before.nlink !== BigInt(expectedLinks) || current.nlink !== before.nlink)) {
             throw new OutsideLinkError(`Outside link to ${slot}: ${before.nlink} links, this operation made ${expectedLinks}`);
         }
+        // Rename first so a writer replacing the known name is quarantined and inspected,
+        // never passed to unlink under the name we checked earlier.
+        const quarantined = quarantineFile(slot);
+        if (!sameFileVersion(quarantined.stat, before)) {
+            throw new RetainedFileError(`File changed at ${slot}; retained at ${quarantined.path}`);
+        }
+        if (expectedLinks !== undefined && quarantined.stat.nlink !== before.nlink) {
+            throw new OutsideLinkError(`Outside link to ${slot}: ${quarantined.stat.nlink} links, this operation made ${expectedLinks}`);
+        }
         let failure: unknown;
         try {
-            fs.unlinkSync(slot);
+            fs.unlinkSync(quarantined.path);
         } catch (error) {
             failure = error;
+        }
+        if (failure) {
+            restoreQuarantined(quarantined);
+            throw failure;
         }
         const after = fs.fstatSync(fd, { bigint: true });
         if (after.nlink === 0n && (before.nlink > 1n || after.size !== before.size || after.mtimeNs !== before.mtimeNs)) {
@@ -61,9 +72,11 @@ function release(slot: string, guard: () => void, check: () => void, expectedLin
             fs.writeFileSync(rescued, fs.readFileSync(fd), { flag: "wx", mode: 0o600 });
             throw new Error(`File changed during cleanup. Recovered data at ${rescued}`);
         }
-        if (failure) throw failure;
         guard();
-        if (inspect(slot) || after.nlink !== before.nlink - 1n) throw new Error(`Unexpected removal at ${slot}`);
+        if (inspect(slot) || after.nlink !== before.nlink - 1n) {
+            if (after.nlink === before.nlink && inspect(quarantined.path)) restoreQuarantined(quarantined);
+            throw new Error(`Unexpected removal at ${slot}`);
+        }
     } finally {
         fs.closeSync(fd);
     }

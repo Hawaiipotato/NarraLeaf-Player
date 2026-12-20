@@ -169,7 +169,7 @@ describe("settings rollback notices", () => {
             if (to === settings && String(from).endsWith(".prior")) prior = String(from);
         });
         vi.spyOn(fs, "unlinkSync").mockImplementation(name => {
-            if (name === prior) throw new Error("release refused");
+            if (String(name).endsWith(".prior")) throw new Error("release refused");
             unlinkSync(name);
         });
         for (const text of failedSave()) {
@@ -719,7 +719,8 @@ describe("save directory changes", () => {
         let writes = 0;
         try {
             vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-                if (fd >= 0 && String(from).endsWith(".recovery") && fs.statSync(from).ino === fs.fstatSync(fd).ino) {
+                if (fd >= 0 && [source, target].includes(path.dirname(String(from))) && String(from).endsWith(".recovery") &&
+                    fs.statSync(from).ino === fs.fstatSync(fd).ino) {
                     writes++;
                     fs.writeSync(fd, theirs, 0, theirs.length, 0);
                     fs.fsyncSync(fd);
