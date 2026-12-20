@@ -301,7 +301,9 @@ class SaveStore(
     fun importFrom(source: File): SaveSummary {
         val temporary = File(file.parentFile, ".import-${UUID.randomUUID()}.tmp")
         try {
-            source.copyTo(temporary, overwrite = false)
+            source.inputStream().use { input ->
+                BoundedCopy.copyToFile(input, temporary, BoundedCopy.MAX_SAVE_FILE_BYTES)
+            }
             SaveFiles.validate(temporary, gameId, driver, messages)
             val hadOld = file.exists()
             val liveIsHealthy = hadOld && runCatching {

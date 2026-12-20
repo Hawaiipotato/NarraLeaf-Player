@@ -30,6 +30,7 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import cn.mewbaka.narraleaf.player.core.BoundedCopy
 import cn.mewbaka.narraleaf.player.core.InstallReport
 import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
@@ -413,7 +414,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             val name = displayName(uri) ?: uri.lastPathSegment ?: "package.nlgame"
             val copy = File(cacheDir, "imports/${UUID.randomUUID()}.nlgame")
             try {
-                copyToFile(uri, copy)
+                copyToFile(uri, copy, BoundedCopy.MAX_GAME_PACKAGE_BYTES)
                 app.library.install(copy, name, prompts)
             } catch (error: Exception) {
                 Log.w(TAG, "Cannot install $name", error)
@@ -515,7 +516,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             app.io.execute {
                 val scratch = File(cacheDir, "imports/${UUID.randomUUID()}.nlsave")
                 try {
-                    copyToFile(source, scratch)
+                    copyToFile(source, scratch, BoundedCopy.MAX_SAVE_FILE_BYTES)
                     val result = app.service.importSave(gameId, scratch)
                     if (result.isOk()) {
                         app.notifyLibraryChanged()
@@ -579,7 +580,9 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         override fun snapshotTo(backup: File): Boolean {
             val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull() ?: return false
             return runCatching {
-                input.use { source -> backup.outputStream().use { source.copyTo(it) } }
+                input.use { source ->
+                    BoundedCopy.copyToFile(source, backup, BoundedCopy.MAX_SAVE_FILE_BYTES)
+                }
             }.isSuccess
         }
 
@@ -597,11 +600,20 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
     }
 
-    private fun copyToFile(uri: Uri, target: File) {
-        target.parentFile?.mkdirs()
+    private fun copyToFile(uri: Uri, target: File, maxBytes: Long) {
+        val declared = declaredSize(uri)
+        if (declared != null && declared > maxBytes) {
+            throw BoundedCopy.LimitExceededException(maxBytes)
+        }
         val input = contentResolver.openInputStream(uri) ?: error("No input stream for $uri")
-        input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
+        input.use { stream -> BoundedCopy.copyToFile(stream, target, maxBytes) }
     }
+
+    private fun declaredSize(uri: Uri): Long? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+        }
+    }.getOrNull()
 
     private fun displayName(uri: Uri): String? = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
