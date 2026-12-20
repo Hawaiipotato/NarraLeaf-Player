@@ -418,7 +418,9 @@ export class AppController {
                 this.libraryState.forget(gameId);
                 this.persistLayout();
                 this.notifyLibraryChanged(true);
-                return failure("io_error", error instanceof Error ? error.message : t("errors.removeFailed"));
+                return failure("io_error", t("errors.removeSavesFailed", {
+                    reason: error instanceof Error ? error.message : t("errors.removeFailed"),
+                }));
             }
             if (error instanceof DirectoryLockedError) {
                 return failure("io_error", error.message);

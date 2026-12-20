@@ -383,6 +383,7 @@ export const ja = {
         installFailed: "ゲームパッケージをインストールできなかった",
         recordFailed: "インストール結果を書き込めなかった",
         removeFailed: "ゲームファイルを削除できなかった",
+        removeSavesFailed: "ゲームは削除されたが、一部のセーブファイルを削除できなかった。{reason}",
         fileNotFound: "ファイルが見つからない",
         noPermission: "書き込み権限がない",
         notInstalled: "ゲームがインストールされていない",

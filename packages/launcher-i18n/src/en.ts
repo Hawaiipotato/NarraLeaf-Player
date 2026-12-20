@@ -407,6 +407,7 @@ export const en = {
         installFailed: "The game package could not be installed.",
         recordFailed: "The installation could not be recorded.",
         removeFailed: "The game files could not be deleted.",
+        removeSavesFailed: "The game was removed, but some save files could not be deleted. {reason}",
         fileNotFound: "File not found.",
         noPermission: "No permission to write.",
         notInstalled: "That game is not installed.",

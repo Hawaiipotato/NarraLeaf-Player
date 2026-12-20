@@ -383,6 +383,7 @@ export const zh = {
         installFailed: "游戏包无法安装",
         recordFailed: "安装结果无法写入",
         removeFailed: "游戏文件无法删除",
+        removeSavesFailed: "游戏已移除，但部分存档文件未能删除。{reason}",
         fileNotFound: "找不到文件",
         noPermission: "没有写入权限",
         notInstalled: "游戏没有安装",
