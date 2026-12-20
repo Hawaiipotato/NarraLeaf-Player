@@ -6,6 +6,7 @@ import {
     reportInterrupted, reportRetention, sweepCustody,
 } from "./custody";
 import { captureFile, OutsideLinkError, releaseLinked, RetainedFileError } from "./file-cleanup";
+import { withDirectoryLocks } from "./directory-lock";
 import {
     DEFAULT_LAUNCHER_SETTINGS,
     type BoothSettings,
@@ -214,6 +215,12 @@ function installSettings(file: string, data: string, previous: SettingsVersion |
     defer: (release: () => void) => void, beforeCommit?: () => void): SettingsVersion {
     const directory = path.dirname(file);
     fs.mkdirSync(directory, { recursive: true });
+    return withDirectoryLocks([directory], () => installSettingsLocked(file, data, previous, defer, beforeCommit));
+}
+
+function installSettingsLocked(file: string, data: string, previous: SettingsVersion | undefined,
+    defer: (release: () => void) => void, beforeCommit?: () => void): SettingsVersion {
+    const directory = path.dirname(file);
     const custody = createCustody(directory, `Publishing ${file}`);
     const temporary = custodyName(custody, ".tmp");
     const prior = custodyName(custody, ".prior");

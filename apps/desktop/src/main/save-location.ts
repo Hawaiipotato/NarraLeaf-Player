@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { reportRetention } from "./custody";
+import { DirectoryLockedError, rmdirUnderCooperativeLock, withDirectoryLocks } from "./directory-lock";
 import { captureFile, sameObject } from "./file-cleanup";
 import { SettingsUnconfirmedError } from "./state";
 
@@ -77,23 +79,25 @@ export function checkSaveDirectory(target: string, forbidden: readonly string[])
     if (forbidden.some(root => isWithin(target, root))) {
         return "forbidden";
     }
-    const probe = path.join(target, `.nlplayer-probe-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
-    let fd: number;
-    try {
-        fd = fs.openSync(probe, "wx");
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Probe name occupied: ${probe}`);
-        return "notWritable";
-    }
-    try {
-        const owner = fs.fstatSync(fd, { bigint: true });
-        captureFile(probe, slot => {
-            if (!sameObject(slot, owner) || fs.lstatSync(slot).size !== 0) throw new Error(`Probe changed: ${probe}`);
-        }, { strictLinks: true });
-        return null;
-    } finally {
-        fs.closeSync(fd);
-    }
+    return withDirectoryLocks([target], () => {
+        const probe = path.join(target, `.nlplayer-probe-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+        let fd: number;
+        try {
+            fd = fs.openSync(probe, "wx");
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Probe name occupied: ${probe}`);
+            return "notWritable";
+        }
+        try {
+            const owner = fs.fstatSync(fd, { bigint: true });
+            captureFile(probe, slot => {
+                if (!sameObject(slot, owner) || fs.lstatSync(slot).size !== 0) throw new Error(`Probe changed: ${probe}`);
+            }, { strictLinks: true });
+            return null;
+        } finally {
+            fs.closeSync(fd);
+        }
+    });
 }
 
 export function listSaveFiles(directory: string): string[] {
@@ -153,6 +157,13 @@ function requireAbsent(file: string): void {
 }
 
 export function relocateSaves(
+    plan: RelocationPlan, policy: ConflictPolicy, stamp: string, persist?: (beforeCommit: () => void) => void,
+): RelocationResult {
+    const directories = [plan.from, plan.to].filter(directory => isDirectoryAvailable(directory));
+    return withDirectoryLocks(directories, () => relocateSavesLocked(plan, policy, stamp, persist));
+}
+
+function relocateSavesLocked(
     plan: RelocationPlan, policy: ConflictPolicy, stamp: string, persist?: (beforeCommit: () => void) => void,
 ): RelocationResult {
     const sourceBackups = backupsDirFor(plan.from);
@@ -283,7 +294,7 @@ export function relocateSaves(
         cleanup(rollbackErrors);
         if (!targetBackupsExisted) {
             try {
-                fs.rmdirSync(targetBackups);
+                rmdirUnderCooperativeLock(targetBackups);
             } catch (removeError) {
                 rollbackErrors.push(`Could not remove ${targetBackups}: ${describeError(removeError)}`);
             }
@@ -309,7 +320,7 @@ export function relocateSaves(
     }
     cleanup(cleanupErrors);
     try {
-        fs.rmdirSync(sourceBackups);
+        rmdirUnderCooperativeLock(sourceBackups);
     } catch {
         // An empty backups directory is optional.
     }
@@ -418,7 +429,7 @@ export function relocateSaves(
         for (const directory of archives.values()) {
             if (occupied.has(directory)) continue;
             try {
-                fs.rmdirSync(directory);
+                rmdirUnderCooperativeLock(directory);
             } catch (error) {
                 errors.push(describeError(error));
             }
@@ -443,7 +454,7 @@ export function relocateSaves(
         }
         for (const directory of workspaces.values()) {
             try {
-                fs.rmdirSync(directory);
+                rmdirUnderCooperativeLock(directory);
             } catch (error) {
                 errors.push(`Could not remove ${directory}: ${describeError(error)}`);
             }
@@ -615,6 +626,18 @@ function describeError(error: unknown): string {
 
 /** Temporaries a crash left behind; removed on startup so they never look like saves. */
 export function removeStaleTemporaries(savesDir: string): void {
+    const backups = backupsDirFor(savesDir);
+    const directories = isDirectoryAvailable(savesDir) ? [savesDir] : isDirectoryAvailable(backups) ? [backups] : [];
+    if (directories.length === 0) return;
+    try {
+        withDirectoryLocks(directories, () => removeStaleTemporariesLocked(savesDir));
+    } catch (error) {
+        if (!(error instanceof DirectoryLockedError)) throw error;
+        reportRetention(savesDir, String(error));
+    }
+}
+
+function removeStaleTemporariesLocked(savesDir: string): void {
     for (const directory of [savesDir, backupsDirFor(savesDir)]) {
         let files;
         try {
