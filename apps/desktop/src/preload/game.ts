@@ -55,18 +55,18 @@ if (boot) {
         },
     };
     contextBridge.exposeInMainWorld(HOST_GLOBAL, bridge);
-
-    if (boot.booth) {
-        setupBoothOverlay();
-    }
 }
 
 type OverlayParts = {
     host: HTMLDivElement;
+    shadow: ShadowRoot;
     backdrop: HTMLDivElement;
     panel: HTMLDivElement;
     hint: HTMLDivElement;
 };
+
+const OVERLAY_FOCUSABLE_SELECTOR =
+    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 let parts: OverlayParts | null = null;
 let state: BoothOverlayState = { kind: "none" };
@@ -75,6 +75,9 @@ let countdownNumber: HTMLSpanElement | null = null;
 let countdownBar: HTMLDivElement | null = null;
 let pinInput: HTMLInputElement | null = null;
 let lastActivitySent = 0;
+const overlayInert = new Map<HTMLElement, boolean>();
+let overlayObserver: MutationObserver | null = null;
+let overlayPreviousFocus: HTMLElement | null = null;
 
 function setupBoothOverlay(): void {
     const report = (): void => {
@@ -90,6 +93,7 @@ function setupBoothOverlay(): void {
     window.addEventListener("keydown", report, { capture: true });
     window.addEventListener("wheel", report, { capture: true, passive: true });
     window.addEventListener("touchstart", report, { capture: true, passive: true });
+    document.addEventListener("keydown", trapOverlayFocus, true);
 
     ipcRenderer.on(CHANNEL.boothOverlay, (_event, next: BoothOverlayState) => {
         state = next;
@@ -112,6 +116,73 @@ function setupBoothOverlay(): void {
     }, 1_000);
 }
 
+function overlayIsModal(): boolean {
+    return state.kind === "idle" || state.kind === "exit" || state.kind === "cleaning";
+}
+
+function syncOverlayInert(): void {
+    if (!parts) {
+        return;
+    }
+    if (overlayIsModal()) {
+        for (const child of Array.from(document.body.children)) {
+            if (!(child instanceof HTMLElement) || child === parts.host) {
+                continue;
+            }
+            if (!overlayInert.has(child)) {
+                overlayInert.set(child, child.hasAttribute("inert"));
+            }
+            child.setAttribute("inert", "");
+        }
+        if (!overlayObserver && typeof MutationObserver !== "undefined") {
+            overlayObserver = new MutationObserver(() => {
+                if (overlayIsModal()) {
+                    syncOverlayInert();
+                }
+            });
+            overlayObserver.observe(document.body, { childList: true });
+        }
+        return;
+    }
+    overlayObserver?.disconnect();
+    overlayObserver = null;
+    for (const [element, wasInert] of overlayInert) {
+        if (element.isConnected) {
+            element.toggleAttribute("inert", wasInert);
+        }
+    }
+    overlayInert.clear();
+}
+
+function trapOverlayFocus(event: KeyboardEvent): void {
+    if (event.key !== "Tab" || !parts || !overlayIsModal()) {
+        return;
+    }
+    const { panel, shadow } = parts;
+    const focusable = Array.from(panel.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR))
+        .filter(element => !element.hasAttribute("inert") && element.getClientRects().length > 0);
+    if (focusable.length === 0) {
+        event.preventDefault();
+        panel.focus({ preventScroll: true });
+        return;
+    }
+    const first = focusable[0]!;
+    const last = focusable[focusable.length - 1]!;
+    const active = shadow.activeElement;
+    const inside = active !== null && panel.contains(active);
+    if (event.shiftKey) {
+        if (!inside || active === panel || active === first) {
+            event.preventDefault();
+            last.focus({ preventScroll: true });
+        }
+        return;
+    }
+    if (!inside || active === panel || active === last) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+    }
+}
+
 function ensureOverlay(): void {
     if (parts || !document.body) {
         applyOverlay();
@@ -129,6 +200,7 @@ function ensureOverlay(): void {
     panel.className = "panel";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
+    panel.tabIndex = -1;
     backdrop.appendChild(panel);
     const hint = document.createElement("div");
     hint.className = "toast";
@@ -138,7 +210,7 @@ function ensureOverlay(): void {
         host.addEventListener(type, event => event.stopPropagation());
     }
     document.body.appendChild(host);
-    parts = { host, backdrop, panel, hint };
+    parts = { host, shadow, backdrop, panel, hint };
     applyOverlay();
 }
 
@@ -154,12 +226,20 @@ function applyOverlay(): void {
         return;
     }
     const { backdrop, panel, hint } = parts;
+    const wasModal = renderedKind === "idle" || renderedKind === "exit" || renderedKind === "cleaning";
+    const modal = overlayIsModal();
+    if (modal && !wasModal) {
+        const active = document.activeElement;
+        overlayPreviousFocus = active instanceof HTMLElement && active !== document.body && active !== parts.host
+            ? active
+            : null;
+    }
     pinInput = null;
     renderedKind = state.kind;
     countdownNumber = null;
     countdownBar = null;
     panel.replaceChildren();
-    const modal = state.kind === "idle" || state.kind === "exit" || state.kind === "cleaning";
+    syncOverlayInert();
     backdrop.style.display = modal ? "flex" : "none";
     hint.style.display = state.kind === "mutedHint" ? "flex" : "none";
     if (modal) {
@@ -170,6 +250,13 @@ function applyOverlay(): void {
             }
         } catch {
             // Not every page exposes the API; the overlay still draws.
+        }
+        panel.focus({ preventScroll: true });
+    } else if (wasModal) {
+        const previous = overlayPreviousFocus;
+        overlayPreviousFocus = null;
+        if (previous?.isConnected) {
+            previous.focus({ preventScroll: true });
         }
     }
 
@@ -376,7 +463,7 @@ const OVERLAY_CSS = `
 }
 .panel {
     width: min(460px, calc(100vw - 48px));
-    padding: 26px; border-radius: 8px;
+    padding: 26px; border-radius: 8px; outline: none;
     border: 1px solid rgba(255, 255, 255, 0.10);
     background: #22242a;
     color: #eef1f5;
@@ -482,3 +569,8 @@ input::placeholder { color: #9aa3ae; opacity: 1; letter-spacing: normal; }
     *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 `;
+
+// Run after all overlay state and styles have been initialized.
+if (boot?.booth) {
+    setupBoothOverlay();
+}

@@ -49,6 +49,7 @@ export function TooltipHost() {
         let timer: number | undefined;
         let cooling: number | undefined;
         let warm = false;
+        let pointerMode = false;
         let current: HTMLElement | null = null;
 
         const hide = (): void => {
@@ -67,6 +68,7 @@ export function TooltipHost() {
         };
 
         const onPointerMove = (event: PointerEvent): void => {
+            pointerMode = true;
             const hit = document.elementFromPoint(event.clientX, event.clientY);
             const target = hit instanceof Element ? hit.closest<HTMLElement>("[data-tip]") : null;
             if (target === current) {
@@ -96,9 +98,41 @@ export function TooltipHost() {
             warm = false;
         };
 
+        const onPointerDown = (): void => {
+            pointerMode = true;
+            reset();
+        };
+
+        const onKeyDown = (): void => {
+            pointerMode = false;
+            reset();
+        };
+
+        const onFocusIn = (event: FocusEvent): void => {
+            if (pointerMode) {
+                return;
+            }
+            const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-tip]") : null;
+            if (!target) {
+                return;
+            }
+            window.clearTimeout(timer);
+            window.clearTimeout(cooling);
+            current = target;
+            show(target);
+        };
+
+        const onFocusOut = (event: FocusEvent): void => {
+            if (event.target instanceof Node && current?.contains(event.target)) {
+                hide();
+            }
+        };
+
         document.addEventListener("pointermove", onPointerMove, true);
-        document.addEventListener("pointerdown", reset, true);
-        document.addEventListener("keydown", reset, true);
+        document.addEventListener("pointerdown", onPointerDown, true);
+        document.addEventListener("keydown", onKeyDown, true);
+        document.addEventListener("focusin", onFocusIn, true);
+        document.addEventListener("focusout", onFocusOut, true);
         document.addEventListener("scroll", reset, true);
         document.addEventListener("pointerleave", reset);
         window.addEventListener("blur", reset);
@@ -106,8 +140,10 @@ export function TooltipHost() {
             window.clearTimeout(timer);
             window.clearTimeout(cooling);
             document.removeEventListener("pointermove", onPointerMove, true);
-            document.removeEventListener("pointerdown", reset, true);
-            document.removeEventListener("keydown", reset, true);
+            document.removeEventListener("pointerdown", onPointerDown, true);
+            document.removeEventListener("keydown", onKeyDown, true);
+            document.removeEventListener("focusin", onFocusIn, true);
+            document.removeEventListener("focusout", onFocusOut, true);
             document.removeEventListener("scroll", reset, true);
             document.removeEventListener("pointerleave", reset);
             window.removeEventListener("blur", reset);

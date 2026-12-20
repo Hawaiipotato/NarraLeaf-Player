@@ -58,9 +58,9 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 | `controls.tsx` | `Button` / `IconButton`、`Input`、`Select`（原生 select 套 Studio 触发器外观）、`Badge`、`InfoField`、`dialogFooterButtonClass`、尺寸刻度与 `TEXT` 文字层级 |
 | `Switch`（`controls.tsx`） | Studio 的开/关切换：开启时轨道用 70% 主色，禁用时仍能看出当前状态 |
 | `Modal.tsx` | Studio `Modal` 的布局、配色与动效 |
-| `ContextMenu.tsx` | Studio 菜单：`px-3 py-1.5 text-sm` 行，悬停与键盘焦点同一种 `bg-fill`；`submenu` 项在行旁展开二级面板，右侧放不下时翻到左侧 |
+| `ContextMenu.tsx` | Studio 菜单：`px-3 py-1.5 text-sm` 行，悬停与键盘焦点同一种 `bg-fill`；`aria-activedescendant` 向读屏暴露当前项，支持 Home / End / 方向键 / Tab / Esc；`submenu` 项在行旁展开二级面板，右侧放不下时翻到左侧 |
 | `BottomSheet.tsx` | 手机布局的底部面板 `BottomSheet` 与菜单形态 `MenuSheet`：scrim、返回、Esc 和下拖关闭 |
-| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title`；`data-tip-side` 支持 top / bottom / left / right，空间不足时翻到对侧 |
+| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title`；悬停与键盘 focus / blur 都会显示和隐藏；`data-tip-side` 支持 top / bottom / left / right，空间不足时翻到对侧 |
 | `Toasts.tsx` | Studio 通知卡：`surface-overlay`、左侧 2px 类型色条 |
 
 所有 portal 对话框（`Modal`、`FullPage`、`BottomSheet`、`MenuSheet`）共用 `ui/dialogLayer.ts` 的层栈：只有顶层接收 Escape 与 Tab，其他 body 子节点标为 `inert`，关闭顶层后恢复焦点。
@@ -115,7 +115,7 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 
 展台 overlay（退出密码、空闲倒计时、清理进度、静音提示）注入游戏页面的 closed shadow root，拿不到启动器的 CSS 变量，因此 `apps/desktop/src/preload/game.ts` 的 `OVERLAY_CSS` 直接写与 §2 表格相等的字面值：面板 `#22242a`（`surface-overlay`，平涂）、文字 `#eef1f5` / `#9aa3ae` / `#8993a1`、白色 10% / 20% 的边框与 5% / 10% 的填充、主色 `#40a8c4` 配深色 `#0f1115` 按钮文字、警示 `#ccaa5c`、危险文字 `#f09586`。圆角用浮层 8px、控件 6px，控件高度 36px，字号只用 16 / 14 / 12 / 11。
 
-overlay 常暗，叠在游戏画面上，不跟随启动器的亮暗主题：这是已登记的主题例外。倒计时数字保留 48px，作为展台 overlay 的主信息展示例外；除此之外 overlay 不另立字号。
+overlay 的模态状态（退出、空闲、清理）把游戏页面其余 body 子节点设为 `inert`，将 Tab 焦点限制在面板内，关闭后恢复打开前的焦点。overlay 常暗，叠在游戏画面上，不跟随启动器的亮暗主题：这是已登记的主题例外。倒计时数字保留 48px，作为展台 overlay 的主信息展示例外；除此之外 overlay 不另立字号。
 
 ## 6. 文案与 i18n
 
