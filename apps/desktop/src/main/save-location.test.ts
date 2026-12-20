@@ -322,9 +322,11 @@ describe("checkSaveDirectory", () => {
 });
 
 describe("removeStaleTemporaries", () => {
-    it("removes only leftovers of an interrupted move", () => {
+    it("removes leftovers of interrupted moves and imports", () => {
         write(path.join(from, ".a__one.nlsave.ab12cd34.relocating"), "partial");
         write(path.join(from, "backups", ".x.nlsave.00000000.relocating"), "partial");
+        write(path.join(from, ".import-12345678-1234-1234-1234-123456789abc.tmp"), "partial import");
+        write(path.join(from, "backups", ".import-backup.tmp"), "partial backup import");
         write(path.join(from, "a__one.nlsave"), "1");
         removeStaleTemporaries(from);
         expect(list(from)).toEqual(["a__one.nlsave", "backups"]);

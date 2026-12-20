@@ -219,10 +219,41 @@ describe("save import validation", () => {
             expect(store.read("slot-1")?.savedGame).toEqual({ meta: { lastSentence: "Existing progress" } });
             expect(store.getPersistence("chapter")).toBe(3);
             expect(fs.readdirSync(backupsDir)).toEqual([]);
+            expect(fs.readdirSync(path.dirname(store.filePath)).filter(name => name.startsWith(".import-"))).toEqual([]);
             store.close();
             store.open();
             expect(store.read("slot-1")?.savedGame).toEqual({ meta: { lastSentence: "Existing progress" } });
             expect(store.getPersistence("chapter")).toBe(3);
+        } finally {
+            store.close();
+        }
+    });
+
+    it("removes the temporary copy when copying the selected save fails", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test").open();
+        try {
+            store.write({
+                id: "slot-1",
+                savedGame: { meta: { lastSentence: "Existing progress" } },
+                capture: null,
+                metadata: null,
+                compatibility: undefined,
+                playtimeSeconds: undefined,
+            });
+            const candidate = createSave();
+            const realCopy = fs.copyFileSync;
+            vi.spyOn(fs, "copyFileSync").mockImplementation((...args: Parameters<typeof fs.copyFileSync>) => {
+                if (String(args[1]).includes(".import-")) {
+                    fs.writeFileSync(args[1], "partial import");
+                    throw new Error("copy interrupted");
+                }
+                realCopy(...args);
+            });
+
+            expect(() => store.importFrom(candidate)).toThrow("copy interrupted");
+            expect(fs.readdirSync(path.dirname(file)).filter(name => name.startsWith(".import-"))).toEqual([]);
+            expect(store.read("slot-1")?.savedGame).toEqual({ meta: { lastSentence: "Existing progress" } });
         } finally {
             store.close();
         }

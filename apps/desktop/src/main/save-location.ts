@@ -265,7 +265,8 @@ function describeError(error: unknown): string {
 export function removeStaleTemporaries(savesDir: string): void {
     for (const directory of [savesDir, backupsDirFor(savesDir)]) {
         for (const name of listFiles(directory, true)) {
-            if (name.startsWith(".") && name.endsWith(TEMP_SUFFIX)) {
+            if ((name.startsWith(".") && name.endsWith(TEMP_SUFFIX))
+                || (name.startsWith(".import-") && name.endsWith(".tmp"))) {
                 fs.rmSync(path.join(directory, name), { force: true });
             }
         }

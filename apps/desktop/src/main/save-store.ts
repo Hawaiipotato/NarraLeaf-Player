@@ -369,8 +369,8 @@ export class SaveStore {
      */
     importFrom(sourcePath: string): SaveSummary {
         const temporary = path.join(path.dirname(this.filePath), `.import-${randomUUID()}.tmp`);
-        fs.copyFileSync(sourcePath, temporary);
         try {
+            fs.copyFileSync(sourcePath, temporary);
             validateSaveFile(temporary, this.gameId);
             let corruptCopy: string | null = null;
             if (fs.existsSync(this.filePath)) {
