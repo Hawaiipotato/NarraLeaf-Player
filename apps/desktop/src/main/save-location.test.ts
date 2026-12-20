@@ -151,6 +151,27 @@ describe("relocateSaves", () => {
         expect(snapshot(to)).toEqual(originalTo);
     });
 
+    it("restores deleted sources and rolls back both directories when cleanup fails partway", () => {
+        write(path.join(from, "a__one.nlsave"), "old a");
+        write(path.join(from, "b__two.nlsave"), "old b");
+        write(path.join(from, "backups", "a-old.nlsave"), "old backup a");
+        write(path.join(from, "backups", "b-old.nlsave"), "old backup b");
+        const originalFrom = snapshot(from);
+        const originalTo = snapshot(to);
+        const busy = path.join(from, "b__two.nlsave");
+        const realRemove = fs.rmSync;
+        vi.spyOn(fs, "rmSync").mockImplementation((...args: Parameters<typeof fs.rmSync>) => {
+            if (String(args[0]) === busy) {
+                throw Object.assign(new Error("file is busy"), { code: "EBUSY" });
+            }
+            realRemove(...args);
+        });
+
+        expect(() => relocateSaves(planRelocation(from, to), "keepTarget", "T")).toThrow("file is busy");
+        expect(snapshot(from)).toEqual(originalFrom);
+        expect(snapshot(to)).toEqual(originalTo);
+    });
+
     it("restores replaced target saves and removes a newly created backups directory when a rename fails", () => {
         write(path.join(from, "a__one.nlsave"), "old a");
         write(path.join(from, "b__two.nlsave"), "old b");

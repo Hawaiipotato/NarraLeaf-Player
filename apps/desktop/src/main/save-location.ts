@@ -125,6 +125,7 @@ export function relocateSaves(plan: RelocationPlan, policy: ConflictPolicy, stam
     type Committed = { from: string; to: string; kind: "staged" | "existing" };
     const staged: Staged[] = [];
     const committed: Committed[] = [];
+    const committedCopies = new Map<Staged, string>();
     try {
         for (const name of plan.files) {
             stage(path.join(plan.from, name), plan.to, name, "save");
@@ -135,22 +136,75 @@ export function relocateSaves(plan: RelocationPlan, policy: ConflictPolicy, stam
         const conflicts = new Set(plan.conflicts);
         for (const entry of staged) {
             if (entry.kind === "backup") {
-                commit(entry.temporary, uniquePath(targetBackups, entry.name), "staged");
+                commit(entry.temporary, uniquePath(targetBackups, entry.name), "staged", entry);
                 continue;
             }
             const target = path.join(plan.to, entry.name);
             const stem = path.basename(entry.name, SAVE_FILE_SUFFIX);
             if (conflicts.has(entry.name) && fs.existsSync(target)) {
                 if (policy === "keepTarget") {
-                    commit(entry.temporary, uniquePath(targetBackups, `${stem}-relocated-${stamp}${SAVE_FILE_SUFFIX}`), "staged");
+                    commit(entry.temporary, uniquePath(targetBackups, `${stem}-relocated-${stamp}${SAVE_FILE_SUFFIX}`), "staged", entry);
                     continue;
                 }
                 commit(target, uniquePath(targetBackups, `${stem}-replaced-${stamp}${SAVE_FILE_SUFFIX}`), "existing");
             }
-            commit(entry.temporary, target, "staged");
+            commit(entry.temporary, target, "staged", entry);
         }
     } catch (error) {
-        const rollbackErrors: string[] = [];
+        rollback(error);
+    }
+
+    for (const entry of staged) {
+        try {
+            fs.rmSync(entry.source, { force: true });
+        } catch (error) {
+            const restoreErrors = restoreMissingSources();
+            if (restoreErrors.length > 0) {
+                throw new AggregateError(
+                    [error],
+                    `Save relocation failed: ${describeError(error)}; ${restoreErrors.join("; ")}`,
+                );
+            }
+            rollback(error);
+        }
+    }
+    try {
+        fs.rmdirSync(sourceBackups);
+    } catch {
+        // Not empty (something else lives there) or never existed.
+    }
+    return { moved: plan.files.length, conflicts: plan.conflicts.length };
+
+    function commit(from: string, to: string, kind: Committed["kind"], sourceEntry?: Staged): void {
+        fs.renameSync(from, to);
+        committed.push({ from, to, kind });
+        if (sourceEntry) {
+            committedCopies.set(sourceEntry, to);
+        }
+    }
+
+    function restoreMissingSources(): string[] {
+        const restoreErrors: string[] = [];
+        for (const entry of staged) {
+            if (fs.existsSync(entry.source)) {
+                continue;
+            }
+            const copy = committedCopies.get(entry);
+            if (!copy) {
+                restoreErrors.push(`Could not locate the copy for ${entry.source}`);
+                continue;
+            }
+            try {
+                fs.copyFileSync(copy, entry.source, fs.constants.COPYFILE_EXCL);
+            } catch (error) {
+                restoreErrors.push(`Could not restore ${entry.source}: ${describeError(error)}`);
+            }
+        }
+        return restoreErrors;
+    }
+
+    function rollback(error: unknown, initialErrors: string[] = []): never {
+        const rollbackErrors = [...initialErrors];
         for (const entry of committed.reverse()) {
             try {
                 fs.renameSync(entry.to, entry.from);
@@ -183,25 +237,6 @@ export function relocateSaves(plan: RelocationPlan, policy: ConflictPolicy, stam
             throw new AggregateError([error], `Save relocation failed: ${describeError(error)}; ${rollbackErrors.join("; ")}`);
         }
         throw error;
-    }
-
-    for (const entry of staged) {
-        try {
-            fs.rmSync(entry.source, { force: true });
-        } catch {
-            // The copy is already in place; a stale source is harmless.
-        }
-    }
-    try {
-        fs.rmdirSync(sourceBackups);
-    } catch {
-        // Not empty (something else lives there) or never existed.
-    }
-    return { moved: plan.files.length, conflicts: plan.conflicts.length };
-
-    function commit(from: string, to: string, kind: Committed["kind"]): void {
-        fs.renameSync(from, to);
-        committed.push({ from, to, kind });
     }
 
     function stage(source: string, directory: string, name: string, kind: Staged["kind"]): void {
