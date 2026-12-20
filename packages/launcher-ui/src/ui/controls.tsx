@@ -30,7 +30,7 @@ const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
     primary: "bg-primary text-on-primary hover:brightness-110",
     secondary: "bg-fill text-fg-muted hover:bg-fill-strong hover:text-fg",
     ghost: "text-fg-muted hover:bg-fill hover:text-fg",
-    danger: "bg-danger text-white hover:brightness-110",
+    danger: "bg-danger-solid text-on-danger hover:brightness-110",
 };
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -92,7 +92,7 @@ export function dialogFooterButtonClass(options: { variant: "secondary" | "prima
         return `${base} bg-primary font-medium text-on-primary hover:brightness-110`;
     }
     if (options.variant === "danger") {
-        return `${base} bg-danger font-medium text-white hover:brightness-110`;
+        return `${base} bg-danger-solid font-medium text-on-danger hover:brightness-110`;
     }
     return `${base} bg-fill-subtle text-fg-muted hover:bg-fill`;
 }

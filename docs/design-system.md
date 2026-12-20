@@ -27,20 +27,21 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 
 | Token | 暗色 | 亮色 | 用途 |
 |---|---|---|---|
-| `--nl-primary` | `#40a8c4` | 同值 | 品牌锚点、主按钮填充、焦点圈 |
-| `--nl-primary-ink` | `#40a8c4` | `#2d768a` | 画在表面上的强调色文字与发丝线 |
-| `--nl-on-primary` | `#ffffff` | 同值 | 压在实心强调色上的字 |
+| `--nl-primary` | `#40a8c4` | 同值 | 品牌锚点、主按钮填充 |
+| `--nl-primary-ink` | `#40a8c4` | `#2d768a` | 画在表面上的强调色文字、发丝线与焦点圈 |
+| `--nl-on-primary` | `#0f1115` | 同值 | 压在实心强调色上的字 |
 | `--nl-surface-canvas` | `#05060a` | `#d7dbe2` | 最深底 |
 | `--nl-surface-sunken` | `#0b0d12` | `#e3e6ec` | 下沉区 |
 | `--nl-surface` | `#0f1115` | `#eef0f4` | 启动器页面 |
 | `--nl-surface-raised` | `#1e1f22` | `#f8f9fb` | 卡片、菜单、模态 |
 | `--nl-surface-overlay` | `#22242a` | `#ffffff` | 浮层、模态页脚 |
 | `--nl-fg` | `#eef1f5` | `#1b2129` | 主文字 |
-| `--nl-fg-muted` | `#9aa3ae` | `#5a6472` | 次要文字、标签 |
-| `--nl-fg-subtle` | `#6b7480` | `#707a87` | 元信息、辅助文字 |
+| `--nl-fg-muted` | `#9aa3ae` | `#505a68` | 次要文字、标签 |
+| `--nl-fg-subtle` | `#8993a1` | `#5c6776` | 元信息、辅助文字 |
 | `--nl-edge` / `-subtle` / `-strong` | 白 10% / 5% / 20% | 墨 13% / 7% / 22% | 边框与分隔线 |
 | `--nl-fill` / `-subtle` / `-strong` | 白 10% / 5% / 20% | 墨 8% / 4% / 14% | 半透明填充与 hover |
-| `--nl-danger` | `#da6958` | `#ac4939` | 删除、失败 |
+| `--nl-danger` | `#da6958` | `#ac4939` | 删除、失败等状态文字 |
+| `--nl-danger-solid` / `--nl-on-danger` | `#b2483b` / `#ffffff` | `#ac4939` / `#ffffff` | 实心危险按钮及其文字 |
 | `--nl-success` | `#6db094` | `#3b725b` | 运行中、成功 |
 | `--nl-warning` | `#ccaa5c` | `#7f672e` | 提醒 |
 
@@ -109,7 +110,7 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 
 ### 游戏内展台 overlay
 
-展台 overlay（退出密码、空闲倒计时、清理进度、静音提示）注入游戏页面的 closed shadow root，拿不到启动器的 CSS 变量，因此 `apps/desktop/src/preload/game.ts` 的 `OVERLAY_CSS` 直接写与 §2 表格相等的字面值：面板 `#22242a`（`surface-overlay`，平涂）、文字 `#eef1f5` / `#9aa3ae` / `#6b7480`、白色 10% / 20% 的边框与 5% / 10% 的填充、主色 `#40a8c4`、警示 `#ccaa5c`、危险 `#da6958`。圆角用浮层 8px、控件 6px，控件高度 36px，字号只用 16 / 14 / 12 / 11。
+展台 overlay（退出密码、空闲倒计时、清理进度、静音提示）注入游戏页面的 closed shadow root，拿不到启动器的 CSS 变量，因此 `apps/desktop/src/preload/game.ts` 的 `OVERLAY_CSS` 直接写与 §2 表格相等的字面值：面板 `#22242a`（`surface-overlay`，平涂）、文字 `#eef1f5` / `#9aa3ae` / `#8993a1`、白色 10% / 20% 的边框与 5% / 10% 的填充、主色 `#40a8c4` 配深色 `#0f1115` 按钮文字、警示 `#ccaa5c`、危险文字 `#f09586`。圆角用浮层 8px、控件 6px，控件高度 36px，字号只用 16 / 14 / 12 / 11。
 
 overlay 常暗，叠在游戏画面上，不跟随启动器的亮暗主题：这是已登记的主题例外。倒计时数字保留 48px，作为展台 overlay 的主信息展示例外；除此之外 overlay 不另立字号。
 

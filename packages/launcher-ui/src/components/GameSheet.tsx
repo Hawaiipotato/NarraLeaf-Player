@@ -50,7 +50,7 @@ export function GameSheet(props: {
                     >
                         {entry.icon}
                         <span className="w-full truncate text-center text-sm font-medium">{entry.label}</span>
-                        <span className={cn("h-4 w-full truncate text-center text-2xs", entry.emphasis ? "text-on-primary/80" : "text-fg-subtle")}>
+                        <span className={cn("h-4 w-full truncate text-center text-2xs", entry.emphasis ? "text-on-primary/80" : "text-fg-muted")}>
                             {entry.hint ?? entry.detail ?? ""}
                         </span>
                     </button>

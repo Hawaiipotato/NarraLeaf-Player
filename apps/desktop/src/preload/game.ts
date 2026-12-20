@@ -427,7 +427,7 @@ button:active { transform: translateY(1px); }
 button:focus-visible { outline: 2px solid #40a8c4; outline-offset: 1px; }
 button.secondary { background: rgba(255, 255, 255, 0.05); color: #eef1f5; }
 button.secondary:hover { background: rgba(255, 255, 255, 0.10); }
-button.primary { background: #40a8c4; color: #ffffff; }
+button.primary { background: #40a8c4; color: #0f1115; }
 button.primary:hover { filter: brightness(1.08); }
 input {
     display: block; width: 100%; margin-top: 18px; min-height: 36px;
@@ -438,16 +438,16 @@ input {
     transition: border-color 150ms ease;
 }
 input:focus { border-color: #40a8c4; }
-input::placeholder { color: #6b7480; letter-spacing: normal; }
+input::placeholder { color: #9aa3ae; opacity: 1; letter-spacing: normal; }
 .error {
     display: flex; align-items: center; gap: 7px;
     margin: 12px 0 0; padding: 8px 11px; border-radius: 6px;
     border: 1px solid rgba(218, 105, 88, 0.40); background: rgba(218, 105, 88, 0.10);
-    font-size: 12px; color: #da6958;
+    font-size: 12px; color: #f09586;
 }
 .error-icon { display: inline-flex; flex: none; }
 .error-icon svg { width: 15px; height: 15px; }
-.hint { display: flex; align-items: center; gap: 7px; margin: 16px 0 0; font-size: 11px; color: #6b7480; }
+.hint { display: flex; align-items: center; gap: 7px; margin: 16px 0 0; font-size: 11px; color: #8993a1; }
 .hint-icon { display: inline-flex; flex: none; }
 .hint-icon svg { width: 14px; height: 14px; }
 .hint-text { min-width: 0; }
