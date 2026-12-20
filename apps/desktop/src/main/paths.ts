@@ -23,11 +23,28 @@ export type PlayerPaths = {
 
 let cached: PlayerPaths | null = null;
 let cliOptions: PlayerCliOptions = DEFAULT_PLAYER_CLI_OPTIONS;
+let location: { dataDir: string; portableRoot: string | null } | null = null;
 
 /** Call once from the main entry after parsing the command line. */
 export function configurePlayerCli(options: PlayerCliOptions): void {
     cliOptions = options;
     cached = null;
+    location = null;
+}
+
+/**
+ * Point Electron's user and session data at the selected directory before the app is ready.
+ *
+ * This must run before `app.requestSingleInstanceLock()`: Electron derives the single-instance
+ * identity from `userData`, so profiles, portable copies and throwaway data directories only stay
+ * isolated when both Chromium and the lock see the same selected path.
+ */
+export function configurePlayerElectronPaths(): string {
+    const selected = resolveLocation();
+    fs.mkdirSync(selected.dataDir, { recursive: true });
+    app.setPath("userData", selected.dataDir);
+    app.setPath("sessionData", selected.dataDir);
+    return selected.dataDir;
 }
 
 /**
@@ -42,11 +59,7 @@ export function getPlayerPaths(): PlayerPaths {
     if (cached) {
         return cached;
     }
-    const portableRoot = findPortableRoot(cliOptions.portable);
-    const dataDir = resolvePlayerDataDir(cliOptions, {
-        userDataDir: app.getPath("userData"),
-        portableRoot,
-    });
+    const { dataDir, portableRoot } = resolveLocation();
     if (cliOptions.clean) {
         fs.rmSync(dataDir, { recursive: true, force: true });
     }
@@ -80,6 +93,21 @@ export function getPlayerPaths(): PlayerPaths {
         fs.mkdirSync(directory, { recursive: true });
     }
     return cached;
+}
+
+function resolveLocation(): { dataDir: string; portableRoot: string | null } {
+    if (location) {
+        return location;
+    }
+    const portableRoot = findPortableRoot(cliOptions.portable);
+    location = {
+        dataDir: resolvePlayerDataDir(cliOptions, {
+            userDataDir: app.getPath("userData"),
+            portableRoot,
+        }),
+        portableRoot,
+    };
+    return location;
 }
 
 function findPortableRoot(force: boolean): string | null {

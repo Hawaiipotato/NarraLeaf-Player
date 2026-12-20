@@ -25,11 +25,12 @@ import {
 import { AppController } from "./app-controller";
 import { parsePlayerCliOptions } from "./cli-options";
 import { initMainI18n, t, tn } from "./i18n";
-import { APP_DISPLAY_NAME, configurePlayerCli } from "./paths";
+import { APP_DISPLAY_NAME, configurePlayerCli, configurePlayerElectronPaths } from "./paths";
 
 app.setName(APP_DISPLAY_NAME);
 try {
     configurePlayerCli(parsePlayerCliOptions(process.argv.slice(1)));
+    configurePlayerElectronPaths();
 } catch (error) {
     dialog.showErrorBox(APP_DISPLAY_NAME, error instanceof Error ? error.message : String(error));
     app.exit(1);
