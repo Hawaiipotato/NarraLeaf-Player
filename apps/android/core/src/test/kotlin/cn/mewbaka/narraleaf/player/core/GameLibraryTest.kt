@@ -239,6 +239,8 @@ class GameLibraryTest {
         assertThrows<SaveStoreException> { a.pendingWrites() }
         assertThrows<SaveStoreException> { b.closeOperation("fresh") }
         assertThrows<SaveStoreException> { a.setPersistence("one", JsonPrimitive(3), "fresh") }
+        assertEquals(WriteState.CLOSED, c.closeOperation("old"))
+        assertEquals(WriteState.CLOSED, c.closeOperation("closed"))
         assertThrows<SaveStoreException> { c.setPersistence("one", JsonPrimitive(3), "old") }
         assertThrows<SaveStoreException> { c.setPersistence("one", JsonPrimitive(3), "closed") }
         assertEquals(JsonPrimitive(1), c.getPersistence("one"))
