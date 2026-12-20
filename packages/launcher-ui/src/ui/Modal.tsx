@@ -1,10 +1,11 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { t } from "../i18n";
 import { FullPage } from "../layout/MobileShell";
 import { useTouchLayout } from "../layout/touch";
 import { cn } from "./cn";
+import { useDialogLayer } from "./dialogLayer";
 
 const SIZE_CLASS = {
     sm: "max-w-[500px]",
@@ -43,9 +44,6 @@ export function Modal(props: {
     return <DesktopModal {...props} />;
 }
 
-const FOCUSABLE_SELECTOR =
-    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 function DesktopModal(props: {
     title: string;
     onClose: () => void;
@@ -54,64 +52,14 @@ function DesktopModal(props: {
     size?: keyof typeof SIZE_CLASS;
     bodyClassName?: string;
 }) {
+    const layerRef = useRef<HTMLDivElement | null>(null);
     const panelRef = useRef<HTMLDivElement | null>(null);
     const pressStartedOnBackdrop = useRef(false);
-    const previousRef = useRef<HTMLElement | null>(null);
     const { onClose } = props;
-
-    // Capture the opener during the first render: a child with `autoFocus` has already taken the
-    // focus by the time effects run, and that child disappears with the dialog.
-    if (previousRef.current === null) {
-        previousRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    }
-
-    useEffect(() => {
-        const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === "Escape") {
-                event.stopPropagation();
-                onClose();
-                return;
-            }
-            if (event.key !== "Tab") {
-                return;
-            }
-            // Keep Tab inside the dialog: the page behind it is inert, so a focus that walks out
-            // of the panel would be lost. Wrap at both ends, including from the panel itself.
-            const panel = panelRef.current;
-            if (!panel) {
-                return;
-            }
-            const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-                .filter(element => element.getClientRects().length > 0);
-            if (focusable.length === 0) {
-                event.preventDefault();
-                panel.focus();
-                return;
-            }
-            const first = focusable[0]!;
-            const last = focusable[focusable.length - 1]!;
-            const active = document.activeElement;
-            const inside = active !== null && panel.contains(active);
-            if (event.shiftKey ? !inside || active === first || active === panel : !inside || active === last) {
-                event.preventDefault();
-                (event.shiftKey ? last : first).focus();
-            }
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [onClose]);
-
-    useEffect(() => {
-        panelRef.current?.focus();
-        return () => {
-            if (previousRef.current?.isConnected) {
-                previousRef.current.focus();
-            }
-        };
-    }, []);
+    useDialogLayer(layerRef, panelRef, onClose);
 
     return createPortal(
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div ref={layerRef} className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <div
                 className="fixed inset-0 animate-fade-in bg-black/60 backdrop-blur-sm"
                 onPointerDown={() => {

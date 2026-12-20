@@ -63,6 +63,8 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 | `Tooltip.tsx` | `data-tip` 提示，替代原生 `title`；`data-tip-side` 支持 top / bottom / left / right，空间不足时翻到对侧 |
 | `Toasts.tsx` | Studio 通知卡：`surface-overlay`、左侧 2px 类型色条 |
 
+所有 portal 对话框（`Modal`、`FullPage`、`BottomSheet`、`MenuSheet`）共用 `ui/dialogLayer.ts` 的层栈：只有顶层接收 Escape 与 Tab，其他 body 子节点标为 `inert`，关闭顶层后恢复焦点。
+
 新写组件先在 Studio 找对应件照搬类名，不要自造颜色、圆角或字号。
 
 在浏览器里改界面：`yarn workspace @narraleaf/player-launcher-ui dev`。页面没有宿主时会装上 `src/dev/mockLauncher.ts` 的内存数据（只在开发构建里）；`?empty` 看空库，`?platform=windows` 看非 macOS 的窗口框架，`?static` 以关闭动态磁贴的状态启动，`?saves-missing` 看自定义存档目录不可用时的设置页。
