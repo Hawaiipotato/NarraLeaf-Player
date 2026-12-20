@@ -689,7 +689,8 @@ export class SaveStore {
 }
 
 type ImportFile = SaveProof & { path: string; version: number; slots: number; persistence: number };
-type ImportCopy = ImportFile & {
+type ImportCopy = SaveProof & {
+    path: string;
     id: string;
     fileId: string;
     proof: SaveProof;
