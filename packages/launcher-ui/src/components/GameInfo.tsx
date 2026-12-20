@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Copy, FolderOpen, ShieldCheck, ShieldQuestion } from "lucide-react";
-import type { GameVersion, LibraryGame } from "@narraleaf/player-launcher-protocol";
+import type { GameVersion, LibraryGame, Result } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatRelative } from "../format";
@@ -31,6 +31,17 @@ export function GameInfo(props: {
         }
     };
 
+    const reveal = async (action: () => Promise<Result<null>>): Promise<void> => {
+        try {
+            const result = await action();
+            if (!result.ok) {
+                props.notify("error", result.error.message);
+            }
+        } catch {
+            props.notify("error", t("errors.requestFailed"));
+        }
+    };
+
     return (
         <Modal
             title={t("info.title")}
@@ -42,7 +53,7 @@ export function GameInfo(props: {
                         <button
                             type="button"
                             className={cn(dialogFooterButtonClass({ variant: "secondary" }), "mr-auto nl-focus-ring")}
-                            onClick={() => void api.revealGameFolder(game.gameId)}
+                            onClick={() => void reveal(() => api.revealGameFolder(game.gameId))}
                         >
                             <FolderOpen className="h-4 w-4" />
                             {t("info.openFolder")}
@@ -89,7 +100,7 @@ export function GameInfo(props: {
                     action={props.canReveal ? (
                         <IconButton
                             size="sm"
-                            onClick={() => void api.revealSave(game.gameId)}
+                            onClick={() => void reveal(() => api.revealSave(game.gameId))}
                             aria-label={t("info.reveal")}
                             data-tip={t("info.reveal")}
                         >
