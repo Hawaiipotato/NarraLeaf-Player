@@ -450,7 +450,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                         return@executeExport
                     }
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
-                    reply(LauncherService.ok(buildJsonObject { put("path", JsonPrimitive(name)) }))
+                    reply(LauncherService.ok(buildJsonObject {
+                        put("path", JsonPrimitive(name))
+                        put("durability", JsonPrimitive("limited"))
+                    }))
                 } catch (error: Exception) {
                     reply(LauncherService.fail("io_error", app.messages.t("errors.exportFailed")))
                 }

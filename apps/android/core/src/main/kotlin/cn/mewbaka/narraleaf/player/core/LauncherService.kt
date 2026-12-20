@@ -236,7 +236,9 @@ class LauncherService(
             ?: return fail("not_found", messages.t("errors.notInstalled"))
         return guarded {
             saves.get(gameId).exportSnapshot(destination, deliver) { library.get(gameId)?.current?.installId == installId }
-            ok(JsonNull)
+            // Android hands the snapshot to a Storage Access Framework provider document. The
+            // provider API does not let us confirm that the bytes reached durable storage.
+            ok(buildJsonObject { put("durability", JsonPrimitive("limited")) })
         }
     }
 

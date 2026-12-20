@@ -255,16 +255,20 @@ class LauncherServiceTest {
         val scratch = File(root, "cache/exports/document.nlsave")
         val selection = File(root, "selection.nlsave")
         writeSave(id, "slot-1", "snapshot")
-        assertTrue(service.exportSave(id, scratch) { input ->
+        val exported = service.exportSave(id, scratch) { input ->
             writeSave(id, "slot-1", "later")
             selection.outputStream().use { input.copyTo(it) }
-        }.isOk())
+        }
+        assertTrue(exported.isOk())
+        assertEquals(JsonPrimitive("limited"), exported.getValue("value").jsonObject.getValue("durability"))
         assertFalse(scratch.exists())
         assertEquals("later", saves.get(id).listHeaders().single().line)
         assertTrue(service.importSave(id, selection).isOk())
         assertEquals("snapshot", saves.get(id).listHeaders().single().line)
-        val failure = service.exportSave(id, scratch) { throw java.io.IOException("provider") }
+        val failure = service.exportSave(id, scratch) { throw java.io.IOException(messages.t("errors.exportFailed")) }
         assertEquals("io_error", failure.errorCode())
+        assertEquals(JsonPrimitive(messages.t("errors.exportFailed")),
+            failure.getValue("error").jsonObject.getValue("message"))
         assertFalse(scratch.exists())
     }
 

@@ -569,7 +569,7 @@ export const en = {
         gameRunningDelete: "The game is running. Saves cannot be deleted.",
         gameRunningImport: "The game is running. Saves cannot be imported.",
         saveReadFailed: "The save file could not be read.",
-        exportFailed: "The save file could not be exported.",
+        exportFailed: "The save file could not be exported. The selected document may be empty or partially written.",
         importFailed: "The save file could not be imported.",
         cancelled: "Installation cancelled.",
         invalidSettings: "That setting is not valid.",

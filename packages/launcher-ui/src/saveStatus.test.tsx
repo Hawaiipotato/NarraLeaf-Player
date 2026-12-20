@@ -153,8 +153,10 @@ describe("publication results", () => {
     });
     it("distinguishes a document name from limited durability evidence", () => {
         expect(exportNotice({ ok: true, value: { path: "doc.nlsave" } })?.details).toEqual(["doc.nlsave"]);
-        expect(exportNotice({ ok: true, value: { path: "/copy", durability: "limited" } }))
-            .toMatchObject({ kind: "info", message: t("saves.limitedDurability"), details: ["/copy"] });
+        const notice = exportNotice({ ok: true, value: { path: "/copy", durability: "limited" } });
+        expect(notice).toMatchObject({ kind: "info", message: t("saves.limitedDurability"), details: ["/copy"] });
+        expect(notice?.message).not.toBe(t("saves.exported"));
+        expect(notice?.message).toBe(t("saves.limitedDurability"));
     });
     it("reports retained files only after removal", () => {
         const value = { removed: true, savesDeleted: true, retained: true };
