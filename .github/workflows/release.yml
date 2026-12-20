@@ -234,7 +234,9 @@ jobs:
           apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
           test -n "$apk" || { echo "::error::no Android release APK was produced"; exit 1; }
           [[ "$apk" != *unsigned* ]] || { echo "::error::tagged Android APK is unsigned"; exit 1; }
-          test -f app/build/outputs/bundle/release/app-release.aab || { echo "::error::no signed Android App Bundle was produced"; exit 1; }
+          bundle="app/build/outputs/bundle/release/app-release.aab"
+          test -f "$bundle" || { echo "::error::no signed Android App Bundle was produced"; exit 1; }
+          unzip -Z1 "$bundle" | grep -Eiq '^META-INF/[^/]+\.(RSA|EC|DSA)$' || { echo "::error::tagged Android App Bundle is unsigned"; exit 1; }
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           apksigner=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -x "$apksigner" || { echo "::error::apksigner was not found"; exit 1; }
