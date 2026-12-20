@@ -55,7 +55,7 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
    - 真实打包应用能启动并挂载交互式启动器
 5. 运行 `yarn measure:release`，超过 100 MiB 压缩包或 250 MiB 解包目录必须失败。
 6. 运行 Android `:core:test :app:lint :app:assembleRelease :app:bundleRelease`，并验证 APK 使用 release 证书签名。
-7. 在 Android 模拟器或真机验证安装、启动、导入游戏、启动游戏、存档、重启恢复和返回键。
+7. 在已连接的 Android 模拟器或真机运行 `yarn smoke:android <apk> --fresh --screenshot /tmp/player-android.png`，再人工验证导入游戏、启动游戏、存档、重启恢复和返回键。
 8. 在 Windows 和 macOS 真实安装/解压验证首次启动、`.nlgame` 文件关联、导入、启动游戏、存档和退出。
 9. 触发 `Release` 的 `workflow_dispatch` dry-run；确认三平台产物都生成后再创建 `v1.0.0` tag。
 10. 检查 GitHub Release 中同时存在 Windows、macOS、Android 资产，且版本号和文件名一致。

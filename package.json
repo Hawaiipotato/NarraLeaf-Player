@@ -20,7 +20,8 @@
     "style:ratchet": "node scripts/style-ratchet.mjs",
     "measure:release": "node scripts/measure-release.mjs",
     "typecheck": "yarn build && yarn workspaces foreach -A -pt run typecheck",
-    "version:check": "node scripts/check-release-version.mjs"
+    "version:check": "node scripts/check-release-version.mjs",
+    "smoke:android": "node scripts/smoke-android.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
