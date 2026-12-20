@@ -154,6 +154,19 @@ class LauncherService(
         return LaunchPlan(game, options) to null
     }
 
+    /** Plan the launch of a freshly installed package opened from outside the launcher. */
+    fun planExternalLaunch(gameId: String): Pair<LaunchPlan?, JsonObject?> {
+        val game = library.get(gameId) ?: return null to fail("not_found", messages.t("errors.notInstalled"))
+        val configured = state.get(gameId).launchModeOverride ?: settings.get().defaultLaunchMode
+        val mode = if (configured == "quickStart" && !game.manifest.quickStart) "start" else configured
+        return planLaunch(
+            buildJsonObject {
+                put("gameId", JsonPrimitive(gameId))
+                put("mode", JsonPrimitive(mode))
+            },
+        )
+    }
+
     fun recordLaunch(gameId: String) {
         state.recordLaunch(gameId, IsoTime.fromMillis(clock()))
     }

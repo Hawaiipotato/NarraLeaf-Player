@@ -236,6 +236,17 @@ class GameLibraryTest {
     }
 
     @Test
+    fun `auto-launches only a single successful external package`() {
+        val installed = InstallReport.Installed("one.nlgame", "@mewbaka/game", "Game", "1.0.0", "installed")
+        val failed = InstallReport.Failed("two.nlgame", LauncherError("invalid_argument", "bad"))
+        assertEquals("@mewbaka/game", GameLibrary.autoLaunchTarget(listOf(installed)))
+        assertNull(GameLibrary.autoLaunchTarget(listOf(installed, installed)))
+        assertNull(GameLibrary.autoLaunchTarget(listOf(installed, failed)))
+        assertNull(GameLibrary.autoLaunchTarget(listOf(failed)))
+        assertNull(GameLibrary.autoLaunchTarget(emptyList()))
+    }
+
+    @Test
     fun `reads a current_json written by the desktop Player`() {
         val desktop = """
             {

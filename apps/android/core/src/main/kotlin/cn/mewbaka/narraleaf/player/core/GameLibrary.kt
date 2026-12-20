@@ -290,6 +290,17 @@ class GameLibrary(
     companion object {
         private val SAFE_INSTALL_ID = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+        /**
+         * An external single-package open is a request to play it now, matching the desktop. A
+         * multi-package share is only an import, and any failed report prevents auto-launch.
+         */
+        fun autoLaunchTarget(reports: List<InstallReport>): String? {
+            if (reports.size != 1) {
+                return null
+            }
+            return (reports.single() as? InstallReport.Installed)?.gameId
+        }
+
         fun signatureChange(installed: InstallSigner?, incoming: InstallSigner?): SignatureChange = when {
             installed != null && incoming != null ->
                 if (installed.publicKey == incoming.publicKey) SignatureChange.SAME else SignatureChange.CHANGED
