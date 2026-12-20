@@ -355,20 +355,32 @@ export class SaveStore {
     /**
      * Replace this game's save file with an imported one.
      *
-     * Validation happens on a copy, never on the file the user picked. The live file is backed up
-     * with `VACUUM INTO` before it is closed and replaced.
+     * Validation happens on a copy, never on the file the user picked. A healthy live file is
+     * backed up with `VACUUM INTO` before it is closed and replaced. A damaged live file cannot be
+     * exported, so it is moved into the backups directory as a corrupt recovery copy instead.
      */
     importFrom(sourcePath: string): SaveSummary {
         const temporary = path.join(path.dirname(this.filePath), `.import-${randomUUID()}.tmp`);
         fs.copyFileSync(sourcePath, temporary);
         try {
             validateSaveFile(temporary, this.gameId);
+            let corruptCopy: string | null = null;
             if (fs.existsSync(this.filePath)) {
-                const backup = path.join(
-                    this.backupsDir,
-                    `${path.basename(this.filePath, SAVE_FILE_EXTENSION)}-${timestampForFileName()}-${randomUUID().slice(0, 6)}.nlsave`,
-                );
-                this.exportTo(backup);
+                const stem = path.basename(this.filePath, SAVE_FILE_EXTENSION);
+                const suffix = `${timestampForFileName()}-${randomUUID().slice(0, 6)}`;
+                try {
+                    validateSaveFile(this.filePath, this.gameId);
+                    const backup = path.join(this.backupsDir, `${stem}-${suffix}.nlsave`);
+                    this.exportTo(backup);
+                } catch (error) {
+                    if (!(error instanceof SaveStoreError) || error.code !== "corrupt") {
+                        throw error;
+                    }
+                    fs.mkdirSync(this.backupsDir, { recursive: true });
+                    corruptCopy = path.join(this.backupsDir, `${stem}-corrupt-${suffix}.nlsave`);
+                    this.close();
+                    fs.renameSync(this.filePath, corruptCopy);
+                }
             }
             this.close();
             const oldPath = `${this.filePath}.old-${randomUUID()}`;
@@ -379,8 +391,11 @@ export class SaveStore {
             try {
                 fs.renameSync(temporary, this.filePath);
             } catch (error) {
-                if (hadOld) {
-                    fs.renameSync(oldPath, this.filePath);
+                if (hadOld || corruptCopy) {
+                    const restoreFrom = hadOld ? oldPath : corruptCopy;
+                    if (restoreFrom) {
+                        fs.renameSync(restoreFrom, this.filePath);
+                    }
                 }
                 throw error;
             }
@@ -460,6 +475,28 @@ export class SaveStoreRegistry {
         ).open();
         this.stores.set(gameId, store);
         return store;
+    }
+
+    /**
+     * Import without opening the current live file first.
+     *
+     * `get()` validates the live save, which is the right default for reads and launches. Import is
+     * also the recovery path when that file is corrupt, so it must let `SaveStore.importFrom()`
+     * quarantine the damaged file and publish the already validated replacement.
+     */
+    importFrom(gameId: string, sourcePath: string): SaveSummary {
+        if (!this.isAvailable()) {
+            throw new SaveStoreError("io", t("errors.saveLocationUnavailable"));
+        }
+        const store = this.stores.get(gameId) ?? new SaveStore(
+            gameId,
+            this.filePathFor(gameId),
+            this.backupsDirectory,
+            this.playerVersion,
+        );
+        const summary = store.importFrom(sourcePath);
+        this.stores.set(gameId, store);
+        return summary;
     }
 
     /** A summary without creating a file for a game that has never saved. */
@@ -721,6 +758,11 @@ export function validateSaveFile(filePath: string, expectedGameId: string): Save
             latestLine,
             latestSpeaker,
         };
+    } catch (error) {
+        if (error instanceof SaveStoreError) {
+            throw error;
+        }
+        throw new SaveStoreError("corrupt", `存档文件无法读取：${error instanceof Error ? error.message : String(error)}`);
     } finally {
         database.close();
     }
