@@ -39,6 +39,7 @@ import cn.mewbaka.narraleaf.player.core.LauncherService
 import cn.mewbaka.narraleaf.player.core.SafeSaveExport
 import cn.mewbaka.narraleaf.player.core.SafeSaveExportTarget
 import cn.mewbaka.narraleaf.player.core.SettingsStore
+import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -118,8 +119,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            settings.textZoom = 100
-            settings.setSupportZoom(false)
+            settings.textZoom = WebAccessibility.textZoomPercent(resources.configuration.fontScale)
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     assets.intercept(request) ?: blocked()
@@ -224,6 +227,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             }
         }
         if (::webView.isInitialized) {
+            webView.settings.textZoom = WebAccessibility.textZoomPercent(newConfig.fontScale)
             applyTheme(theme)
         }
     }

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,6 +31,7 @@ import cn.mewbaka.narraleaf.player.core.GameManifest
 import cn.mewbaka.narraleaf.player.core.GameSession
 import cn.mewbaka.narraleaf.player.core.HostApi
 import cn.mewbaka.narraleaf.player.core.LaunchOptions
+import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -89,7 +91,8 @@ class GameActivity : Activity() {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.textZoom = 100
+            settings.textZoom = WebAccessibility.textZoomPercent(resources.configuration.fontScale)
+            // Games own their touch gestures; system font scaling still follows accessibility settings.
             settings.setSupportZoom(false)
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -130,6 +133,13 @@ class GameActivity : Activity() {
         registerBack()
         app.setRunningGame(game.gameId)
         webView.loadUrl(entryUrl)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::webView.isInitialized) {
+            webView.settings.textZoom = WebAccessibility.textZoomPercent(newConfig.fontScale)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
