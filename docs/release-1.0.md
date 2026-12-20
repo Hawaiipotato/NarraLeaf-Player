@@ -53,7 +53,7 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 4. 构建桌面端和 launcher UI，运行桌面 packaged smoke：
    - 打包 Electron 能加载 `better-sqlite3`
    - 真实打包应用能启动并挂载交互式启动器
-5. 运行 `yarn measure:release`，超过 100 MiB 压缩包或 250 MiB 解包目录必须失败。
+5. 运行 `yarn measure:release`，超过 100 MiB 压缩包、250 MiB macOS 解包目录或 300 MiB Windows/Linux 解包目录必须失败。
 6. 运行 Android `:core:test :app:lint :app:assembleRelease :app:bundleRelease`，并验证 APK 使用 release 证书签名。
 7. 在已连接的 Android 模拟器或真机运行 `yarn smoke:android <apk> --fresh --screenshot /tmp/player-android.png`，再人工验证导入游戏、启动游戏、存档、重启恢复和返回键。
 8. 在 Windows 和 macOS 真实安装/解压验证首次启动、`.nlgame` 文件关联、导入、启动游戏、存档和退出。
