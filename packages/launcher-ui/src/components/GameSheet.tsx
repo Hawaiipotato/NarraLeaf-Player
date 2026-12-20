@@ -43,13 +43,13 @@ export function GameSheet(props: {
                             props.onClose();
                         }}
                         className={cn(
-                            "nl-focus-ring flex min-w-0 cursor-default flex-col items-center gap-1 rounded-md px-1 py-3 transition",
+                            "nl-focus-ring flex h-full min-w-0 cursor-default flex-col items-center gap-1 rounded-md px-1 py-3 transition",
                             "disabled:opacity-40 [&_svg]:h-5 [&_svg]:w-5",
                             entry.emphasis ? "bg-primary text-on-primary active:brightness-110" : "bg-fill text-fg active:bg-fill-strong",
                         )}
                     >
                         {entry.icon}
-                        <span className="w-full truncate text-center text-sm font-medium">{entry.label}</span>
+                        <span className="line-clamp-2 min-h-9 w-full break-words text-center text-sm font-medium leading-tight">{entry.label}</span>
                         <span className={cn("h-4 w-full truncate text-center text-2xs", entry.emphasis ? "text-on-primary/80" : "text-fg-muted")}>
                             {entry.hint ?? entry.detail ?? ""}
                         </span>
