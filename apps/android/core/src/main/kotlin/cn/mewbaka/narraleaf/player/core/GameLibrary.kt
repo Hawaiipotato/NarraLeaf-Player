@@ -143,36 +143,51 @@ class GameLibrary(
             }
         }
 
+        // The package was opened and described to the player before the prompt. Re-read its full
+        // identity, including the whole-file hash, after the dialog closes: same key and gameId
+        // alone are not enough when a publisher signs more than one version of a game.
+        val afterPrompt = try {
+            GamePackage.read(file)
+        } catch (error: Exception) {
+            return InstallReport.Failed(displayName, toLauncherError(error, messages.t("errors.badSignature")))
+        }
+        if (afterPrompt != read) {
+            return InstallReport.Failed(displayName, LauncherError("invalid_argument", messages.t("errors.badSignature")))
+        }
+
         val versionsDir = File(gameDir, "versions")
         val installId = uniqueInstallId(read.manifest.version)
         val finalDir = File(versionsDir, installId)
         val stagingDir = File(versionsDir, ".staging-${UUID.randomUUID()}")
-        try {
+        val extracted = try {
             versionsDir.mkdirs()
-            val extracted = GamePackage.extract(file, stagingDir, verify = true)
-            // The prompts judged the package `read` saw; a file replaced while a dialog was open must
-            // not install under that judgement. The whole identity is compared, not just the key: a
-            // publisher's own key signs every game it publishes, so a key match alone would let one
-            // of its packages replace another after the player said yes.
-            if (extracted.gameId != read.manifest.gameId || extracted.signer?.publicKey != signer?.publicKey) {
+            val result = GamePackage.extract(file, stagingDir, verify = true)
+            if (result.gameId != read.manifest.gameId ||
+                result.manifest != read.manifest ||
+                result.signer != read.signer ||
+                result.packageSha256 != read.packageSha256
+            ) {
                 throw PlayerPackageException(PackageErrorCode.BAD_SIGNATURE, "The package changed during installation")
             }
             if (!stagingDir.renameTo(finalDir)) {
                 throw PlayerPackageException(PackageErrorCode.IO_ERROR, "Cannot move the installed files into place")
             }
+            result
         } catch (error: Exception) {
             stagingDir.deleteRecursively()
             return InstallReport.Failed(displayName, toLauncherError(error, messages.t("errors.installFailed")))
         }
 
+        val installedManifest = extracted.manifest
+        val installedSigner = extracted.signer?.let { InstallSigner(it.publicKey, it.fingerprint) }
         val current = CurrentInstall(
-            gameId = read.manifest.gameId,
-            version = read.manifest.version,
+            gameId = installedManifest.gameId,
+            version = installedManifest.version,
             installId = installId,
             installedAt = IsoTime.fromMillis(clock()),
             packageName = displayName,
             packageBytes = read.byteLength,
-            signer = signer,
+            signer = installedSigner,
         )
         try {
             AtomicFiles.writeJson(File(gameDir, "current.json"), encodeCurrent(current))
@@ -182,10 +197,16 @@ class GameLibrary(
         }
         val action = when {
             existing == null -> "installed"
-            existing.manifest.version == read.manifest.version -> "reinstalled"
+            existing.manifest.version == installedManifest.version -> "reinstalled"
             else -> "updated"
         }
-        return InstallReport.Installed(displayName, read.manifest.gameId, read.manifest.title, read.manifest.version, action)
+        return InstallReport.Installed(
+            displayName,
+            installedManifest.gameId,
+            installedManifest.title,
+            installedManifest.version,
+            action,
+        )
     }
 
     fun remove(gameId: String): Boolean {
