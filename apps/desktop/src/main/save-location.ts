@@ -11,7 +11,8 @@ import path from "node:path";
  * 1. Copy every file into the target under a hidden temporary name and check its size. Any error
  *    removes the temporaries and leaves both directories as they were.
  * 2. Rename the temporaries into place (same volume, so each rename is atomic), restoring completed
- *    renames on failure. Then delete the sources; a failed delete leaves a stale copy behind.
+ *    renames on failure. Then delete the sources; if a delete fails partway, missing sources are
+ *    restored from the committed copies and every completed target rename is rolled back too.
  *
  * Files present in both places are conflicts. The caller picks which side wins; the other copy is
  * renamed into the target's `backups/`, so choosing wrong loses nothing.
