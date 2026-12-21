@@ -410,12 +410,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     }
 
     private fun handlePackageIntent(intent: Intent?) {
-        val uris = when (intent?.action) {
-            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
-            Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra())
-            Intent.ACTION_SEND_MULTIPLE -> intent.streamExtras()
-            else -> emptyList()
-        }
+        val uris = intent?.documentUris().orEmpty()
         if (uris.isEmpty()) {
             return
         }
@@ -791,6 +786,27 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
 }
 
 internal fun JsonObject.isOk(): Boolean = (this["ok"] as? JsonPrimitive)?.content == "true"
+
+/**
+ * Documents delivered by VIEW or SEND. Some share targets put the URI only in ClipData, and
+ * ACTION_SEND_MULTIPLE can use either EXTRA_STREAM or ClipData, so collect all sources and remove
+ * duplicates while preserving order.
+ */
+internal fun Intent.documentUris(): List<Uri> {
+    val candidates = when (action) {
+        Intent.ACTION_VIEW -> listOfNotNull(data)
+        Intent.ACTION_SEND -> listOfNotNull(streamExtra())
+        Intent.ACTION_SEND_MULTIPLE -> streamExtras()
+        else -> emptyList()
+    }.toMutableList()
+    val clip = clipData
+    if (clip != null) {
+        for (index in 0 until clip.itemCount) {
+            clip.getItemAt(index).uri?.let(candidates::add)
+        }
+    }
+    return candidates.distinct()
+}
 
 @Suppress("DEPRECATION")
 private fun Intent.streamExtra(): Uri? =

@@ -55,6 +55,8 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock();
 let controller: AppController | null = null;
 let launcherLoaded = false;
 const pendingPackageFiles: string[] = [];
+let packageFlush: Promise<void> | null = null;
+const packageFlushWaiters: (() => void)[] = [];
 
 if (!hasSingleInstanceLock) {
     app.quit();
@@ -75,6 +77,7 @@ if (!hasSingleInstanceLock) {
     app.whenReady().then(async () => {
         initMainI18n(preferredLanguageTags());
         controller = new AppController(app.getVersion());
+        controller.onBoothEnded(releasePendingPackages);
         try {
             await controller.start();
         } catch (error) {
@@ -147,15 +150,16 @@ function queuePackageFile(filePath: string): void {
     pendingPackageFiles.push(resolved);
 }
 
-async function flushPendingPackages(): Promise<void> {
+function flushPendingPackages(): Promise<void> {
+    if (packageFlush) return packageFlush;
     const active = controller;
-    if (!active || pendingPackageFiles.length === 0) {
-        return;
+    if (!active) return Promise.resolve();
+    if (pendingPackageFiles.length === 0) {
+        for (const resolve of packageFlushWaiters.splice(0)) resolve();
+        return Promise.resolve();
     }
     // A booth owns the screen; the import waits until the operator leaves the session.
-    if (active.isBoothActive()) {
-        return;
-    }
+    if (active.isBoothActive()) return Promise.resolve();
     if (!active.hasLauncherWindow()) {
         launcherLoaded = false;
         const window = active.createLauncherWindow();
@@ -163,16 +167,28 @@ async function flushPendingPackages(): Promise<void> {
             launcherLoaded = true;
             void flushPendingPackages();
         });
-        return;
+        return Promise.resolve();
     }
-    if (!launcherLoaded) {
-        return;
-    }
+    if (!launcherLoaded) return Promise.resolve();
     const files = pendingPackageFiles.splice(0, pendingPackageFiles.length);
     active.focusLauncher();
-    const reports = await active.installFromFiles(files);
-    reportInstallResults(active, reports);
-    await launchInstalledPackage(active, reports);
+    packageFlush = (async () => {
+        try {
+            const reports = await active.installFromFiles(files);
+            reportInstallResults(active, reports);
+            await launchInstalledPackage(active, reports);
+        } finally {
+            packageFlush = null;
+            if (pendingPackageFiles.length > 0) void flushPendingPackages();
+        }
+    })();
+    return packageFlush;
+}
+
+/** Run queued file-open requests after a booth releases the launcher. */
+function releasePendingPackages(): void {
+    for (const resolve of packageFlushWaiters.splice(0)) resolve();
+    if (pendingPackageFiles.length > 0) void flushPendingPackages();
 }
 
 /**

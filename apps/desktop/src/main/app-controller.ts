@@ -109,6 +109,7 @@ export class AppController {
     readonly library: GameLibrary;
     readonly saves: SaveStoreRegistry;
     private readonly settingsStore: SettingsStore;
+    private readonly boothEndListeners = new Set<() => void>();
     private readonly libraryState: LibraryStateStore;
     private readonly server = new GameContentServer();
     private readonly progress: ProgressStore;
@@ -592,6 +593,12 @@ export class AppController {
             launcher.hide();
         }
         return { ok: true, value: null };
+    }
+
+    /** Called after a booth closes, so external package requests can resume. */
+    onBoothEnded(listener: () => void): () => void {
+        this.boothEndListeners.add(listener);
+        return () => this.boothEndListeners.delete(listener);
     }
 
     isBoothActive(): boolean {
@@ -1260,9 +1267,10 @@ export class AppController {
             return;
         }
         const game = entry.game;
+        const options = entry.context.launchOptions;
         this.finalizeRunning(entry);
         entry.window.destroy();
-        this.openGameWindow(game, "start");
+        this.openGameWindow(game, options.mode, options.saveId);
         this.notifyLibraryChanged(true);
     }
 
@@ -1385,6 +1393,7 @@ export class AppController {
         this.clearBoothHangTimer();
         this.showLauncher();
         this.notifyLibraryChanged(true);
+        for (const listener of this.boothEndListeners) listener();
     }
 
     private exitBooth(): void {
@@ -1405,6 +1414,7 @@ export class AppController {
         }
         this.showLauncher();
         this.notifyLibraryChanged(true);
+        for (const listener of this.boothEndListeners) listener();
     }
 
     private showLauncher(): void {
