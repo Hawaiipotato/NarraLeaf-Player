@@ -27,20 +27,21 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 
 | Token | 暗色 | 亮色 | 用途 |
 |---|---|---|---|
-| `--nl-primary` | `#40a8c4` | 同值 | 品牌锚点、主按钮填充、焦点圈 |
-| `--nl-primary-ink` | `#40a8c4` | `#2d768a` | 画在表面上的强调色文字与发丝线 |
-| `--nl-on-primary` | `#ffffff` | 同值 | 压在实心强调色上的字 |
+| `--nl-primary` | `#40a8c4` | 同值 | 品牌锚点、主按钮填充 |
+| `--nl-primary-ink` | `#40a8c4` | `#2d768a` | 画在表面上的强调色文字、发丝线与焦点圈 |
+| `--nl-on-primary` | `#0f1115` | 同值 | 压在实心强调色上的字 |
 | `--nl-surface-canvas` | `#05060a` | `#d7dbe2` | 最深底 |
 | `--nl-surface-sunken` | `#0b0d12` | `#e3e6ec` | 下沉区 |
 | `--nl-surface` | `#0f1115` | `#eef0f4` | 启动器页面 |
 | `--nl-surface-raised` | `#1e1f22` | `#f8f9fb` | 卡片、菜单、模态 |
 | `--nl-surface-overlay` | `#22242a` | `#ffffff` | 浮层、模态页脚 |
 | `--nl-fg` | `#eef1f5` | `#1b2129` | 主文字 |
-| `--nl-fg-muted` | `#9aa3ae` | `#5a6472` | 次要文字、标签 |
-| `--nl-fg-subtle` | `#6b7480` | `#707a87` | 元信息、辅助文字 |
+| `--nl-fg-muted` | `#9aa3ae` | `#505a68` | 次要文字、标签 |
+| `--nl-fg-subtle` | `#8993a1` | `#5c6776` | 元信息、辅助文字 |
 | `--nl-edge` / `-subtle` / `-strong` | 白 10% / 5% / 20% | 墨 13% / 7% / 22% | 边框与分隔线 |
 | `--nl-fill` / `-subtle` / `-strong` | 白 10% / 5% / 20% | 墨 8% / 4% / 14% | 半透明填充与 hover |
-| `--nl-danger` | `#da6958` | `#ac4939` | 删除、失败 |
+| `--nl-danger` | `#da6958` | `#ac4939` | 删除、失败等状态文字 |
+| `--nl-danger-solid` / `--nl-on-danger` | `#b2483b` / `#ffffff` | `#ac4939` / `#ffffff` | 实心危险按钮及其文字 |
 | `--nl-success` | `#6db094` | `#3b725b` | 运行中、成功 |
 | `--nl-warning` | `#ccaa5c` | `#7f672e` | 提醒 |
 
@@ -57,10 +58,12 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 | `controls.tsx` | `Button` / `IconButton`、`Input`、`Select`（原生 select 套 Studio 触发器外观）、`Badge`、`InfoField`、`dialogFooterButtonClass`、尺寸刻度与 `TEXT` 文字层级 |
 | `Switch`（`controls.tsx`） | Studio 的开/关切换：开启时轨道用 70% 主色，禁用时仍能看出当前状态 |
 | `Modal.tsx` | Studio `Modal` 的布局、配色与动效 |
-| `ContextMenu.tsx` | Studio 菜单：`px-3 py-1.5 text-sm` 行，悬停与键盘焦点同一种 `bg-fill`；`submenu` 项在行旁展开二级面板，右侧放不下时翻到左侧 |
+| `ContextMenu.tsx` | Studio 菜单：`px-3 py-1.5 text-sm` 行，悬停与键盘焦点同一种 `bg-fill`；`aria-activedescendant` 向读屏暴露当前项，支持 Home / End / 方向键 / Tab / Esc；`submenu` 项在行旁展开二级面板，右侧放不下时翻到左侧 |
 | `BottomSheet.tsx` | 手机布局的底部面板 `BottomSheet` 与菜单形态 `MenuSheet`：scrim、返回、Esc 和下拖关闭 |
-| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title`；`data-tip-side` 支持 top / bottom / left / right，空间不足时翻到对侧 |
+| `Tooltip.tsx` | `data-tip` 提示，替代原生 `title`；悬停与键盘 focus / blur 都会显示和隐藏；`data-tip-side` 支持 top / bottom / left / right，空间不足时翻到对侧 |
 | `Toasts.tsx` | Studio 通知卡：`surface-overlay`、左侧 2px 类型色条 |
+
+所有 portal 对话框（`Modal`、`FullPage`、`BottomSheet`、`MenuSheet`）共用 `ui/dialogLayer.ts` 的层栈：只有顶层接收 Escape 与 Tab，其他 body 子节点标为 `inert`，关闭顶层后恢复焦点。
 
 新写组件先在 Studio 找对应件照搬类名，不要自造颜色、圆角或字号。
 
@@ -90,6 +93,7 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 | BottomSheet 返回行、菜单行 | 48px 行高，16px 文字 |
 | TouchRow（手机设置项） | 56px 行高，16px 标签 |
 | 手机导入 FAB | 56px |
+| 触屏图标按钮、分组操作、Toast 关闭 | 48px 正方形（图标视觉尺寸不变） |
 
 这些值只属于手机布局。桌面页面、菜单与模态继续使用控件刻度（28/36/40）和 page 密度的 item，不用触控值反推桌面尺寸。
 
@@ -109,9 +113,9 @@ Android 原生资源拿不到 CSS 变量，accent 是受控重复：`apps/androi
 
 ### 游戏内展台 overlay
 
-展台 overlay（退出密码、空闲倒计时、清理进度、静音提示）注入游戏页面的 closed shadow root，拿不到启动器的 CSS 变量，因此 `apps/desktop/src/preload/game.ts` 的 `OVERLAY_CSS` 直接写与 §2 表格相等的字面值：面板 `#22242a`（`surface-overlay`，平涂）、文字 `#eef1f5` / `#9aa3ae` / `#6b7480`、白色 10% / 20% 的边框与 5% / 10% 的填充、主色 `#40a8c4`、警示 `#ccaa5c`、危险 `#da6958`。圆角用浮层 8px、控件 6px，控件高度 36px，字号只用 16 / 14 / 12 / 11。
+展台 overlay（退出密码、空闲倒计时、清理进度、静音提示）注入游戏页面的 closed shadow root，拿不到启动器的 CSS 变量，因此 `apps/desktop/src/preload/game.ts` 的 `OVERLAY_CSS` 直接写与 §2 表格相等的字面值：面板 `#22242a`（`surface-overlay`，平涂）、文字 `#eef1f5` / `#9aa3ae` / `#8993a1`、白色 10% / 20% 的边框与 5% / 10% 的填充、主色 `#40a8c4` 配深色 `#0f1115` 按钮文字、警示 `#ccaa5c`、危险文字 `#f09586`。圆角用浮层 8px、控件 6px，控件高度 36px，字号只用 16 / 14 / 12 / 11。
 
-overlay 常暗，叠在游戏画面上，不跟随启动器的亮暗主题：这是已登记的主题例外。倒计时数字保留 48px，作为展台 overlay 的主信息展示例外；除此之外 overlay 不另立字号。
+overlay 的模态状态（退出、空闲、清理）把游戏页面其余 body 子节点设为 `inert`，将 Tab 焦点限制在面板内，关闭后恢复打开前的焦点。overlay 常暗，叠在游戏画面上，不跟随启动器的亮暗主题：这是已登记的主题例外。倒计时数字保留 48px，作为展台 overlay 的主信息展示例外；除此之外 overlay 不另立字号。
 
 ## 6. 文案与 i18n
 
@@ -146,7 +150,7 @@ UI 与主进程共用同一份 catalog。UI 用 `navigator.languages` 解析语�
 - 侧栏：产品标记与版本号，分隔线，「游戏库」，「最近游玩」最多 5 个（点一下按默认方式启动，右键同磁贴菜单），底部「设置」。
 - 游戏库：头部是无边框搜索框和主按钮「导入游戏」。下面是自上而下排列的分组，每组一个标题加一张磁贴网格。网格是 60px 的正方形格子、8px 间距、`grid-auto-flow: row dense`，不同尺寸混排时由小磁贴填补空位。搜索时不分组，只平铺匹配的磁贴，并关闭拖动排序。
 - 磁贴尺寸：小 1×1、中 2×2、宽 4×2、大 4×4（格），右键菜单「磁贴大小」切换。新装的游戏有宽幅图时默认宽，否则默认中。小磁贴只画图标，名字放在提示里；触屏布局没有悬停提示，改为在底部渐变遮罩上显示一行截断的名字。
-- 磁贴画面：图铺满磁贴，名字写在底部的深色渐变遮罩上。磁贴与封面一样属于媒体例外，颜色不跟随主题。中磁贴与大磁贴优先用大幅图，宽磁贴优先用宽幅图；都没有时用强调色渐变加图标或首字。大磁贴没有大幅图时退回宽幅图并 `object-cover`，两侧会被裁切；这属于媒体例外，游戏作者应把主体放在画面中间。悬停时边框提一档并叠一层白色 6% 的提亮，按下缩到 97%。中及以上尺寸右上角有 `⋮`，与右键打开同一菜单。运行中的磁贴边框用成功色，中及以上尺寸左上角有「正在运行」角标，小磁贴改为右上角圆点。
+- 磁贴画面：图铺满磁贴，名字写在底部的深色渐变遮罩上。磁贴与封面一样属于媒体例外，颜色不跟随主题。中磁贴与大磁贴优先用大幅图，宽磁贴优先用宽幅图；都没有时用强调色渐变加图标或首字。大磁贴没有大幅图时退回宽幅图并 `object-cover`，两侧会被裁切；这属于媒体例外，游戏作者应把主体放在画面中间。悬停时边框提一档并叠一层白色 6% 的提亮，按下缩到 97%。桌面端中及以上尺寸右上角有悬停显示的 `⋮`，与右键打开同一菜单；触屏端所有尺寸右上角都常驻 48px 的更多操作按钮，不能只依赖长按。运行中的磁贴边框用成功色，中及以上尺寸左上角有「正在运行」角标，小磁贴改为右上角圆点。
 - 动态磁贴：中及以上尺寸、玩过或有存档台词的磁贴会定时翻面（图面 7 秒，信息面 4.5 秒，600ms 上滑）。信息面写上次游玩时间、最新存档的说话人与台词、标题。每块磁贴按 gameId 错开首次翻面，避免整屏同时翻转。悬停时停在当前面；`prefers-reduced-motion` 或设置里关闭「动态磁贴」时只显示图面。
 - 分组：标题点一下原地改名，回车或失焦提交，Esc 取消。没有名字的分组显示「未命名分组」；只有一个分组时这行字只在悬停时出现。标题右侧 `⋯` 菜单有重命名、上移、下移。分组变空后自动消失，不需要手动删除。
 - 拖动：磁贴拖到另一块磁贴的左半或右半，插入它前面或后面，用 2px 主色竖条提示落点；拖到分组网格的空白处表示放到该组末尾；拖动时列表底部出现虚线框「拖到这里新建分组」。右键菜单「移到分组」提供同样的操作，包括新建分组，新建后直接进入改名。
