@@ -98,6 +98,13 @@ class LauncherServiceTest {
         val described = game(snapshot, "@mewbaka/game")
         assertEquals(JsonNull, described["lastPlayedAt"])
         assertEquals(0, described["saveCount"]!!.jsonPrimitive.int)
+        assertEquals("ok", described["saveHealth"]!!.jsonPrimitive.content)
+
+        saves.fileFor("@mewbaka/game").apply {
+            parentFile?.mkdirs()
+            writeText("damaged")
+        }
+        assertEquals("corrupt", game(service.snapshot(features), "@mewbaka/game")["saveHealth"]!!.jsonPrimitive.content)
         assertEquals(JsonNull, described["signer"])
         val wide = described["iconUrls"]!!.jsonObject["wide"]!!.jsonPrimitive.content
         assertTrue(wide.startsWith("https://launcher.player.localhost/icons/@mewbaka/game/wide?v="), wide)

@@ -1002,6 +1002,7 @@ export class AppController {
         const override = state.launchModeOverride ?? null;
         const effective = this.effectiveLaunchModeFor(game, state.launchModeOverride ?? settings.defaultLaunchMode);
         let saveCount = 0;
+        let saveHealth: "ok" | "corrupt" = "ok";
         let latestSaveAt: string | null = null;
         let latestSaveId: string | null = null;
         let latestLine: string | null = null;
@@ -1014,7 +1015,9 @@ export class AppController {
             latestLine = summary.latestLine;
             latestSpeaker = summary.latestSpeaker;
         } catch {
-            // A damaged save file must not hide the game from the launcher.
+            // A damaged save file must not hide the game from the launcher, but it must not look
+            // like a game that never saved either.
+            saveHealth = "corrupt";
         }
         const version = encodeURIComponent(game.current.installedAt);
         const icon = (variant: "tile" | "wide" | "large"): string | undefined =>
@@ -1040,6 +1043,7 @@ export class AppController {
             launchModeOverride: override,
             effectiveLaunchMode: effective,
             saveCount,
+            saveHealth,
             latestSaveAt,
             latestSaveId,
             latestLine,

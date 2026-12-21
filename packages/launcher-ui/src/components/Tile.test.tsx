@@ -32,13 +32,13 @@ const game: LibraryGame = {
     iconUrls: {},
 };
 
-function renderTile(options: { touch: boolean; size: TileSize }) {
+function renderTile(options: { touch: boolean; size: TileSize; saveHealth?: "ok" | "corrupt" }) {
     const onLaunch = vi.fn();
     const onMenu = vi.fn();
     render(
         <TouchLayoutContext.Provider value={options.touch}>
             <Tile
-                game={game}
+                game={{ ...game, ...(options.saveHealth ? { saveHealth: options.saveHealth } : {}) }}
                 size={options.size}
                 running={false}
                 launchLabel="Start"
@@ -93,6 +93,11 @@ describe("Tile menu access", () => {
     it("keeps desktop small tiles free of the corner button", () => {
         renderTile({ touch: false, size: "small" });
         expect(screen.queryByRole("button", { name: t("launcher.tile.moreActions") })).toBeNull();
+    });
+
+    it("shows a corrupt save as needing recovery", () => {
+        renderTile({ touch: true, size: "medium", saveHealth: "corrupt" });
+        expect(screen.getByRole("status").textContent).toBe(t("launcher.tile.saveCorrupt"));
     });
 
     it("exposes the small-tile running state to assistive technology", () => {
