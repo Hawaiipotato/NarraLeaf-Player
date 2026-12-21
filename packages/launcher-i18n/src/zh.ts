@@ -374,6 +374,10 @@ export const zh = {
             detail: "上次存档之后的进度会丢失",
             confirm: "回到启动器",
         },
+        crashed: {
+            title: "游戏已停止",
+            detail: "游戏页面已无法继续运行。可以按原启动方式重试，或回到启动器",
+        },
     },
 
     errors: {
@@ -405,6 +409,9 @@ export const zh = {
         saveLocationGameRunning: "游戏运行中不能更改存档位置",
         savesPaused: "存档写入已暂停。请在设置可读取后重试，以确认存档位置",
         settingsUnavailable: "无法确认设置。请在设置可读取后重试",
+        settingsRecovered: "启动器设置已恢复",
+        settingsRecoveredDetail: "损坏的设置文件已保留在 {backup}，存档没有被删除。已恢复自定义存档文件夹：{directory}",
+        settingsRecoveredDetailNoDirectory: "损坏的设置文件已保留在 {backup}，存档没有被删除。如果曾使用自定义存档文件夹，请在设置中重新选择",
         saveLocations: "原位置：{current}。请求的位置：{target}",
         settingsUnconfirmed: "无法确认设置是否已保存，请检查 {file}",
         settingsMissing: "找不到设置文件 {file}",

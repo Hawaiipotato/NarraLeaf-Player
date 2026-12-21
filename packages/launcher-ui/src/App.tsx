@@ -111,6 +111,18 @@ export function App() {
         };
     }, [api, refresh, notify]);
 
+    const noticeKeys = useRef(new Set<string>());
+    useEffect(() => {
+        for (const notice of snapshot?.notices ?? []) {
+            const key = `${notice.kind}:${notice.message}`;
+            if (noticeKeys.current.has(key)) {
+                continue;
+            }
+            noticeKeys.current.add(key);
+            notify(notice.kind === "warning" ? "info" : notice.kind, notice.message);
+        }
+    }, [snapshot?.notices, notify]);
+
     const launch = useCallback(async (game: LibraryGame, mode: LaunchMode): Promise<void> => {
         try {
             const result = await api.launchGame({

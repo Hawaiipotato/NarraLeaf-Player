@@ -269,7 +269,17 @@ export type LauncherSnapshot = {
     /** Already normalized against `games`: every installed game appears exactly once. */
     layout: LibraryLayout;
     runningGameIds: string[];
+    /**
+     * Host recovery messages that must be shown once after startup. Android uses this for a
+     * damaged launcher-settings file preserved as `.corrupt-*`; desktop shows a native dialog.
+     */
+    notices?: LauncherNotice[];
     features: LauncherFeatures;
+};
+
+export type LauncherNotice = {
+    kind: "info" | "warning" | "error";
+    message: string;
 };
 
 export type InstallAction = "installed" | "updated" | "reinstalled" | "unchanged";

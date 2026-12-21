@@ -398,6 +398,10 @@ export const en = {
             detail: "Progress since the last save will be lost.",
             confirm: "Return",
         },
+        crashed: {
+            title: "The game stopped",
+            detail: "The game window is no longer responding. Retry the same launch, or return to the launcher.",
+        },
     },
 
     errors: {
@@ -429,6 +433,9 @@ export const en = {
         saveLocationGameRunning: "Close running games before changing the save location.",
         savesPaused: "Save writes are paused until the save location can be confirmed. Retry when settings are readable.",
         settingsUnavailable: "Settings could not be confirmed. Retry when settings are readable.",
+        settingsRecovered: "Launcher settings recovered",
+        settingsRecoveredDetail: "A damaged settings file was preserved at {backup}. Saves were not deleted. The custom save folder was recovered: {directory}.",
+        settingsRecoveredDetailNoDirectory: "A damaged settings file was preserved at {backup}. Saves were not deleted. If a custom save folder was used, choose it again in Settings.",
         saveLocations: "Previous location: {current}. Requested location: {target}",
         settingsUnconfirmed: "Settings commit unconfirmed. Check {file}.",
         settingsMissing: "Settings file missing at {file}",

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { t } from "./i18n";
 import {
     closeCustody, createCustody, custodyName, listCustody, recordScratch, rememberForNotice,
@@ -53,6 +54,13 @@ type LibraryStateFile = {
      * every time it is read, so a removed game or a hand-edited file cannot break the grid.
      */
     layout?: unknown;
+};
+
+export type SettingsRecovery = {
+    /** A copy of the file as it was before recovery, kept next to the settings file. */
+    backupPath: string;
+    /** The custom save directory recovered from a damaged document, when its value was readable. */
+    recoveredSavesDirectory: string | null;
 };
 
 export class SettingsCommittedError extends Error {
@@ -360,6 +368,7 @@ export class SettingsStore {
      * `BoothSettings`, which the launcher page receives.
      */
     private boothPin!: BoothPinRecord | null;
+    private recovery: SettingsRecovery | null = null;
 
     // A failed publication can leave the record uncertain even when both versions
     // select the same save directory. Only a pending directory blocks save I/O.
@@ -371,7 +380,54 @@ export class SettingsStore {
         private readonly applyTheme?: (theme: LauncherSettings["theme"]) => void,
     ) {
         this.load(null);
+        let loaded: SettingsDocument;
+        try {
+            this.version = loadVersion(file);
+            loaded = readSettingsDocument(file, this.version);
+        } catch {
+            // Startup I/O failures stay on the existing recovery path. Do not misclassify an
+            // unreadable settings file as corrupt JSON or overwrite it.
+            loaded = { status: "missing" };
+        }
+        let raw: unknown = null;
+        let recoveredSavesDirectory: string | null = null;
+        if (loaded.status === "invalid") {
+            this.recovery = {
+                backupPath: preserveCorruptSettings(file),
+                recoveredSavesDirectory: extractSavesDirectory(loaded.text),
+            };
+            recoveredSavesDirectory = this.recovery.recoveredSavesDirectory;
+        } else if (loaded.status === "ok") {
+            if (!isSettingsRecord(loaded.value)) {
+                this.recovery = {
+                    backupPath: preserveCorruptSettings(file),
+                    recoveredSavesDirectory: null,
+                };
+            } else {
+                raw = loaded.value;
+                if (hasInvalidSavesDirectory(loaded.value)) {
+                    this.recovery = {
+                        backupPath: preserveCorruptSettings(file),
+                        recoveredSavesDirectory: null,
+                    };
+                }
+            }
+        }
+        this.version = undefined;
+        this.load(raw);
+        if (recoveredSavesDirectory) this.savesDirectory = recoveredSavesDirectory;
+        if (this.recovery) {
+            // The damaged file still occupies the target name. Pin it as the previous version so
+            // the exclusive-link publication can replace it without overwriting it silently.
+            this.version = loadVersion(file);
+            this.save({}, undefined, true);
+        }
         if (!this.confirmSettings()) this.applyTheme?.(this.settings.theme);
+    }
+
+    /** Recovery details from construction, or null when the settings file was healthy. */
+    getRecovery(): SettingsRecovery | null {
+        return this.recovery ? { ...this.recovery } : null;
     }
 
     confirmDirectory(): boolean {
@@ -493,8 +549,8 @@ export class SettingsStore {
         directory?: string | null;
         booth?: BoothSettings;
         pin?: BoothPinRecord | null;
-    }, beforeCommit?: () => void): void {
-        this.requireSettings();
+    }, beforeCommit?: () => void, recovering = false): void {
+        if (!recovering) this.requireSettings();
         const { settings = this.settings, directory = this.savesDirectory,
             booth = this.boothSettings, pin = this.boothPin } = patch;
         const data = `${JSON.stringify({
@@ -536,6 +592,56 @@ export class SettingsStore {
         if (patch.settings) this.applyTheme?.(settings.theme);
         if (warning) throw warning;
     }
+}
+
+type SettingsDocument =
+    | { status: "missing" }
+    | { status: "ok"; value: unknown; text: string }
+    | { status: "invalid"; text: string };
+
+function readSettingsDocument(file: string, version?: SettingsVersion): SettingsDocument {
+    let text: string;
+    try {
+        text = version ? version.bytes.toString("utf8") : fs.readFileSync(file, "utf-8");
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+        throw error;
+    }
+    try {
+        return { status: "ok", value: JSON.parse(text), text };
+    } catch {
+        return { status: "invalid", text };
+    }
+}
+
+function isSettingsRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasInvalidSavesDirectory(value: Record<string, unknown>): boolean {
+    if (!Object.prototype.hasOwnProperty.call(value, "savesDirectory")) return false;
+    const directory = value.savesDirectory;
+    return directory !== null && (typeof directory !== "string" || !path.isAbsolute(directory));
+}
+
+function extractSavesDirectory(text: string): string | null {
+    const match = /"savesDirectory"\s*:\s*("(?:\\.|[^"\\])*")/.exec(text);
+    if (!match?.[1]) return null;
+    try {
+        const value: unknown = JSON.parse(match[1]);
+        return typeof value === "string" && path.isAbsolute(value) ? path.normalize(value) : null;
+    } catch {
+        return null;
+    }
+}
+
+function preserveCorruptSettings(file: string): string {
+    const directory = path.dirname(file);
+    const stem = path.basename(file);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = path.join(directory, `${stem}.corrupt-${stamp}-${randomUUID().slice(0, 8)}`);
+    fs.copyFileSync(file, backupPath, fs.constants.COPYFILE_EXCL);
+    return backupPath;
 }
 
 function normalizeSavesDirectory(value: unknown): string | null {

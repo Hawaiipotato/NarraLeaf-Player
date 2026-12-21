@@ -398,6 +398,36 @@ describe("settings rollback notices", () => {
     });
 });
 
+describe("renderer crash recovery", () => {
+    it("retries with the original launch mode and save id", async () => {
+        const entry = {
+            gameId: "@test/crash",
+            game: { gameId: "@test/crash", manifest: { title: "Crash" } },
+            window: { destroy: vi.fn() },
+            context: { launchOptions: { mode: "continue", saveId: "slot-7" } },
+            webContentsId: 42,
+        };
+        const running = controller["running"];
+        running.clear();
+        running.set(entry.gameId, entry as never);
+        const showMessage = vi.fn().mockResolvedValue({ response: 0 });
+        const openGameWindow = vi.fn();
+        const finalizeRunning = vi.fn(() => running.delete(entry.gameId));
+        Object.assign(controller, { showMessage, openGameWindow, finalizeRunning });
+
+        controller["handleRenderProcessGone"](entry as never, "crashed");
+        await vi.waitFor(() => expect(openGameWindow).toHaveBeenCalledTimes(1));
+
+        expect(showMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: "warning",
+            buttons: [expect.any(String), expect.any(String)],
+        }));
+        expect(finalizeRunning).toHaveBeenCalledWith(entry);
+        expect(entry.window.destroy).toHaveBeenCalledTimes(1);
+        expect(openGameWindow).toHaveBeenCalledWith(entry.game, "continue", "slot-7");
+    });
+});
+
 describe("save directory changes", () => {
     it("keeps the known save directory writable when only a theme commit is uncertain", () => {
         const { linkSync, readFileSync, openSync, statSync, lstatSync } = fs;

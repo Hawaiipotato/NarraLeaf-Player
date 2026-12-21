@@ -374,6 +374,10 @@ export const ja = {
             detail: "最後のセーブ以降の進行状況は失われる",
             confirm: "戻る",
         },
+        crashed: {
+            title: "ゲームが停止した",
+            detail: "ゲーム画面は続行できない。同じ起動方法で再試行するか、ランチャーに戻る",
+        },
     },
 
     errors: {
@@ -405,6 +409,9 @@ export const ja = {
         saveLocationGameRunning: "ゲームの実行中は保存先を変更できない",
         savesPaused: "保存先を確認できるまでセーブを一時停止中。設定が読み込める状態で再試行する",
         settingsUnavailable: "設定を確認できない。設定が読み込める状態で再試行する",
+        settingsRecovered: "ランチャー設定を復旧した",
+        settingsRecoveredDetail: "破損した設定ファイルを {backup} に保存した。セーブは削除していない。カスタム保存先を復旧した：{directory}",
+        settingsRecoveredDetailNoDirectory: "破損した設定ファイルを {backup} に保存した。セーブは削除していない。カスタム保存先を使っていた場合は設定で選び直す",
         saveLocations: "元の保存先：{current}。指定した保存先：{target}",
         settingsUnconfirmed: "設定の保存を確認できない。{file} を確認する",
         settingsMissing: "設定ファイルが見つからない：{file}",

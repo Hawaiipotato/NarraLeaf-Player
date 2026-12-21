@@ -61,6 +61,12 @@ class LauncherService(
             put("games", JsonArray(games.map { describeGame(it, current) }))
             put("layout", LibraryLayout.normalize(state.getLayout(), layoutHints(games)))
             put("runningGameIds", JsonArray(runningGameIds().map(::JsonPrimitive)))
+            settings.recovery()?.let { recovery ->
+                put("notices", JsonArray(listOf(buildJsonObject {
+                    put("kind", JsonPrimitive("warning"))
+                    put("message", JsonPrimitive(messages.t("errors.settingsRecoveredDetailNoDirectory", mapOf("backup" to recovery.backupPath.absolutePath))))
+                })))
+            }
             put("features", features)
         }
     }

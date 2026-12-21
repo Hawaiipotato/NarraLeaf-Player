@@ -162,6 +162,24 @@ export class AppController {
 
     async start(): Promise<void> {
         await this.server.start();
+        const settingsRecovery = this.settingsStore.getRecovery();
+        if (settingsRecovery) {
+            const detail = settingsRecovery.recoveredSavesDirectory
+                ? t("errors.settingsRecoveredDetail", {
+                    backup: settingsRecovery.backupPath,
+                    directory: settingsRecovery.recoveredSavesDirectory,
+                })
+                : t("errors.settingsRecoveredDetailNoDirectory", { backup: settingsRecovery.backupPath });
+            await this.showMessage({
+                type: "warning",
+                title: t("errors.settingsRecovered"),
+                message: t("errors.settingsRecovered"),
+                detail,
+                buttons: [t("common.done")],
+                defaultId: 0,
+                noLink: true,
+            });
+        }
         this.library.cleanupOldVersions();
         this.persistLayout();
         if (this.saves.isAvailable()) {
@@ -1354,29 +1372,61 @@ export class AppController {
      * turned off the prompt opens at once, so staff still need the password to take over.
      */
     private handleRenderProcessGone(entry: RunningGame, reason: string): void {
+        if (this.quitting) {
+            return;
+        }
         const booth = this.booth;
-        if (!booth || booth.gameId !== entry.gameId || this.quitting) {
-            return;
-        }
-        this.appendGameLog(entry.gameId, `Renderer stopped (${reason}); reopening the game`);
-        this.clearBoothHangTimer();
-        if (this.boothCrashTimer !== null) {
-            return;
-        }
-        this.boothCrashTimer = setTimeout(() => {
-            this.boothCrashTimer = null;
-            if (this.booth !== booth || this.quitting) {
+        if (booth && booth.gameId === entry.gameId) {
+            this.appendGameLog(entry.gameId, `Renderer stopped (${reason}); reopening the game`);
+            this.clearBoothHangTimer();
+            if (this.boothCrashTimer !== null) {
                 return;
             }
-            this.restartBoothWindow();
-            if (this.booth !== booth) {
+            this.boothCrashTimer = setTimeout(() => {
+                this.boothCrashTimer = null;
+                if (this.booth !== booth || this.quitting) {
+                    return;
+                }
+                this.restartBoothWindow();
+                if (this.booth !== booth) {
+                    return;
+                }
+                booth.onWindowRecreated();
+                if (!booth.settings.restartOnCrash) {
+                    booth.requestExit();
+                }
+            }, 1_500);
+            return;
+        }
+
+        const options = entry.context.launchOptions;
+        const game = entry.game;
+        this.appendGameLog(game.gameId, `Renderer stopped (${reason})`);
+        void this.showMessage({
+            type: "warning",
+            title: t("game.crashed.title"),
+            message: t("game.crashed.title"),
+            detail: t("game.crashed.detail"),
+            buttons: [t("common.retry"), t("common.back")],
+            defaultId: 0,
+            cancelId: 1,
+            noLink: true,
+        }).then(({ response }) => {
+            if (this.quitting || this.running.get(game.gameId) !== entry) {
                 return;
             }
-            booth.onWindowRecreated();
-            if (!booth.settings.restartOnCrash) {
-                booth.requestExit();
+            if (response === 0) {
+                this.finalizeRunning(entry);
+                entry.window.destroy();
+                this.openGameWindow(game, options.mode, options.saveId);
+                this.notifyLibraryChanged(true);
+                return;
             }
-        }, 1_500);
+            this.closeGameWindow(game.gameId);
+        }).catch(error => {
+            this.appendGameLog(game.gameId, `Renderer recovery prompt failed: ${describeError(error)}`);
+            this.closeGameWindow(game.gameId);
+        });
     }
 
     private handleBoothWindowClosed(): void {

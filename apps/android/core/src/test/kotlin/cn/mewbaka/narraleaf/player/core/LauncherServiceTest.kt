@@ -251,6 +251,13 @@ class LauncherServiceTest {
         assertEquals(GameLibraryState(null, 0, "quickStart"), state.get("@a/b"))
         assertNull(state.getLayout())
         File(root, "launcher-settings.json").writeText("not json")
+        val store = SettingsStore(File(root, "launcher-settings.json"))
+        assertEquals(LauncherSettings(), store.get())
+        val backup = store.recovery()?.backupPath
+        assertTrue(backup?.isFile == true)
+        assertTrue(backup!!.name.contains(".corrupt-"))
+        assertEquals("not json", backup.readText())
         assertEquals(LauncherSettings(), SettingsStore(File(root, "launcher-settings.json")).get())
+        assertNull(SettingsStore(File(root, "launcher-settings.json")).recovery())
     }
 }

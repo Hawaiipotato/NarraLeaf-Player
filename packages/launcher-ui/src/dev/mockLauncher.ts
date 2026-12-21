@@ -182,6 +182,9 @@ export function installMockLauncher(): void {
         })),
         layout: normalizeLayout(layout, hints()),
         runningGameIds: running,
+        ...(params.has("settings-recovered") ? {
+            notices: [{ kind: "warning" as const, message: "A damaged settings file was preserved. The launcher settings were reset." }],
+        } : {}),
         features: { revealInFileManager: desktop, dragAndDrop: desktop, boothMode: desktop },
     });
     const ok = <T>(value: T) => Promise.resolve({ ok: true as const, value });

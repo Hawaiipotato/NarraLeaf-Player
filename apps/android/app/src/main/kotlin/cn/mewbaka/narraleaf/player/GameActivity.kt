@@ -116,7 +116,7 @@ class GameActivity : Activity() {
                     if (::session.isInitialized && app.runningGameId == session.gameId) {
                         app.setRunningGame(null)
                     }
-                    showGameFailure(app.messages.t("errors.requestFailed"))
+                    showGameFailure(app.messages.t("game.crashed.detail"), retryable = true)
                     return true
                 }
             }
@@ -174,17 +174,30 @@ class GameActivity : Activity() {
         webView.destroy()
     }
 
-    /** Show why the game could not start, with one explicit action back to the launcher. */
-    private fun showGameFailure(message: String) {
+    /**
+     * A dead renderer cannot draw the game itself. Retry recreates this Activity with the same
+     * Intent, which keeps the original launch mode and saveId; Back leaves the game.
+     */
+    private fun showGameFailure(message: String, retryable: Boolean = false) {
         if (failureShown || isFinishing || isDestroyed) {
             return
         }
         failureShown = true
         unregisterBack()
         val t = app.messages
-        dialogs.choose(t.t("launcher.errors.launchFailed"), message, listOf(t.t("common.back"))) {
-            if (!isFinishing) {
-                finish()
+        val buttons = if (retryable) {
+            listOf(t.t("common.retry"), t.t("common.back"))
+        } else {
+            listOf(t.t("common.back"))
+        }
+        dialogs.choose(t.t("launcher.errors.launchFailed"), message, buttons) { choice ->
+            when {
+                retryable && choice == 0 -> {
+                    failureShown = false
+                    webViewDestroyed = false
+                    recreate()
+                }
+                else -> if (!isFinishing) finish()
             }
         }
     }
