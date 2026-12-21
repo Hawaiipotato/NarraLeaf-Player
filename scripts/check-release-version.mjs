@@ -59,6 +59,59 @@ if (!androidCode || Number(androidCode) < 1) {
     failures.push(`apps/android/app/build.gradle.kts: versionCode must be a positive integer`);
 }
 
+// Android refuses an update whose versionCode is lower than the installed
+// build. Keep the history append-only and require every published versionName
+// to remain unique so a release cannot reuse a code by accident.
+const androidHistoryPath = "apps/android/version-history.json";
+if (!fs.existsSync(path.join(root, androidHistoryPath))) {
+    failures.push(`${androidHistoryPath}: missing Android version history`);
+} else {
+    let history;
+    try {
+        history = readJson(androidHistoryPath);
+    } catch (error) {
+        failures.push(`${androidHistoryPath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (history !== undefined) {
+        if (!Array.isArray(history.releases) || history.releases.length === 0) {
+            failures.push(`${androidHistoryPath}: releases must be a non-empty array`);
+        } else {
+            let previousCode = 0;
+            const names = new Set();
+            for (const [index, release] of history.releases.entries()) {
+                const label = `${androidHistoryPath}: releases[${index}]`;
+                if (!release || typeof release !== "object" || Array.isArray(release)) {
+                    failures.push(`${label} must be an object`);
+                    continue;
+                }
+                const code = release.versionCode;
+                const name = release.versionName;
+                if (!Number.isSafeInteger(code) || code < 1) {
+                    failures.push(`${label}.versionCode must be a positive integer`);
+                } else if (code <= previousCode) {
+                    failures.push(`${label}.versionCode ${code} must be greater than ${previousCode}`);
+                } else {
+                    previousCode = code;
+                }
+                if (typeof name !== "string" || !versionPattern.test(name)) {
+                    failures.push(`${label}.versionName must be a release version`);
+                } else if (names.has(name)) {
+                    failures.push(`${label}.versionName ${name} is duplicated`);
+                } else {
+                    names.add(name);
+                }
+            }
+            const current = history.releases.at(-1);
+            if (current?.versionCode !== Number(androidCode)) {
+                failures.push(`${androidHistoryPath}: current versionCode ${String(current?.versionCode)} does not match Gradle ${String(androidCode)}`);
+            }
+            if (current?.versionName !== androidName) {
+                failures.push(`${androidHistoryPath}: current versionName ${String(current?.versionName)} does not match Gradle ${String(androidName)}`);
+            }
+        }
+    }
+}
+
 const tagFlag = process.argv.indexOf("--tag");
 if (tagFlag !== -1) {
     const tag = process.argv[tagFlag + 1];
