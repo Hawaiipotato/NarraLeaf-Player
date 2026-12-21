@@ -1,6 +1,7 @@
 package cn.mewbaka.narraleaf.player.core
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlinx.serialization.json.Json
@@ -39,7 +40,7 @@ class LauncherServiceTest {
     fun setUp() {
         root = createTempDirectory("launcher-kt-").toFile()
         library = GameLibrary(File(root, "games"), messages)
-        saves = SaveStoreRegistry(File(root, "saves"), "test", BundledSQLiteDriver(), messages)
+        saves = SaveStoreRegistry(File(root, "saves"), "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root))
         service = newService()
     }
 
@@ -134,6 +135,23 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `continues only readable slots when a neighbouring payload is damaged`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        writeSave(id, "a", "broken")
+        writeSave(id, "b", "valid")
+        saves.close(id)
+        BundledSQLiteDriver().open(saves.fileFor(id).path).use {
+            it.execSQL("UPDATE slots SET saved_game_json = CASE id WHEN 'a' THEN '{' ELSE 'null' END")
+        }
+        assertEquals("incomplete", saves.get(id).listForLauncher().fileState)
+        val selected = service.planLaunch(Json.parseToJsonElement("""{"gameId":"$id","mode":"continue","saveId":"a"}"""))
+        assertEquals("io_error", selected.second!!.errorCode())
+        val latest = service.planLaunch(Json.parseToJsonElement("""{"gameId":"$id","mode":"continue"}"""))
+        assertEquals(LaunchOptions("continue", "b"), latest.first!!.options)
+    }
+
+    @Test
     fun `plans launches with the desktop fallbacks`() {
         install(TestPackages.manifest(quickStart = false))
         fun plan(request: String) = service.planLaunch(Json.parseToJsonElement(request))
@@ -169,6 +187,20 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `distinguishes a missing save from persistence and an empty database`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        fun state() = service.listSaves(id).getValue("fileState").jsonPrimitive.content
+        assertEquals("absent", state())
+        saves.get(id).setPersistence("seen", JsonNull)
+        assertEquals("persistence", state())
+        saves.get(id).removePersistence("seen")
+        assertEquals("empty", state())
+        writeSave(id, "slot-1", "hello")
+        assertEquals("slots", state())
+    }
+
+    @Test
     fun `lists, previews and deletes saves, refusing deletes while the game runs`() {
         install(TestPackages.manifest())
         writeSave("@mewbaka/game", "slot-1", "hello")
@@ -186,6 +218,76 @@ class LauncherServiceTest {
         running.clear()
         assertTrue(service.deleteSave("@mewbaka/game", "slot-1")["value"]!!.jsonObject["deleted"]!!.jsonPrimitive.boolean)
         assertEquals("not_found", service.listSaves("@x/y").errorCode())
+    }
+
+    @Test
+    fun `recovery retains the verified backup and import details across two restarts`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        val store = saves.get(id)
+        val source = File(root, "selection.nlsave")
+        writeSave(id, "s1", "selected")
+        store.exportTo(source)
+        store.setPersistence("current", JsonPrimitive(1))
+        val interrupted = object : JvmSavePlatform(root) {
+            override fun publish(temporary: File, sealed: FileIdentity, target: File, original: FileIdentity?): Publication {
+                val result = super.publish(temporary, sealed, target, original)
+                if (target.parentFile == saves.backupsDirectory) throw Error("interrupted")
+                return result
+            }
+        }
+        org.junit.jupiter.api.assertThrows<Error> {
+            SaveStoreRegistry(saves.directory, "test", BundledSQLiteDriver(), messages, interrupted).get(id).importFrom(source)
+        }
+        repeat(2) {
+            saves = SaveStoreRegistry(saves.directory, "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root))
+            service = newService()
+            service.recoverSavesAtStartup()
+            val batch = service.saveRecoveryNotices().getValue("value").jsonArray
+            assertEquals(batch, service.snapshot(JsonObject(emptyMap()))["saveRecoveryNotices"])
+            assertEquals(batch, service.saveRecoveryNotices()["value"])
+            assertTrue(batch.all { it.jsonObject["kind"] == JsonPrimitive("info") })
+            val notices = batch.map { it.jsonObject.getValue("message").jsonPrimitive.content }
+            assertTrue(notices.containsAll(listOf("errors.saveRecovered", "errors.saveRetained")))
+            val rows = service.listSaveRecovery(id).getValue("value").jsonArray.map { it.jsonObject }
+            val backup = rows.single { it["purpose"] == JsonPrimitive("BACKUP") }
+            val candidate = rows.single { it["purpose"] == JsonPrimitive("IMPORT") }
+            assertTrue(rows.all { it["gameId"] == JsonPrimitive(id) })
+            assertEquals(candidate["operationId"], backup["related"])
+            assertEquals(JsonPrimitive("COMPLETE"), backup["phase"])
+            assertEquals(JsonPrimitive("matches"), backup.getValue("target").jsonObject["state"])
+            assertEquals(JsonPrimitive("matches"), candidate.getValue("work").jsonObject["state"])
+            assertEquals(JsonPrimitive(1), saves.get(id).getPersistence("current"))
+        }
+        assertEquals("not_found", service.listSaveRecovery("@other/game").errorCode())
+        assertEquals(1, saves.backupsFor(id).size)
+        saves.backupsFor(id).single().renameTo(File(root, "moved"))
+        assertFalse(saves.recover().contains("errors.saveRecovered"))
+        assertTrue(saves.recover().contains("errors.saveBackupChanged"))
+    }
+
+    @Test
+    fun `document callback gets a stable snapshot and failures preserve the provider result`() {
+        install(TestPackages.manifest())
+        val id = "@mewbaka/game"
+        val scratch = File(root, "cache/exports/document.nlsave")
+        val selection = File(root, "selection.nlsave")
+        writeSave(id, "slot-1", "snapshot")
+        val exported = service.exportSave(id, scratch) { input ->
+            writeSave(id, "slot-1", "later")
+            selection.outputStream().use { input.copyTo(it) }
+        }
+        assertTrue(exported.isOk())
+        assertEquals(JsonPrimitive("limited"), exported.getValue("value").jsonObject.getValue("durability"))
+        assertFalse(scratch.exists())
+        assertEquals("later", saves.get(id).listHeaders().single().line)
+        assertTrue(service.importSave(id, selection).isOk())
+        assertEquals("snapshot", saves.get(id).listHeaders().single().line)
+        val failure = service.exportSave(id, scratch) { throw java.io.IOException(messages.t("errors.exportFailed")) }
+        assertEquals("io_error", failure.errorCode())
+        assertEquals(JsonPrimitive(messages.t("errors.exportFailed")),
+            failure.getValue("error").jsonObject.getValue("message"))
+        assertFalse(scratch.exists())
     }
 
     @Test
@@ -213,7 +315,7 @@ class LauncherServiceTest {
     @Test
     fun `imports a valid save when the live file is damaged`() {
         install(TestPackages.manifest())
-        val seed = SaveStoreRegistry(File(root, "seed-service"), "test", BundledSQLiteDriver(), messages)
+        val seed = SaveStoreRegistry(File(root, "seed-service"), "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root, "seed-state"))
         val replacement = File(root, "replacement.nlsave")
         seed.get("@mewbaka/game").apply {
             write(JsonPrimitive("slot-1"), Json.parseToJsonElement("""{"meta":{"lastSentence":"recovered"}}"""), null, null, null, null)
@@ -231,6 +333,82 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `cleanup reports and retains same-owner temporary and unrecognized copies`() {
+        val id = "@mewbaka/game"
+        install(TestPackages.manifest())
+        writeSave(id, "slot", "a")
+        saves.close(id)
+        val source = saves.fileFor(id)
+        val original = source.readBytes()
+        val backup = source.copyTo(File(saves.backupsDirectory, "mewbaka__game-replaced-20260228-135959-2.nlsave"))
+        val copies = listOf(backup.name + ".tmp", backup.name + ".pending.nlsave", "copy.nlsave", "mewbaka__game-20260229.nlsave")
+            .map { source.copyTo(File(saves.backupsDirectory, it)) }
+        assertEquals(listOf(backup), saves.backupsFor(id))
+        val deleted = service.removeGame(id, deleteSaves = true)["value"]!!.jsonObject
+        assertTrue(deleted["retained"]!!.jsonPrimitive.boolean)
+        assertTrue(deleted["savesDeleted"]!!.jsonPrimitive.boolean)
+        assertFalse(backup.exists())
+        assertFalse(source.exists())
+        copies.forEach { assertTrue(it.readBytes().contentEquals(original)) }
+    }
+
+    @Test
+    fun `replacement and changes to the backup set invalidate the removal decision`() {
+        val id = "@mewbaka/game"
+        writeSave(id, "slot", "a")
+        saves.close(id)
+        val source = saves.fileFor(id)
+        val backup = source.copyTo(File(saves.backupsDirectory, "mewbaka__game-20240101.nlsave"))
+        val remove = saves.prepareRemoval(id)
+        assertTrue(backup.renameTo(File(backup.path + ".tmp")))
+        source.copyTo(backup)
+        org.junit.jupiter.api.Assertions.assertThrows(SaveStoreException::class.java) {
+            remove()
+            Unit
+        }
+        val next = saves.prepareRemoval(id)
+        source.copyTo(File(saves.backupsDirectory, "mewbaka__game-20240102.nlsave"))
+        org.junit.jupiter.api.Assertions.assertThrows(SaveStoreException::class.java) {
+            next()
+            Unit
+        }
+        assertTrue(backup.readBytes().contentEquals(source.readBytes()))
+    }
+
+    @Test
+    fun `invalid formal backups leave the installation and save intact`() {
+        val id = "@mewbaka/game"
+        install(TestPackages.manifest())
+        writeSave(id, "slot", "a")
+        writeSave("@mewbaka/other", "slot", "b")
+        saves.closeAll()
+        val source = saves.fileFor(id)
+        val backup = saves.fileFor("@mewbaka/other").copyTo(File(saves.backupsDirectory, "mewbaka__game-20240101.nlsave"))
+        fun checkBlocked() {
+            val bytes = backup.readBytes()
+            assertTrue(saves.backupsFor(id).isEmpty())
+            assertFalse(service.removeGame(id, deleteSaves = true)["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(library.get(id) != null)
+            assertTrue(source.exists())
+            assertTrue(bytes.contentEquals(backup.readBytes()))
+        }
+        checkBlocked()
+        backup.writeText("damaged")
+        checkBlocked()
+        source.copyTo(backup, overwrite = true)
+        val remove = saves.prepareRemoval(id)
+        java.nio.file.Files.createLink(File(backup.path + ".link").toPath(), backup.toPath())
+        org.junit.jupiter.api.Assertions.assertThrows(SaveStoreException::class.java) {
+            remove()
+            Unit
+        }
+        checkBlocked()
+        source.copyTo(backup, overwrite = true)
+        File(backup.path + "-journal").writeText("pending")
+        checkBlocked()
+    }
+
+    @Test
     fun `removes a game, keeping or deleting its saves and backups`() {
         install(TestPackages.manifest())
         install(TestPackages.manifest(gameId = "@mewbaka/other"))
@@ -239,7 +417,7 @@ class LauncherServiceTest {
         service.recordLaunch("@mewbaka/game")
         File(saves.backupsDirectory, "mewbaka__other-20240101.nlsave").apply {
             parentFile.mkdirs()
-            saves.get("@mewbaka/other").exportTo(this)
+            saves.fileFor("@mewbaka/other").copyTo(this)
         }
 
         val kept = service.removeGame("@mewbaka/game", deleteSaves = false)["value"]!!.jsonObject

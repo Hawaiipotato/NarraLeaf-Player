@@ -32,14 +32,23 @@ interface SafeSaveExportTarget {
 }
 
 object SafeSaveExport {
-    fun write(source: File, target: SafeSaveExportTarget, backup: File): SafeSaveExportResult {
+    fun write(source: File, target: SafeSaveExportTarget, backup: File): SafeSaveExportResult =
+        write(target, backup) { output ->
+            source.inputStream().use { input -> input.copyTo(output) }
+        }
+
+    /**
+     * Same as [write], but the replacement bytes are produced straight from [produce] instead of a
+     * local file. Android uses this to write the pinned snapshot it receives from the save store.
+     */
+    fun write(target: SafeSaveExportTarget, backup: File, produce: (OutputStream) -> Unit): SafeSaveExportResult {
         try {
             if (!target.snapshotTo(backup)) {
                 throw IOException("Cannot snapshot the export destination before replacing it")
             }
             return try {
                 val durability = target.openOutput().use { output ->
-                    source.inputStream().use { input -> input.copyTo(output) }
+                    produce(output)
                     output.flush()
                     if (target.sync(output)) {
                         SaveExportDurability.CONFIRMED

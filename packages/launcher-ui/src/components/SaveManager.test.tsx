@@ -57,10 +57,10 @@ describe("SaveManager export durability", () => {
     it("warns when a mobile provider cannot confirm the export reached storage", async () => {
         install(vi.fn().mockResolvedValue({ ok: true, value: { path: "export.nlsave", durability: "limited" } }));
         const notify = vi.fn();
-        render(<SaveManager game={game} running={false} canReveal={false} notify={notify} onClose={vi.fn()} onChanged={vi.fn()} />);
+        render(<SaveManager game={game} running={false} canReveal={false} mode="switch" launchFailure={undefined} onReview={vi.fn()} onContinue={vi.fn()} notify={notify} onClose={vi.fn()} onChanged={vi.fn()} />);
         const button = await screen.findByRole("button", { name: t("saves.exportSaves") });
         fireEvent.click(button);
-        await waitFor(() => expect(notify).toHaveBeenCalledWith("info", t("saves.exportedLimited")));
+        await waitFor(() => expect(notify).toHaveBeenCalledWith("info", t("saves.limitedDurability")));
     });
 
     it("keeps the normal success message for confirmed and legacy hosts", async () => {
@@ -68,7 +68,7 @@ describe("SaveManager export durability", () => {
             cleanup();
             install(vi.fn().mockResolvedValue({ ok: true, value }));
             const notify = vi.fn();
-            render(<SaveManager game={game} running={false} canReveal={false} notify={notify} onClose={vi.fn()} onChanged={vi.fn()} />);
+            render(<SaveManager game={game} running={false} canReveal={false} mode="switch" launchFailure={undefined} onReview={vi.fn()} onContinue={vi.fn()} notify={notify} onClose={vi.fn()} onChanged={vi.fn()} />);
             const button = await screen.findByRole("button", { name: t("saves.exportSaves") });
             fireEvent.click(button);
             await waitFor(() => expect(notify).toHaveBeenCalledWith("success", t("saves.exported")));

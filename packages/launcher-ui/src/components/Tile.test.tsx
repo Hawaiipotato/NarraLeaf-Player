@@ -42,6 +42,7 @@ function renderTile(options: { touch: boolean; size: TileSize; saveHealth?: "ok"
                 size={options.size}
                 running={false}
                 launchLabel="Start"
+                review={undefined}
                 liveTiles={false}
                 draggable={false}
                 dragging={false}
@@ -108,6 +109,7 @@ describe("Tile menu access", () => {
                     size="small"
                     running
                     launchLabel="Start"
+                    review={undefined}
                     liveTiles={false}
                     draggable={false}
                     dragging={false}

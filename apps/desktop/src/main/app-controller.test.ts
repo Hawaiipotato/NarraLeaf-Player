@@ -1237,6 +1237,7 @@ describe("removeGame saves cleanup", () => {
             playtimeSeconds: undefined,
         });
         const backup = path.join(backups, "test__remove-2026-12-20_00-00-00-000-abcdef.nlsave");
+        fs.mkdirSync(backups, { recursive: true });
         fs.copyFileSync(file, backup);
         const locked = directory === "saves" ? source : backups;
         const lockFile = path.join(locked, ".nlplayer-lock");

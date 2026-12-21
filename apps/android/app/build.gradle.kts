@@ -26,6 +26,13 @@ android {
         targetSdk = 36
         versionCode = 2
         versionName = "1.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path = file("src/main/jni/Android.mk")
+        }
     }
 
     buildFeatures {
@@ -74,6 +81,9 @@ dependencies {
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.sqlite.bundled)
     implementation(libs.kotlinx.serialization.json)
+
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
 }
 
 /**

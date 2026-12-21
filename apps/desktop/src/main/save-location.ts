@@ -5,6 +5,7 @@ import { reportRetention } from "./custody";
 import { DirectoryLockedError, rmdirUnderCooperativeLock, withDirectoryLocks } from "./directory-lock";
 import { captureFile, sameObject } from "./file-cleanup";
 import { SettingsUnconfirmedError } from "./state";
+import { backupIdentity, checkBackupDirectory, verifyBackup } from "./save-store";
 
 /**
  * Stage saves and backups on the destination volume, verify confirmed conflicts, then publish.
@@ -24,8 +25,8 @@ export type RelocationPlan = {
     files: string[];
     /** The subset of `files` that also exists in `to`. */
     conflicts: string[];
-    /** Backup file names in `from/backups`. */
-    backups: string[];
+    /** Verified backup files in `from/backups`. */
+    backups: { name: string; identity: string }[];
     sourceMissing: boolean;
     confirmed: ReadonlyMap<string, FileVersion>;
 };
@@ -121,8 +122,13 @@ export function planRelocation(from: string, to: string): RelocationPlan {
     const target = listFiles(to);
     if (!target) throw new Error(`Save destination is missing: ${to}`);
     const existing = new Set(target);
-    const backups = listFiles(backupsDirFor(from)) ?? [];
-    listFiles(backupsDirFor(to));
+    const sourceBackups = backupsDirFor(from);
+    const backups = checkBackupDirectory(sourceBackups)
+        ? fs.readdirSync(sourceBackups).sort().map(name => ({
+            name, identity: backupIdentity(path.join(sourceBackups, name)),
+        }))
+        : [];
+    checkBackupDirectory(backupsDirFor(to));
     for (const name of files) {
         if (existing.has(name)) {
             confirmed.set(name, version(path.join(to, name)));
@@ -180,13 +186,17 @@ function relocateSavesLocked(
         const source = listFiles(plan.from);
         const files = (source ?? []).filter(name => name.endsWith(SAVE_FILE_SUFFIX));
         const backups = listFiles(sourceBackups) ?? [];
+        const plannedBackups = plan.backups.map(entry => entry.name);
         if (emptied && (files.length || backups.length)) {
             const pending = [...files.map(name => path.join(plan.from, name)), ...backups.map(name => path.join(sourceBackups, name))];
             throw new Error(`Files left at the previous save location: ${pending.join(", ")}`);
         }
         if ((!source) !== plan.sourceMissing || (!emptied && (files.join("\0") !== plan.files.join("\0")
-            || backups.join("\0") !== plan.backups.join("\0")))) {
+            || backups.join("\0") !== plannedBackups.join("\0")))) {
             throw new Error(`Save directory changed during relocation: ${plan.from}`);
+        }
+        if (!emptied) {
+            for (const { name, identity } of plan.backups) verifyBackup(path.join(sourceBackups, name), identity);
         }
         if (!listFiles(plan.to)) throw new Error(`Save destination is missing: ${plan.to}`);
         listFiles(targetBackups);
@@ -215,7 +225,7 @@ function relocateSavesLocked(
     const checks = new Map<Staged, Map<string, FileVersion>>();
     try {
         for (const name of plan.files) stage(plan.from, plan.to, name, false);
-        for (const name of plan.backups) stage(sourceBackups, targetBackups, name, true);
+        for (const { name } of plan.backups) stage(sourceBackups, targetBackups, name, true);
         checkDirectories(false);
         for (const entry of staged) {
             const destinations = new Map<string, FileVersion>();

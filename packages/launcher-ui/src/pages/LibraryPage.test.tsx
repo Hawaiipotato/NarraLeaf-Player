@@ -68,6 +68,7 @@ describe("LibraryPage touch menu", () => {
                     installing={false}
                     dragAndDrop={false}
                     liveTiles={false}
+                    reviewHint={() => undefined}
                     launchLabel={() => "Start"}
                     renamingGroupId={null}
                     onRenamingGroupChange={vi.fn()}
@@ -103,6 +104,7 @@ describe("LibraryPage touch group targets", () => {
                     installing={false}
                     dragAndDrop={false}
                     liveTiles={false}
+                    reviewHint={() => undefined}
                     launchLabel={() => "Start"}
                     renamingGroupId={null}
                     onRenamingGroupChange={vi.fn()}

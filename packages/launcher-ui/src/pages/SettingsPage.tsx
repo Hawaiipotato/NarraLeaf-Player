@@ -6,6 +6,7 @@ import type {
     Result,
     SaveLocationChange,
 } from "@narraleaf/player-launcher-protocol";
+import { saveError } from "../saveStatus";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { Button, InfoField, Select, Switch, TEXT } from "../ui/controls";
@@ -116,6 +117,7 @@ export function SettingsPage(props: {
                             </Button>
                         ) : null}
                     </SettingRow>
+                    <SaveNoticeHistory snapshot={snapshot} />
                     {snapshot.saveLocation.changeable ? (
                         <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />
                     ) : null}
@@ -143,15 +145,23 @@ function SaveLocationRow(props: {
     onChanged: () => void;
 }) {
     const location = props.snapshot.saveLocation;
+    const [diagnostics, setDiagnostics] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
     const running = props.snapshot.runningGameIds.length > 0;
 
     const run = async (action: () => Promise<Result<SaveLocationChange | null>>): Promise<void> => {
         setBusy(true);
+        setDiagnostics([]);
         try {
             const result = await action();
             if (!result.ok) {
-                props.notify("error", result.error.message);
+                const notice = saveError(result.error);
+                const mode = result.error.recovery?.locationReview;
+                setDiagnostics([notice.message, ...notice.details,
+                    ...(mode === "both" || mode === "settings" ? [t("saves.locationReview.settings")] : []),
+                    ...(mode === "both" || mode === "linked" ? [t("saves.locationReview.linked")] : []),
+                    ...(mode === "current" ? [t("saves.locationReview.guide")] : [])]);
+                props.notify("error", notice.message);
             } else if (result.value) {
                 props.notify(
                     "success",
@@ -180,7 +190,12 @@ function SaveLocationRow(props: {
                 // Says why the buttons below are disabled.
                 ...(running ? [t("errors.saveLocationGameRunning")] : []),
             ]}
-            below={<code className="nl-selectable-text mt-2 line-clamp-2 break-words font-mono text-xs text-fg-muted" data-tip={location.path}>{location.path}</code>}
+            below={<>
+                <code className="nl-selectable-text mt-2 block break-words font-mono text-xs text-fg-muted">{location.path}</code>
+                {diagnostics.length > 0 && <div role="alert" className="nl-selectable-text mt-2 whitespace-pre-wrap break-words text-sm text-danger">
+                    {diagnostics.join("\n")}
+                </div>}
+            </>}
         >
             <Button
                 size="md"
@@ -308,6 +323,7 @@ function TouchSettings(props: {
                         </Button>
                     ) : null}
                 </div>
+                <SaveNoticeHistory snapshot={snapshot} />
                 {snapshot.saveLocation.changeable ? (
                     <div className="px-2">
                         <SaveLocationRow snapshot={snapshot} notify={props.notify} onChanged={props.onChanged} />
@@ -401,4 +417,19 @@ function platformName(platform: LauncherSnapshot["platform"]): string {
         default:
             return "Linux";
     }
+}
+
+export function SaveNoticeHistory({ snapshot }: { snapshot: Pick<LauncherSnapshot, "saveRecoveryNotices"> }) {
+    const notices = snapshot.saveRecoveryNotices;
+    if (!notices?.length) return null;
+    return (
+        <details className="px-2 py-3 text-sm">
+            <summary className="nl-focus-ring cursor-pointer">{t("saves.recovery.history")}</summary>
+            <ol className="nl-selectable-text list-decimal space-y-2 whitespace-pre-wrap break-words pl-5 pt-2">
+                {notices.map((item, index) => (
+                    <li key={index} className={item.kind === "error" ? "text-danger" : undefined}>{item.message}</li>
+                ))}
+            </ol>
+        </details>
+    );
 }

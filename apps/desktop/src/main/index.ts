@@ -270,7 +270,7 @@ function registerPlayerIconProtocol(active: AppController): void {
     });
 }
 
-function registerIpc(active: AppController): void {
+export function registerIpc(active: AppController): void {
     ipcMain.on(GAME_CHANNEL.boot, (event: IpcMainEvent) => {
         event.returnValue = active.bootConfigForWebContents(event.sender.id);
     });
@@ -329,6 +329,12 @@ function registerIpc(active: AppController): void {
         resultHandler(active, () => active.resetSaveLocation()));
     ipcMain.handle(LAUNCHER_CHANNEL.revealSaveLocation,
         resultHandler(active, () => active.revealSaveLocation()));
+    ipcMain.handle(LAUNCHER_CHANNEL.reviewSaveLocation,
+        resultHandler(active, (event, gameId: unknown) => active.reviewSaveLocation(requireString(gameId))));
+    ipcMain.handle(LAUNCHER_CHANNEL.confirmSaveLocation,
+        resultHandler(active, (event, id: unknown) => active.confirmSaveLocation(requireString(id))));
+    ipcMain.handle(LAUNCHER_CHANNEL.cancelSaveLocation,
+        resultHandler(active, (event, id: unknown) => active.cancelSaveLocation(requireString(id))));
     ipcMain.handle(LAUNCHER_CHANNEL.listSaves,
         resultHandler(active, (event, gameId: unknown) => active.listSaves(requireString(gameId))));
     ipcMain.handle(LAUNCHER_CHANNEL.readSavePreview,

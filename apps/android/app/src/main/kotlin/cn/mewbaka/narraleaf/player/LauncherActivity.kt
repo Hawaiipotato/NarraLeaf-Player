@@ -39,6 +39,7 @@ import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
 import cn.mewbaka.narraleaf.player.core.SafeSaveExport
 import cn.mewbaka.narraleaf.player.core.SafeSaveExportTarget
+import cn.mewbaka.narraleaf.player.core.SaveExportDurability
 import cn.mewbaka.narraleaf.player.core.SettingsStore
 import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import java.io.File
@@ -302,6 +303,8 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 }
             }
             "setLayout" -> background(reply, notify = true) { service.setLayout(arg(0)) }
+            "getSaveRecoveryNotices" -> background(reply) { service.saveRecoveryNotices() }
+            "listSaveRecovery" -> background(reply) { service.listSaveRecovery(gameIdArg()) }
             "listSaves" -> background(reply) { service.listSaves(gameIdArg()) }
             "readSavePreview" -> background(reply) { service.readSavePreview(gameIdArg(), arg(1).stringOrNull()) }
             "deleteSave" -> background(reply, notify = true) { service.deleteSave(gameIdArg(), arg(1).stringOrNull()) }
@@ -380,10 +383,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
 
     /** Start [plan] on the main thread, record the launch and optionally answer a bridge request. */
     private fun startPlannedGame(plan: LaunchPlan, reply: ((JsonElement) -> Unit)? = null) {
+        app.launching.add(plan.game.gameId)
         app.main.post {
             try {
                 startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
             } catch (error: Exception) {
+                app.launching.remove(plan.game.gameId)
                 if (reply != null) {
                     reply(LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
                 } else {
@@ -502,22 +507,33 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(LauncherService.ok(JsonNull))
                 return@startPick
             }
-            app.io.execute {
+            app.executeExport {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
                 val previous = File(cacheDir, "exports/${UUID.randomUUID()}.previous")
                 try {
-                    val result = app.service.exportSave(gameId, scratch)
+                    var durability: SaveExportDurability? = null
+                    // The service hands over a verified, pinned snapshot; SafeSaveExport snapshots the
+                    // picked document before replacing it and restores it if the provider fails.
+                    val result = app.service.exportSave(gameId, scratch) { input ->
+                        try {
+                            val exported = SafeSaveExport.write(SafExportTarget(target), previous) { output ->
+                                input.copyTo(output)
+                            }
+                            durability = exported.durability
+                        } catch (error: Exception) {
+                            throw java.io.IOException(app.messages.t("errors.exportFailed"), error)
+                        }
+                    }
                     if (!result.isOk()) {
                         reply(result)
-                        return@execute
+                        return@executeExport
                     }
-                    val exported = SafeSaveExport.write(scratch, SafExportTarget(target), previous)
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
                     reply(
                         LauncherService.ok(
                             buildJsonObject {
                                 put("path", JsonPrimitive(name))
-                                put("durability", JsonPrimitive(exported.durability.wireValue))
+                                put("durability", JsonPrimitive((durability ?: SaveExportDurability.LIMITED).wireValue))
                             },
                         ),
                     )

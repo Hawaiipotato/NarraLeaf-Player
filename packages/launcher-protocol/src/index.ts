@@ -25,6 +25,9 @@ export const LAUNCHER_CHANNEL = {
     chooseSaveLocation: "launcher:chooseSaveLocation",
     resetSaveLocation: "launcher:resetSaveLocation",
     revealSaveLocation: "launcher:revealSaveLocation",
+    reviewSaveLocation: "launcher:reviewSaveLocation",
+    confirmSaveLocation: "launcher:confirmSaveLocation",
+    cancelSaveLocation: "launcher:cancelSaveLocation",
     listSaves: "launcher:listSaves",
     readSavePreview: "launcher:readSavePreview",
     deleteSave: "launcher:deleteSave",
@@ -54,7 +57,7 @@ export const GAME_CHANNEL = {
     boothAction: "game:boothAction",
 } as const;
 
-/** How the player asked a game to start. `continue` is a context-menu action only. */
+/** How the player asked a game to start. `continue` uses the latest save from the menu or an explicitly selected slot. */
 export type LaunchMode = "start" | "quickStart" | "continue";
 
 /** What a game or the launcher can remember as the default action for a left click / tap. */
@@ -154,15 +157,45 @@ export type LauncherErrorCode =
     | "invalid_argument"
     | "not_found"
     | "conflict"
+    | "busy"
     | "io_error"
     | "unsupported"
     | "cancelled"
     | "denied"
     | "internal";
 
+export type SaveReason =
+    | "save_recovery_required"
+    | "save_owner_unknown"
+    | "save_wrong_game"
+    | "save_changed"
+    | "save_cleanup_changed"
+    | "save_choose_new"
+    | "save_busy"
+    | "save_corrupt"
+    | "save_not_save"
+    | "save_newer"
+    | "save_version"
+    | "save_read_failed"
+    | "save_location_unavailable"
+    | "save_move_failed"
+    | "save_slot_missing"
+    | "save_missing"
+    | "save_import_atomic_create_unavailable"
+    | "save_import_exclusive_replace_unavailable";
+
 export type LauncherError = {
     code: LauncherErrorCode;
     message: string;
+    reason?: SaveReason;
+    details?: string[];
+    evidence?: SaveEvidence;
+    removed?: boolean;
+    savesDeleted?: boolean;
+    recovery?: SaveRecovery;
+    /** A verified backup remains useful even when import fails. */
+    backup?: SaveBackup;
+    mainUnchanged?: boolean;
 };
 
 export type Result<T> =
@@ -205,6 +238,8 @@ export type LibraryGame = {
     launchModeOverride: DefaultLaunchMode | null;
     /** What this game resolves to after applying the override and the global default. */
     effectiveLaunchMode: DefaultLaunchMode;
+    /** Current inspection, when supplied by the snapshot owner. Counts alone cannot establish absence. */
+    saveStatus?: SaveStatus;
     saveCount: number;
     /** A live save exists but cannot be read; the library must offer recovery instead of 0 saves. */
     saveHealth?: "ok" | "corrupt";
@@ -251,8 +286,7 @@ export type SaveLocationChange = {
 };
 
 /**
- * What a host offers beyond the common API. The UI hides actions a host lacks by checking these,
- * never the platform name, so a new host only has to fill them in.
+ * Optional host capabilities beyond the common API.
  */
 export type LauncherFeatures = {
     /** The reveal actions (data folder, game folder, save file) open the system file manager. */
@@ -261,11 +295,15 @@ export type LauncherFeatures = {
     dragAndDrop: boolean;
     /** Hosts that can run a fullscreen, password-locked booth session. */
     boothMode?: boolean;
+    /** Whether import can switch the file, inspect a selection only, or has no picker. */
+    saveImport?: "switch" | "check" | "unavailable";
     /** Hosts that keep earlier installed versions and can switch back to one. */
     versionRollback?: boolean;
 };
 
 export type LauncherSnapshot = {
+    /** Startup history. Live notifications arrive through onToast. */
+    saveRecoveryNotices?: LauncherToast[];
     appVersion: string;
     platform: LauncherPlatform;
     /** The directory holding games, saves and settings. Shown in Settings, not written to. */
@@ -316,6 +354,118 @@ export type SaveCompatibilityStamp = {
     storyId: string;
     storyHash: string;
     gameVersion: string;
+};
+
+export type SaveFileState = "absent" | "empty" | "persistence" | "slots" | "incomplete";
+
+/** Counts refer only to rows actually examined. Capture problems can overlap any slot. */
+export type SaveEvidence = {
+    owner: string | null;
+    issues: ("format" | "version" | "identity" | "metadata" | "structure" | "index" | "integrity" | "slots" | "persistence")[];
+    readable: number;
+    payloadOnly: number;
+    damaged: number;
+    captureIssues: number;
+    validPersistence: number;
+    invalidPersistence: number;
+    slotsComplete: boolean;
+    persistenceComplete: boolean;
+};
+
+export type SavePublicationPhase = "INTENT" | "WRITING" | "VERIFIED" | "PREPARED" | "UNKNOWN" | "SWITCHED"
+    | "SYNCED" | "CHECKED" | "COMPLETE" | "RETAINED" | "ABORTED";
+
+export type SaveObservation = {
+    path: string;
+    state: "companions" | "absent" | "incomplete" | "unconfirmed" | "matches" | "changed" | "unknown";
+    evidence?: SaveEvidence;
+};
+
+/** One journal record. File observations are independent of its publication outcome. */
+export type SaveRecoveryEntry = {
+    gameId: string;
+    operationId: string;
+    requestId?: string;
+    purpose: "FIRST" | "IMPORT" | "BACKUP" | "EXPORT";
+    phase: SavePublicationPhase;
+    recoveredFrom?: SavePublicationPhase;
+    related?: string;
+    refusal?: string;
+    cleanupPending: boolean;
+    target: SaveObservation;
+    work: SaveObservation;
+};
+
+/** Diagnostics belong to the launcher. Paths identify files for review, not grants to modify them. */
+export type SaveRecovery = {
+    locationReview?: "settings" | "current" | "linked" | "both";
+    gameId: string;
+    operationId?: string;
+    phase: "busy" | "unknown" | "switched" | "retained" | "verified";
+    reason?: string;
+    registryPath?: string;
+    files: {
+        role: "main" | "candidate" | "original" | "backup" | "export" | "temporary";
+        path: string;
+        state: SaveFileState | "unknown";
+        evidence?: SaveEvidence;
+        status?: "missing" | "unchecked" | "inspected";
+        reason?: SaveReason;
+        operationId?: string;
+        phase?: "registered" | "writing" | "written" | "synced" | "checked";
+        candidateId?: string;
+        recordedPath?: string;
+        companions?: string[];
+        bytes?: number;
+    }[];
+};
+
+/** The host keeps the binding, file identities and one-use decision. */
+export type SaveLocationReview = {
+    id: string;
+    gameId: string;
+    destination: string;
+    files: {
+        role: "main" | "backup" | "original";
+        path: string;
+        version: number;
+        sha256: string;
+        latest: string | null;
+        evidence: SaveEvidence;
+    }[];
+};
+
+export type SaveStatus = {
+    fileState: SaveFileState | "unknown";
+    evidence?: SaveEvidence;
+    recovery?: SaveRecovery;
+    /** Localized reasons for restrictions beyond the file and runtime state. */
+    restrictions?: Partial<Record<"import" | "export" | "delete" | "continue", string>>;
+};
+
+export type SaveListResult =
+    | ({ ok: true; value: SaveSlotSummary[] } & SaveStatus)
+    | { ok: false; error: LauncherError };
+
+export type SaveSnapshot = {
+    /** Destination path, or the document display name on Android. */
+    path: string;
+    snapshotAt?: string;
+    evidence?: SaveEvidence;
+};
+
+export type SaveBackup =
+    | ({ state: "created" } & SaveSnapshot)
+    | { state: "skipped" } // Verified absence of the main file.
+    | { state: "failed" | "pending"; path?: string };
+
+export type SaveExport = SaveSnapshot & { durability?: "confirmed" | "limited" };
+
+/** Only a completed switch is an import. Unresolved operations use LauncherError.recovery. */
+export type SaveImport = {
+    imported: true;
+    slotCount: number;
+    backup?: SaveBackup;
 };
 
 /**
@@ -372,7 +522,7 @@ export interface LauncherApi {
     getSnapshot(): Promise<LauncherSnapshot>;
     installFromDialog(): Promise<InstallReport[]>;
     installPaths(paths: string[]): Promise<InstallReport[]>;
-    removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean }>>;
+    removeGame(gameId: string): Promise<Result<{ removed: boolean; savesDeleted: boolean; retained?: boolean }>>;
     launchGame(request: LaunchRequest): Promise<Result<null>>;
     setGameLaunchMode(gameId: string, mode: DefaultLaunchMode | null): Promise<Result<null>>;
     setSettings(patch: Partial<LauncherSettings>): Promise<Result<LauncherSettings>>;
@@ -392,15 +542,15 @@ export interface LauncherApi {
     /** Moves save files back to the default location. Null when the player cancels. */
     resetSaveLocation(): Promise<Result<SaveLocationChange | null>>;
     revealSaveLocation(): Promise<Result<null>>;
-    listSaves(gameId: string): Promise<Result<SaveSlotSummary[]>>;
+    listSaveRecovery?(gameId: string): Promise<Result<SaveRecoveryEntry[]>>;
+    reviewSaveLocation?(gameId: string): Promise<Result<SaveLocationReview>>;
+    confirmSaveLocation?(id: string): Promise<Result<null>>;
+    cancelSaveLocation?(id: string): Promise<Result<null>>;
+    listSaves(gameId: string): Promise<SaveListResult>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;
-    exportSave(gameId: string): Promise<Result<{
-        path: string;
-        /** Mobile document providers can accept bytes without confirming they reached storage. */
-        durability?: "confirmed" | "limited";
-    } | null>>;
-    importSave(gameId: string): Promise<Result<{ imported: true; slotCount: number } | null>>;
+    exportSave(gameId: string): Promise<Result<SaveExport | null>>;
+    importSave(gameId: string): Promise<Result<SaveImport | null>>;
     revealSave(gameId: string): Promise<Result<null>>;
     revealGameFolder(gameId: string): Promise<Result<null>>;
     revealDataFolder(): Promise<Result<null>>;
