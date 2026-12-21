@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
     Archive,
     Download,
@@ -13,6 +13,7 @@ import {
     Plus,
     Presentation,
     Trash2,
+    XCircle,
 } from "lucide-react";
 import {
     locateTile,
@@ -368,9 +369,12 @@ export function App() {
                 <img src={PRODUCT_MARK_SRC} className="h-10 w-10" alt="" aria-hidden draggable={false} />
                 <div>
                     <h1 className="m-0 text-base font-semibold text-fg">{t("common.appName")}</h1>
-                    <p className="nl-selectable-text m-0 mt-1 text-sm text-fg-muted">{fatal}</p>
+                    <p role="alert" className="nl-selectable-text m-0 mt-1 text-sm text-fg-muted">{fatal}</p>
                 </div>
-                <Button variant="primary" onClick={() => void refresh()}>{t("common.retry")}</Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button variant="secondary" size="lg" onClick={returnFromLoadError}>{t("common.back")}</Button>
+                    <Button variant="primary" size="lg" onClick={() => void refresh()}>{t("common.retry")}</Button>
+                </div>
             </div>
         );
     }
@@ -461,11 +465,18 @@ export function App() {
         ? "corner"
         : page === "library" && dialog === null && snapshot.games.length > 0 ? "aboveFab" : "bottom";
 
+    const content = (pageContent: ReactNode): ReactNode => (
+        <div className="flex h-full min-h-0 flex-col">
+            {fatal ? <RefreshErrorBanner message={fatal} touch={touch} onRetry={() => void refresh()} /> : null}
+            <div className="min-h-0 flex-1 overflow-hidden">{pageContent}</div>
+        </div>
+    );
+
     return (
         <TouchLayoutContext.Provider value={touch}>
             {touch ? null : <TooltipHost />}
             {touch ? (
-                <div className="fixed inset-0 overflow-hidden bg-surface pt-[var(--nl-inset-top)] text-fg">{libraryPage}</div>
+                <div className="fixed inset-0 overflow-hidden bg-surface pt-[var(--nl-inset-top)] text-fg">{content(libraryPage)}</div>
             ) : (
             <AppShell
                 platform={snapshot.platform}
@@ -484,7 +495,7 @@ export function App() {
                     />
                 }
             >
-                {page === "booth" ? (boothPage ?? libraryPage) : page === "settings" ? settingsPage : libraryPage}
+                {content(page === "booth" ? (boothPage ?? libraryPage) : page === "settings" ? settingsPage : libraryPage)}
             </AppShell>
             )}
 
@@ -551,6 +562,35 @@ export function App() {
             />
         </TouchLayoutContext.Provider>
     );
+}
+
+function RefreshErrorBanner(props: { message: string; touch: boolean; onRetry: () => void }) {
+    return (
+        <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center gap-2 border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger"
+        >
+            <XCircle className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 break-words">{props.message}</span>
+            <Button
+                variant="secondary"
+                size={props.touch ? "lg" : "sm"}
+                className={props.touch ? "min-h-12 shrink-0" : "shrink-0"}
+                onClick={props.onRetry}
+            >
+                {t("common.retry")}
+            </Button>
+        </div>
+    );
+}
+
+/** Leave the startup failure page: go back when there is history, otherwise close the launcher window. */
+function returnFromLoadError(): void {
+    if (window.history.length > 1) {
+        window.history.back();
+    } else {
+        window.close();
+    }
 }
 
 function buildMenuEntries(
