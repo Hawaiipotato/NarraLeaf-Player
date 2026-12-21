@@ -141,6 +141,8 @@ jobs:
               APPLE_API_KEY_BASE64="$APPLE_API_KEY_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.APPLE_API_KEY_BASE64, "base64"))' "$key_path"
               chmod 600 "$key_path"
               printf 'APPLE_API_KEY=%s\n' "$key_path" >> "$GITHUB_ENV"
+              printf 'APPLE_API_KEY_ID=%s\n' "$APPLE_API_KEY_ID" >> "$GITHUB_ENV"
+              printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER" >> "$GITHUB_ENV"
             elif [[ -n "$APPLE_ID" || -n "$APPLE_APP_SPECIFIC_PASSWORD" || -n "$APPLE_TEAM_ID" ]]; then
               test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || {
                 echo "::error::APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set together"
