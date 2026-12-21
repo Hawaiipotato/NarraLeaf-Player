@@ -2,8 +2,8 @@ package cn.mewbaka.narraleaf.player
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.UiModeManager
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -33,6 +33,8 @@ import androidx.webkit.WebViewFeature
 import cn.mewbaka.narraleaf.player.core.InstallReport
 import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
+import cn.mewbaka.narraleaf.player.core.SettingsStore
+import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import java.io.File
 import java.util.UUID
 import kotlinx.serialization.json.Json
@@ -66,6 +68,27 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     /** The status bar and gesture bar heights in CSS pixels, handed to the page as `--nl-inset-*`. */
     private var pageInsets = 0f to 0f
     private var webViewDestroyed = false
+    /** The preference this Activity's base configuration was built for; changes recreate it. */
+    private var configuredTheme = "system"
+
+    /**
+     * Apply a fixed light/dark preference to this Activity's resources on every supported Android
+     * version. `UiModeManager.setApplicationNightMode` exists only on Android 12+, while the WebView
+     * reads `prefers-color-scheme` from its host context's `uiMode`; this is the platform equivalent
+     * of AppCompat's night-mode configuration override without adding a dependency.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val theme = SettingsStore(File(newBase.filesDir, "launcher-settings.json")).get().theme
+        configuredTheme = theme
+        if (theme != "light" && theme != "dark") {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val configuration = Configuration(newBase.resources.configuration)
+        val night = if (theme == "dark") Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        configuration.uiMode = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        super.attachBaseContext(newBase.createConfigurationContext(configuration))
+    }
 
     @SuppressLint("RequiresFeature")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,8 +120,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            settings.textZoom = 100
-            settings.setSupportZoom(false)
+            settings.textZoom = WebAccessibility.textZoomPercent(resources.configuration.fontScale)
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     assets.intercept(request) ?: blocked()
@@ -197,8 +222,19 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val theme = app.settings.get().theme
+        if (theme != "system") {
+            val actualDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            if (actualDark != (theme == "dark")) {
+                // A fixed preference must not be overwritten when the system theme changes; rebuild
+                // the configuration context so the WebView keeps the selected appearance.
+                recreate()
+                return
+            }
+        }
         if (::webView.isInitialized && !webViewDestroyed) {
-            applyTheme(app.settings.get().theme)
+            webView.settings.textZoom = WebAccessibility.textZoomPercent(newConfig.fontScale)
+            applyTheme(theme)
         }
     }
 
@@ -253,7 +289,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 service.setSettings(arg(0)).also { result ->
                     if (result.isOk()) {
                         val theme = app.settings.get().theme
-                        app.main.post { applyTheme(theme) }
+                        app.main.post { updateTheme(theme) }
                     }
                 }
             }
@@ -575,19 +611,25 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     }
 
     /**
-     * Theme the window and the page. The page follows prefers-color-scheme, which the WebView takes
-     * from the app's night mode; on Android 12 and later that can be set for this app alone.
+     * The page follows prefers-color-scheme, which the WebView takes from this Activity's
+     * configuration: [attachBaseContext] supplies a fixed light/dark mode, while `system` uses the
+     * current configuration. Updating the preference recreates the Activity so the WebView picks up
+     * the new configuration on every supported Android version.
      */
-    private fun applyTheme(theme: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val mode = when (theme) {
-                "light" -> UiModeManager.MODE_NIGHT_NO
-                "dark" -> UiModeManager.MODE_NIGHT_YES
-                else -> UiModeManager.MODE_NIGHT_AUTO
-            }
-            getSystemService(UiModeManager::class.java)?.setApplicationNightMode(mode)
+    private fun updateTheme(theme: String) {
+        applyTheme(theme)
+        if (theme != configuredTheme && !isFinishing) {
+            configuredTheme = theme
+            recreate()
         }
-        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun applyTheme(theme: String) {
+        val dark = when (theme) {
+            "dark" -> true
+            "light" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
         val color = getColor(if (dark) R.color.surface_dark else R.color.surface_light)
         root.setBackgroundColor(color)
         if (::webView.isInitialized && !webViewDestroyed) {
