@@ -62,7 +62,10 @@ export function SaveManager(props: {
             if (!result.ok) {
                 props.notify("error", result.error.message);
             } else if (result.value) {
-                props.notify("success", t("saves.exported"));
+                props.notify(
+                    result.value.durability === "limited" ? "info" : "success",
+                    result.value.durability === "limited" ? t("saves.exportedLimited") : t("saves.exported"),
+                );
             }
         } finally {
             setBusy(null);

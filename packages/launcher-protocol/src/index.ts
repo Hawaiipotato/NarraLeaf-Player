@@ -359,7 +359,11 @@ export interface LauncherApi {
     listSaves(gameId: string): Promise<Result<SaveSlotSummary[]>>;
     readSavePreview(gameId: string, id: string): Promise<Result<string | null>>;
     deleteSave(gameId: string, id: string): Promise<Result<{ deleted: boolean }>>;
-    exportSave(gameId: string): Promise<Result<{ path: string } | null>>;
+    exportSave(gameId: string): Promise<Result<{
+        path: string;
+        /** Mobile document providers can accept bytes without confirming they reached storage. */
+        durability?: "confirmed" | "limited";
+    } | null>>;
     importSave(gameId: string): Promise<Result<{ imported: true; slotCount: number } | null>>;
     revealSave(gameId: string): Promise<Result<null>>;
     revealGameFolder(gameId: string): Promise<Result<null>>;
