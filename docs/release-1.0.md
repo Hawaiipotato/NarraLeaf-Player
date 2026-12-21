@@ -15,7 +15,7 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 |---|---|---|---|
 | Windows | x64 | NSIS 安装包、portable exe | Electron 38 支持的 Windows 版本 |
 | macOS | Apple Silicon | DMG、ZIP | Electron 38 支持的 macOS 版本 |
-| Android | arm64 / x86_64 | 已签名 release APK、AAB | Android 8.0 / API 26 |
+| Android | universal APK（arm64-v8a / armeabi-v7a / x86 / x86_64） | 已签名 release APK、AAB | Android 8.0 / API 26 |
 
 1.0 不发布 Linux、iOS、Windows ARM64 或 macOS Intel 产物。它们可以继续使用源码构建，但不在正式 Release 资产范围内。
 
@@ -91,7 +91,8 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 ## 已知限制
 
 - 1.0 使用手动更新，没有应用内更新检查或后台下载。
-- Android 不提供展台模式、拖放调整、在文件管理器中显示、移动存档目录或跨版本进度传递。
+- Android 不提供展台模式、拖放调整、在文件管理器中显示、移动存档目录、版本回滚或跨版本进度传递。
 - Android 文件提供方可能无法识别 `.nlgame` 自定义 MIME 类型；应用内导入会校验内容。
 - 发布包未包含自动崩溃上报或遥测；问题需通过 GitHub Issues 反馈。
+- Android 的 SAF 提供方不保证文件在返回后已经持久化；导出结果会区分“已确认”和“有限持久性”，后者请稍后检查文件。
 - 公开签名和 macOS 公证依赖发布 Secrets；缺少凭据时只允许生成内部 dry-run 产物，不允许创建正式 Release。
