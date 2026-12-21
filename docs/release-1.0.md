@@ -21,27 +21,36 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 
 ## GitHub Actions 发布凭据
 
-正式 tag 发布要求以下 Secrets。缺少任一必需凭据时，Release workflow 必须失败，不能发布未签名资产。
+1.0 的签名策略：macOS 使用项目自签证书，Windows 不签名，Android 使用项目 release keystore。
 
-### macOS 签名和公证
+### macOS 自签证书
 
-- `MAC_CSC_LINK`：Developer ID Application 证书的 base64 或可下载链接
-- `MAC_CSC_KEY_PASSWORD`：证书密码
-- 公证二选一：
-  - App Store Connect API：`APPLE_API_KEY_BASE64`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER`
-  - Apple ID：`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`
+- `MAC_SIGNING_P12`：自签代码签名证书 `NarraLeaf Player Self-Signed`（证书与私钥，PKCS#12）的 base64 编码
+- `MAC_SIGNING_P12_PASSWORD`：导出该 `.p12` 时设置的密码
 
-### Windows 签名
+仓库没有 Apple Developer ID，因此 1.0 不做 Apple 公证：应用会带上有效的项目签名，但首次打开仍会被 Gatekeeper 拦下，需要右键“打开”或在“系统设置 → 隐私与安全性”中放行。workflow 在 tag 构建时把证书导入临时 keychain、加入 codeSign 信任后，用 `NarraLeaf Player Self-Signed` 明确签名；缺少上述任一 Secret 时 tag 发布直接失败，不会发布未签名或 ad-hoc 签名的 macOS 资产。
 
-- `WIN_CSC_LINK`
-- `WIN_CSC_KEY_PASSWORD`
+如果以后获得了 Developer ID 与公证凭据，可另外配置：
+
+- App Store Connect API：`APPLE_API_KEY_BASE64`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER`
+- Apple ID：`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`
+
+workflow 检测到这些凭据时会额外启用 `stapler validate` 与 `spctl` 校验。
+
+### Windows 未签名构建
+
+1.0 没有 Windows 代码签名证书，NSIS 安装包和 portable exe 都是未签名产物，SmartScreen 会提示“未知发布者”，用户需选择“更多信息 → 仍要运行”。Release workflow 在 tag 构建时只校验产物数量与随包文档，不要求 Authenticode 签名。
+
+如果以后拿到证书，可配置 `WIN_CSC_LINK` 与 `WIN_CSC_KEY_PASSWORD`（必须成对出现）；workflow 会自动启用签名并在发布前校验 Authenticode 状态为 `Valid`。
 
 ### Android 签名
 
-- `ANDROID_KEYSTORE_BASE64`
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
+正式 tag 发布要求以下 Secrets，缺少任一凭据时 Release workflow 必须失败，不能发布未签名 APK/AAB：
+
+- `ANDROID_KEYSTORE_BASE64`：release keystore 的 base64 编码
+- `ANDROID_KEYSTORE_PASSWORD`：keystore 密码
+- `ANDROID_KEY_ALIAS`：签名密钥别名
+- `ANDROID_KEY_PASSWORD`：签名密钥密码
 
 不要把证书、keystore 或密码提交到仓库或写进发布说明。轮换凭据后要同时记录受影响版本。
 
@@ -56,8 +65,8 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 5. 运行 `yarn measure:release`，超过 100 MiB 压缩包、250 MiB macOS 解包目录或 300 MiB Windows/Linux 解包目录必须失败。
 6. 运行 Android `:core:test :app:lint :app:assembleRelease :app:bundleRelease`，并验证 APK 使用 release 证书签名。
 7. 在已连接的 Android 模拟器或真机运行 `yarn smoke:android <apk> --fresh --screenshot /tmp/player-android.png`，再人工验证导入游戏、启动游戏、存档、重启恢复和返回键。
-8. 在 Windows 和 macOS 真实安装/解压验证首次启动、`.nlgame` 文件关联、导入、启动游戏、存档和退出。
-9. 将 1.0 变更合入默认分支 `main` 后，触发 `Release` 的 `workflow_dispatch` dry-run；确认三平台产物都生成后再创建 `v1.0.0` tag。
+8. 在 Windows 和 macOS 真实安装/解压验证首次启动、`.nlgame` 文件关联、导入、启动游戏、存档和退出。Windows 未签名产物需确认 SmartScreen 提示可通过“更多信息 → 仍要运行”继续；macOS 自签产物需确认右键“打开”后能启动，且 `codesign --verify --deep --strict` 通过。
+9. 将 1.0 变更合入默认分支 `main` 后，触发 `Release` 的 `workflow_dispatch` dry-run；确认三平台产物都生成（已配置 Secrets 时 macOS 自签与 Android 签名在 dry-run 中也会生效，Windows 保持未签名）后再创建 `v1.0.0` tag。
 10. 检查 GitHub Release 中同时存在 Windows、macOS、Android 资产，且版本号和文件名一致。
 
 ## 真机/模拟器人工验收
@@ -65,6 +74,7 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 ### Windows
 
 - NSIS 安装、升级覆盖安装和卸载
+- 首次运行 SmartScreen 提示后可通过“更多信息 → 仍要运行”继续
 - portable exe 与程序旁 `portable` 标记
 - `.nlgame` 双击文件关联
 - 100%、125%、150%、200% DPI
@@ -72,7 +82,7 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 
 ### macOS
 
-- 首次打开通过 Gatekeeper
+- 首次打开触发 Gatekeeper 提示后可通过右键“打开”（或系统设置 → 隐私与安全性 → 仍要打开）启动
 - DMG 拖入 Applications 后启动
 - `.nlgame` 文件关联
 - 红绿灯、拖动区、全屏与展台退出组合键
@@ -95,4 +105,6 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 - Android 文件提供方可能无法识别 `.nlgame` 自定义 MIME 类型；应用内导入会校验内容。
 - 发布包未包含自动崩溃上报或遥测；问题需通过 GitHub Issues 反馈。
 - Android 的 SAF 提供方不保证文件在返回后已经持久化；导出结果会区分“已确认”和“有限持久性”，后者请稍后检查文件。
-- 公开签名和 macOS 公证依赖发布 Secrets；缺少凭据时只允许生成内部 dry-run 产物，不允许创建正式 Release。
+- macOS 1.0 使用项目自签证书，未经过 Apple 公证，首次打开需右键“打开”或在“系统设置 → 隐私与安全性”中放行。
+- Windows 1.0 安装包与 portable exe 未做 Authenticode 签名，SmartScreen 会提示未知发布者。
+- macOS 自签证书与 Android release keystore 依赖发布 Secrets；缺少任一必需凭据时 tag 发布失败，只允许生成内部 dry-run 产物。

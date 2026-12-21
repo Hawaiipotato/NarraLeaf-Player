@@ -9,12 +9,12 @@ All notable changes to NarraLeaf Player are recorded here. Version numbers follo
 - Desktop and Android launchers for NarraLeaf `.nlgame` packages, with en/zh/ja copy and desktop/phone-native layouts.
 - SQLite save slots, persistence, capture metadata, `.nlsave` import/export, backups, custom desktop save locations, and version retention.
 - Publisher signatures, fingerprint trust prompts, package integrity checks, booth mode, rotation queue, portable/profile modes, and cross-platform progress/save contracts.
-- Signed release pipeline for Windows, macOS, and Android; Android release APK/AAB artifacts; version consistency checks; release-size enforcement; actual packaged launcher smoke tests; Android UI smoke helper.
+- Release pipeline for Windows, macOS, and Android with self-signed macOS signing, Android release signing, unsigned Windows installers, version consistency checks, release-size enforcement, packaged launcher smoke tests, and an Android UI smoke helper.
 
 ### Changed
 
 - Standardized every workspace, desktop package, Android `versionName`, and Android `versionCode` for the 1.0.0 release.
-- Release tags now require a successful verify job, desktop signing/notarization credentials, Android signing credentials, and signed Android artifact checks.
+- Release tags now require a successful verify job, the macOS self-signed signing certificate, Android signing credentials, signed macOS and Android artifact checks, and unsigned Windows artifacts that still pass packaging smoke tests.
 - Portable, `--data-dir`, and `--profile` runs isolate Electron `userData`, session data, and the single-instance lock before app ready.
 - Android WebViews follow system font scale; the launcher also supports pinch zoom.
 
@@ -35,4 +35,5 @@ All notable changes to NarraLeaf Player are recorded here. Version numbers follo
 ### Release notes
 
 - 1.0 uses manual updates from GitHub Releases; there is no in-app updater or telemetry.
+- macOS builds are signed with the project self-signed certificate and are not notarized; Windows installers are unsigned.
 - See [docs/release-1.0.md](docs/release-1.0.md) for signing credentials, release checklist, platform scope, and known limitations.
