@@ -657,7 +657,8 @@ function removeStaleTemporariesLocked(savesDir: string): void {
             continue;
         }
         for (const name of files ?? []) {
-            if (name.startsWith(".") && name.endsWith(TEMP_SUFFIX)) {
+            if ((name.startsWith(".") && name.endsWith(TEMP_SUFFIX))
+                || (name.startsWith(".import-") && name.endsWith(".tmp"))) {
                 const file = path.join(directory, name);
                 const expected = version(file);
                 captureFile(file, slot => verify(slot, expected), { restore: false });
