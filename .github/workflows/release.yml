@@ -282,10 +282,28 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download all installers
         uses: actions/download-artifact@v4
         with:
           path: dist-artifacts
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
+          test "${#files[@]}" -gt 0 || { echo "::error::no release files found"; exit 1; }
+          (
+            cd dist-artifacts
+            find . -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) -print0 \
+              | sort -z \
+              | xargs -0 sha256sum > SHA256SUMS
+          )
+          cat dist-artifacts/SHA256SUMS
 
       # gh is preinstalled on the runner, so no third-party action is pulled in
       # to touch the release. Re-running against an existing tag refreshes its
@@ -298,7 +316,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
+          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' -o -name 'SHA256SUMS' \) | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms
@@ -315,11 +333,12 @@ jobs:
           fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --notes-file RELEASE_NOTES.md "${prerelease[@]}"
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
               --title "$TAG" \
-              --generate-notes \
+              --notes-file RELEASE_NOTES.md \
               "${prerelease[@]}" \
               --verify-tag
           fi
