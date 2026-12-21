@@ -14,6 +14,8 @@ data class PackageReadResult(
     val byteLength: Long,
     /** Who signed the package; null for an unsigned one. A bad signature throws instead. */
     val signer: PackageSigner?,
+    /** SHA-256 of every byte in the container, used to reject package swaps after confirmation. */
+    val packageSha256: String,
 )
 
 data class PackageExtractResult(
@@ -23,6 +25,10 @@ data class PackageExtractResult(
     val signer: PackageSigner?,
     /** The game the extracted index names, so a caller can tell it apart from the one it read. */
     val gameId: String,
+    /** The manifest actually found in the extracted package; never taken from the pre-prompt read. */
+    val manifest: GameManifest,
+    /** SHA-256 of the package handle that was extracted, compared with the confirmed package. */
+    val packageSha256: String,
 )
 
 /**
@@ -39,7 +45,14 @@ object GamePackage {
         val (index, indexStart, byteLength) = readIndex(handle)
         val signer = PackageSigning.verify(index)
         val manifest = readManifest(handle, index)
-        PackageReadResult(index, manifest, indexStart - PackageFormat.BODY_OFFSET, byteLength, signer)
+        PackageReadResult(
+            index,
+            manifest,
+            indexStart - PackageFormat.BODY_OFFSET,
+            byteLength,
+            signer,
+            sha256(handle),
+        )
     }
 
     /**
@@ -80,7 +93,7 @@ object GamePackage {
         // The install records the game the index names; the files on disk must belong to that same
         // game. Enforced here as well as in [read] so a package swapped in while a dialog was open
         // cannot be extracted under an identity its manifest does not carry.
-        readManifest(handle, index)
+        val manifest = readManifest(handle, index)
         if (!destination.isDirectory && !destination.mkdirs()) {
             throw PlayerPackageException(PackageErrorCode.IO_ERROR, "Cannot create ${destination.path}")
         }
@@ -128,7 +141,14 @@ object GamePackage {
             }
             extractedBytes += entry.size
         }
-        PackageExtractResult(index.files.size, extractedBytes, signer, index.gameId)
+        PackageExtractResult(
+            index.files.size,
+            extractedBytes,
+            signer,
+            index.gameId,
+            manifest,
+            sha256(handle),
+        )
     }
 
     private data class IndexRead(val index: PackageIndex, val indexStart: Long, val byteLength: Long)
@@ -177,6 +197,19 @@ object GamePackage {
         RandomAccessFile(file, "r")
     } catch (error: IOException) {
         throw PlayerPackageException(PackageErrorCode.IO_ERROR, error.message ?: "Cannot open ${file.name}")
+    }
+
+    /** SHA-256 over the complete container from the same open handle the reader verified. */
+    private fun sha256(handle: RandomAccessFile): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(COPY_CHUNK_BYTES)
+        handle.seek(0)
+        while (true) {
+            val read = handle.read(buffer)
+            if (read < 0) break
+            if (read > 0) digest.update(buffer, 0, read)
+        }
+        return digest.digest().toHex()
     }
 
     private fun readExact(handle: RandomAccessFile, position: Long, length: Int): ByteArray {
