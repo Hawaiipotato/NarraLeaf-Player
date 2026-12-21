@@ -30,6 +30,7 @@ const ICON = {
  */
 export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => void; placement?: "corner" | "bottom" | "aboveFab" }) {
     const placement = props.placement ?? "corner";
+    const touch = placement !== "corner";
     return (
         <div
             className={cn(
@@ -59,7 +60,10 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
                         </p>
                         <button
                             type="button"
-                            className="nl-focus-ring -mr-1 -mt-1 grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg"
+                            className={cn(
+                                "nl-focus-ring grid shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg",
+                                touch ? "-my-2 -mr-2 h-12 w-12" : "-mr-1 -mt-1 h-6 w-6",
+                            )}
                             onClick={() => props.onDismiss(item.id)}
                             aria-label={t("common.close")}
                             data-tip={t("common.close")}
