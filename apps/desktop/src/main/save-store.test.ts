@@ -70,6 +70,43 @@ function createSave(options: {
     return filePath;
 }
 
+describe("open", () => {
+    it("initializes a missing save file", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(fs.existsSync(file)).toBe(false);
+        store.open();
+        expect(fs.existsSync(file)).toBe(true);
+        expect(store.summary().count).toBe(0);
+        store.close();
+    });
+
+    it.each([
+        ["zero-byte", () => fs.writeFileSync(fileForTest(), "")],
+        ["empty SQLite database", () => {
+            const database = new Database(fileForTest());
+            try {
+                database.exec("CREATE TABLE seed (value TEXT); DROP TABLE seed;");
+            } finally {
+                database.close();
+            }
+        }],
+    ])("rejects an existing %s without modifying it", (_label, writeFile) => {
+        writeFile();
+        const file = fileForTest();
+        const before = fs.readFileSync(file);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.open()).toThrowError(expect.objectContaining({ code: "corrupt" }));
+        expect(store.isOpen()).toBe(false);
+        expect(fs.existsSync(file)).toBe(true);
+        expect(fs.readFileSync(file).equals(before)).toBe(true);
+    });
+});
+
+function fileForTest(): string {
+    return path.join(root, SaveStore.fileNameFor(gameId));
+}
+
 describe("save import validation", () => {
     it.each([
         ["key", "CREATE TABLE meta (value TEXT NOT NULL)"],

@@ -103,7 +103,11 @@ export class SaveStore {
         if (this.database) {
             return;
         }
-        const isNew = !fs.existsSync(this.filePath);
+        const existing = fs.statSync(this.filePath, { throwIfNoEntry: false });
+        const isNew = !existing;
+        if (!isNew && existing.size === 0) {
+            throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+        }
         let database: Database.Database;
         try {
             database = new Database(this.filePath);
@@ -114,7 +118,10 @@ export class SaveStore {
             database.pragma("journal_mode = DELETE");
             database.pragma("synchronous = NORMAL");
             database.pragma("foreign_keys = ON");
-            if (isNew || isEmptyDatabase(database)) {
+            if (!isNew && isEmptyDatabase(database)) {
+                throw new SaveStoreError("corrupt", t("errors.saveCorrupt"));
+            }
+            if (isNew) {
                 database.pragma(`application_id = ${SAVE_APPLICATION_ID}`);
                 database.pragma(`user_version = ${SAVE_SCHEMA_VERSION}`);
                 initializeSchema(database);
