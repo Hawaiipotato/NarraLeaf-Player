@@ -251,56 +251,57 @@ function SaveRow(props: { game: LibraryGame; slot: SaveSlotSummary; locked: bool
     const playtime = formatPlaytime(slot.playtimeSeconds);
 
     return (
-        <li className={cn("group flex items-center gap-3 rounded-md py-2.5 transition-colors hover:bg-fill-subtle", props.touch ? "px-0" : "px-3")}>
-            <span className={cn("relative block aspect-video shrink-0 overflow-hidden rounded-md border border-edge-subtle", props.touch ? "w-24" : "w-32")}>
-                {preview ? (
-                    <img src={preview} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
-                ) : (
-                    <GameArt game={props.game} variant="cover" className="absolute inset-0 [&_span]:text-2xl" />
+        <li className={cn("group flex flex-col rounded-md py-2.5 transition-colors hover:bg-fill-subtle", props.touch ? "gap-2 px-0" : "gap-3 px-3")}>
+            <div className="flex min-w-0 items-center gap-3">
+                <span className={cn("relative block aspect-video shrink-0 overflow-hidden rounded-md border border-edge-subtle", props.touch ? "w-24" : "w-32")}>
+                    {preview ? (
+                        <img src={preview} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
+                    ) : (
+                        <GameArt game={props.game} variant="cover" className="absolute inset-0 [&_span]:text-2xl" />
+                    )}
+                </span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-sm text-fg">{saveSlotTitle(slot)}</span>
+                        {slot.autoSaveIndex !== null ? <Badge>{t("saves.badge.auto")}</Badge> : null}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-fg-subtle">
+                        <span>{formatDate(slot.updatedAt)}</span>
+                        {playtime ? <span className="whitespace-nowrap">{playtime}</span> : null}
+                    </div>
+                    {slot.line ? (
+                        <p className="m-0 mt-1 line-clamp-2 text-xs text-fg-muted">
+                            {slot.speaker ? <span className="mr-1.5 text-fg">{slot.speaker}</span> : null}
+                            {slot.line}
+                        </p>
+                    ) : null}
+                </div>
+                {armed ? null : (
+                    <IconButton
+                        size={props.touch ? "lg" : "sm"}
+                        className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger"
+                        disabled={props.locked}
+                        onClick={() => setArmed(true)}
+                        aria-label={t("common.delete")}
+                        data-tip={t("common.delete")}
+                    >
+                        <Trash2 className="h-4 w-4" />
+                    </IconButton>
                 )}
-            </span>
-            <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-sm text-fg">{saveSlotTitle(slot)}</span>
-                    {slot.autoSaveIndex !== null ? <Badge>{t("saves.badge.auto")}</Badge> : null}
-                </div>
-                <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-fg-subtle">
-                    <span>{formatDate(slot.updatedAt)}</span>
-                    {playtime ? <span className="whitespace-nowrap">{playtime}</span> : null}
-                </div>
-                {slot.line ? (
-                    <p className="m-0 mt-1 line-clamp-2 text-xs text-fg-muted">
-                        {slot.speaker ? <span className="mr-1.5 text-fg">{slot.speaker}</span> : null}
-                        {slot.line}
-                    </p>
-                ) : null}
             </div>
             {armed ? (
-                <Button
-                    size={props.touch ? "md" : "sm"}
-                    variant="danger"
-                    className={cn("shrink-0", props.touch && "min-h-11")}
-                    disabled={props.locked}
-                    onClick={props.onDelete}
-                >
-                    {t("saves.confirmDelete")}
-                </Button>
-            ) : (
-                <IconButton
-                    size={props.touch ? "lg" : "sm"}
-                    className={cn(
-                        "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 touch:opacity-100 hover:text-danger",
-                        // The touch layout asks for a 44px target; the desktop keeps its 28px square.
-                        props.touch && "h-11 w-11",
-                    )}
-                    disabled={props.locked}
-                    onClick={() => setArmed(true)}
-                    aria-label={t("common.delete")}
-                    data-tip={t("common.delete")}
-                >
-                    <Trash2 className="h-4 w-4" />
-                </IconButton>
-            )}
+                <div className="flex justify-end">
+                    <Button
+                        size={props.touch ? "md" : "sm"}
+                        variant="danger"
+                        className={cn("shrink-0", props.touch && "min-h-12")}
+                        disabled={props.locked}
+                        onClick={props.onDelete}
+                    >
+                        {t("saves.confirmDelete")}
+                    </Button>
+                </div>
+            ) : null}
         </li>
     );
 }
