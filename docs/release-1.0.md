@@ -48,7 +48,7 @@ NarraLeaf Player 1.0 **不包含应用内自动更新、后台下载或强制升
 ## 发布检查表
 
 1. 确认工作区没有未提交的 tracked 修改；不要提交 `.claude/` 和审计截图等本地资料。
-2. 运行 `yarn version:check`，确认根目录、desktop、workspace packages、Android `versionName` 都是 `1.0.0`，Android `versionCode` 为正整数。
+2. 运行 `yarn version:check`，确认根目录、desktop、workspace packages、Android `versionName` 都是 `1.0.0`，且 `apps/android/version-history.json` 的 `versionCode` 单调递增并与 Gradle 当前值一致。
 3. 运行 `yarn typecheck`、`yarn style:ratchet`、`yarn test`。
 4. 构建桌面端和 launcher UI，运行桌面 packaged smoke：
    - 打包 Electron 能加载 `better-sqlite3`
