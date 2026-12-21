@@ -58,6 +58,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     private var replyProxy: JavaScriptReplyProxy? = null
     private val queuedEvents = mutableListOf<String>()
     private var pendingPick: Pair<Int, (List<Uri>) -> Unit>? = null
+    private var pendingPickRequest: Int? = null
     /** Whether the page has a sheet or page open that Back should close (`setBackHandler`). */
     private var backClaimed = false
     private var backCallback: Any? = null
@@ -67,6 +68,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     @SuppressLint("RequiresFeature")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingPickRequest = savedInstanceState?.getInt(STATE_PENDING_PICK, 0)?.takeIf { it != 0 }
+        if (pendingPickRequest != null) {
+            // The callback belongs to the destroyed Activity. The WebView reloads after recreation,
+            // so fail the interrupted picker visibly instead of silently hanging the page request.
+            root.post { toast("info", app.messages.t("errors.pickerInterrupted")) }
+        }
         app = PlayerApp.of(this)
         dialogs = Dialogs(this)
         root = FrameLayout(this)
@@ -170,11 +177,17 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingPickRequest?.let { outState.putInt(STATE_PENDING_PICK, it) }
+    }
+
     override fun onDestroy() {
         app.removeListener(this)
         dialogs.dismissAll()
         pendingPick?.second?.invoke(emptyList())
         pendingPick = null
+        pendingPickRequest = null
         if (::webView.isInitialized) {
             webView.destroy()
         }
@@ -497,10 +510,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         // One picker at a time; a second request cancels the first.
         pendingPick?.second?.invoke(emptyList())
         pendingPick = requestCode to onResult
+        pendingPickRequest = requestCode
         try {
             startActivityForResult(intent, requestCode)
         } catch (missing: ActivityNotFoundException) {
             pendingPick = null
+            pendingPickRequest = null
             onResult(emptyList())
         }
     }
@@ -510,6 +525,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         super.onActivityResult(requestCode, resultCode, data)
         val pending = pendingPick?.takeIf { it.first == requestCode } ?: return
         pendingPick = null
+        pendingPickRequest = null
         val uris = if (resultCode != RESULT_OK || data == null) {
             emptyList()
         } else {
@@ -654,6 +670,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         private const val REQUEST_INSTALL = 1
         private const val REQUEST_EXPORT = 2
         private const val REQUEST_IMPORT = 3
+        private const val STATE_PENDING_PICK = "pending-pick"
 
         @Suppress("DEPRECATION")
         private const val LAYOUT_BEHIND_BARS = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or

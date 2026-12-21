@@ -422,6 +422,7 @@ export const zh = {
         saveLocationForbidden: "存档不能放在游戏文件夹或备份文件夹里",
         saveLocationNotFolder: "请选择一个已存在的文件夹",
         requestFailed: "操作失败",
+        pickerInterrupted: "文件选择器已中断，请重试",
         onlyLauncher: "只能从启动器窗口调用",
         externalUrl: "只能打开 http、https 或 mailto 链接",
         savePathSelf: "不能把存档导出到它自己",
