@@ -337,6 +337,39 @@ describe("publisher signatures", () => {
 });
 
 describe("current.json reads", () => {
+    it("recovers a missing pointer from a complete extracted version", async () => {
+        await library.installFile(
+            await buildPackage("@mewbaka/game", "1.0.0", "My Game"),
+            { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true },
+        );
+        const installed = library.get("@mewbaka/game")!;
+        const currentPath = path.join(installed.gameDir, "current.json");
+        await rm(currentPath);
+        expect(library.get("@mewbaka/game")).toMatchObject({
+            gameId: "@mewbaka/game",
+            current: { version: "1.0.0" },
+        });
+        expect(JSON.parse(await readFile(currentPath, "utf-8"))).toMatchObject({
+            gameId: "@mewbaka/game",
+            version: "1.0.0",
+        });
+    });
+
+    it("recovers a corrupt pointer and preserves it as a diagnostic backup", async () => {
+        await library.installFile(
+            await buildPackage("@mewbaka/game", "1.0.0", "My Game"),
+            { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true },
+        );
+        const installed = library.get("@mewbaka/game")!;
+        const currentPath = path.join(installed.gameDir, "current.json");
+        await writeFile(currentPath, "{not-json");
+        expect(library.get("@mewbaka/game")?.manifest.version).toBe("1.0.0");
+        expect(JSON.parse(await readFile(currentPath, "utf-8"))).toMatchObject({ gameId: "@mewbaka/game" });
+        const backups = fs.readdirSync(installed.gameDir).filter(name => name.startsWith("current.json.corrupt-"));
+        expect(backups).toHaveLength(1);
+        expect(await readFile(path.join(installed.gameDir, backups[0]!), "utf-8")).toBe("{not-json");
+    });
+
     it("ignores a game directory whose manifest disagrees with current.json", async () => {
         const packagePath = await buildPackage("@mewbaka/game", "1.0.0", "My Game");
         await library.installFile(packagePath, { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true });

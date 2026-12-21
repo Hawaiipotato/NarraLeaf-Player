@@ -574,12 +574,18 @@ export class GameLibrary {
     }
 
     private read(gameDir: string): InstalledGame | null {
-        let current: CurrentInstall;
+        const currentPath = path.join(gameDir, "current.json");
         try {
-            current = parseCurrentInstall(fs.readFileSync(path.join(gameDir, "current.json"), "utf-8"));
+            return this.readCurrent(gameDir, parseCurrentInstall(fs.readFileSync(currentPath, "utf-8")));
         } catch {
-            return null;
+            // A torn pointer is recoverable when the extracted versions are still intact. Keep the
+            // unreadable pointer for diagnosis, rebuild it from a complete manifest, and expose the
+            // recovered install rather than making the game disappear from the library.
+            return this.recoverCurrent(gameDir);
         }
+    }
+
+    private readCurrent(gameDir: string, current: CurrentInstall): InstalledGame | null {
         const installDir = path.resolve(gameDir, "versions", current.installId);
         const root = path.resolve(gameDir, "versions");
         if (!installDir.startsWith(`${root}${path.sep}`)) {
@@ -596,6 +602,54 @@ export class GameLibrary {
         } catch {
             return null;
         }
+    }
+
+    private recoverCurrent(gameDir: string): InstalledGame | null {
+        const currentPath = path.join(gameDir, "current.json");
+        const versionsDir = path.join(gameDir, "versions");
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(versionsDir, { withFileTypes: true });
+        } catch {
+            return null;
+        }
+        const candidates: { current: CurrentInstall; game: InstalledGame; mtime: number }[] = [];
+        for (const entry of entries) {
+            if (!entry.isDirectory() || !isSafeInstallId(entry.name) || entry.name.startsWith(".staging-")) continue;
+            const installDir = path.join(versionsDir, entry.name);
+            try {
+                const manifest = parsePlayerGameManifest(
+                    JSON.parse(fs.readFileSync(path.join(installDir, "manifest.json"), "utf-8")),
+                );
+                const stat = fs.statSync(path.join(installDir, "manifest.json"));
+                const current: CurrentInstall = {
+                    schemaVersion: 1,
+                    gameId: manifest.gameId,
+                    version: manifest.version,
+                    installId: entry.name,
+                    installedAt: stat.mtime.toISOString(),
+                    packageName: "",
+                    packageBytes: 0,
+                    signer: null,
+                };
+                candidates.push({ current, game: { gameId: manifest.gameId, gameDir, installDir, current, manifest }, mtime: stat.mtimeMs });
+            } catch {
+                // An incomplete extraction cannot be used as a recovery source.
+            }
+        }
+        candidates.sort((a, b) => b.mtime - a.mtime);
+        const recovered = candidates[0]?.game;
+        if (!recovered) return null;
+        try {
+            if (fs.existsSync(currentPath)) {
+                const backup = path.join(gameDir, `current.json.corrupt-${Date.now()}`);
+                fs.copyFileSync(currentPath, backup, fs.constants.COPYFILE_EXCL);
+            }
+            writeJsonFileAtomic(currentPath, recovered.current);
+        } catch {
+            // The recovered in-memory view still lets the user launch or reinstall.
+        }
+        return recovered;
     }
 }
 
