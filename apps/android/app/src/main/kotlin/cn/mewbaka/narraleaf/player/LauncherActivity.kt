@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Log
 import android.graphics.Bitmap
@@ -34,9 +35,13 @@ import cn.mewbaka.narraleaf.player.core.BoundedCopy
 import cn.mewbaka.narraleaf.player.core.InstallReport
 import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
+import cn.mewbaka.narraleaf.player.core.SafeSaveExport
+import cn.mewbaka.narraleaf.player.core.SafeSaveExportTarget
 import cn.mewbaka.narraleaf.player.core.SettingsStore
 import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.UUID
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -478,20 +483,29 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             }
             app.io.execute {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
+                val previous = File(cacheDir, "exports/${UUID.randomUUID()}.previous")
                 try {
                     val result = app.service.exportSave(gameId, scratch)
                     if (!result.isOk()) {
                         reply(result)
                         return@execute
                     }
-                    val output = contentResolver.openOutputStream(target, "wt") ?: error("No output stream")
-                    output.use { stream -> scratch.inputStream().use { it.copyTo(stream) } }
+                    val exported = SafeSaveExport.write(scratch, SafExportTarget(target), previous)
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
-                    reply(LauncherService.ok(buildJsonObject { put("path", JsonPrimitive(name)) }))
+                    reply(
+                        LauncherService.ok(
+                            buildJsonObject {
+                                put("path", JsonPrimitive(name))
+                                put("durability", JsonPrimitive(exported.durability.wireValue))
+                            },
+                        ),
+                    )
                 } catch (error: Exception) {
+                    Log.w(TAG, "Cannot export save to $target", error)
                     reply(LauncherService.fail("io_error", app.messages.t("errors.exportFailed")))
                 } finally {
                     scratch.delete()
+                    previous.delete()
                 }
             }
         }
@@ -571,6 +585,35 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
         }
         pending.second(uris)
+    }
+
+    /**
+     * SAF has no portable atomic rename. [SafeSaveExport] snapshots the chosen document before
+     * replacing it and restores it if writing fails; FD sync confirms durability where the provider
+     * exposes a file descriptor, otherwise the result is explicitly `limited`.
+     */
+    private inner class SafExportTarget(private val uri: Uri) : SafeSaveExportTarget {
+        override fun snapshotTo(backup: File): Boolean {
+            val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull() ?: return false
+            return runCatching {
+                input.use { source ->
+                    BoundedCopy.copyToFile(source, backup, BoundedCopy.MAX_SAVE_FILE_BYTES)
+                }
+            }.isSuccess
+        }
+
+        override fun openOutput(): OutputStream {
+            val descriptor = contentResolver.openFileDescriptor(uri, "wt")
+            if (descriptor != null) {
+                return ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+            }
+            return contentResolver.openOutputStream(uri, "wt") ?: error("No output stream for $uri")
+        }
+
+        override fun sync(output: OutputStream): Boolean {
+            val fileOutput = output as? FileOutputStream ?: return false
+            return runCatching { fileOutput.fd.sync() }.isSuccess
+        }
     }
 
     private fun copyToFile(uri: Uri, target: File, maxBytes: Long) {
