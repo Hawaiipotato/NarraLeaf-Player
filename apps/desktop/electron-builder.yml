@@ -10,9 +10,33 @@ files:
   - out/**
   - package.json
   - "!**/*.map"
+  - "!node_modules/better-sqlite3/deps/**"
+  - "!node_modules/better-sqlite3/src/**"
+  - "!node_modules/better-sqlite3/bin/**"
+  - "!node_modules/better-sqlite3/build/Release/obj/**"
+  - "!node_modules/better-sqlite3/build/Release/obj.target/**"
+  - "!node_modules/better-sqlite3/build/Release/.deps/**"
+  - "!node_modules/better-sqlite3/build/Release/*.lib"
+  - "!node_modules/better-sqlite3/build/Release/*.exp"
+  - "!node_modules/better-sqlite3/build/Release/*.pdb"
+  - "!node_modules/better-sqlite3/build/Release/*.ipdb"
+  - "!node_modules/better-sqlite3/build/Release/*.iobj"
+  - "!node_modules/better-sqlite3/build/Release/*.ilk"
+  - "!node_modules/better-sqlite3/build/Release/*.tlog"
+  - "!node_modules/better-sqlite3/build/Release/sqlite3.a"
+  - "!node_modules/better-sqlite3/build/Release/test_extension.node"
+  - "!node_modules/better-sqlite3/build/config.gypi"
+  - "!node_modules/better-sqlite3/build/Makefile"
+
+# The launcher and every shipped game speak en/zh/ja; Electron's other locale packs are dead weight.
+electronLanguages:
+  - en
+  - zh_CN
+  - zh_TW
+  - ja
 
 asarUnpack:
-  - node_modules/better-sqlite3/**
+  - node_modules/better-sqlite3/build/Release/better_sqlite3.node
   - node_modules/bindings/**
   - node_modules/file-uri-to-path/**
 
@@ -25,6 +49,11 @@ fileAssociations:
 
 mac:
   category: public.app-category.games
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: true
   target:
     - dmg
     - zip
@@ -32,6 +61,10 @@ mac:
 win:
   target:
     - nsis
+    - portable
+
+portable:
+  artifactName: ${productName}-${version}-portable-${arch}.${ext}
 
 linux:
   target:

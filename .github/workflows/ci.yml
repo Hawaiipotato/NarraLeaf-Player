@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, develop_wangzixu]
   pull_request:
   workflow_dispatch:
 
@@ -29,6 +29,8 @@ jobs:
           node-version-file: .nvmrc
       - run: corepack enable
       - run: yarn install --immutable
+      - name: Check release version consistency
+        run: yarn version:check
       # `typecheck` builds every workspace first, so this also proves the full build.
       - name: Typecheck
         run: yarn typecheck
@@ -80,7 +82,7 @@ jobs:
             target: --mac dir
           - name: windows-x64
             os: windows-latest
-            target: --win nsis dir
+            target: --win nsis portable dir
     env:
       # No signing identity in CI; the output is for verification, not distribution.
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -101,6 +103,8 @@ jobs:
           yarn electron-builder ${{ matrix.target }} --publish never
       - name: Smoke test the packaged app
         run: yarn workspace @narraleaf/player-desktop smoke:packaged
+      - name: Record the release size
+        run: yarn measure:release
       - name: Upload Windows installer
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
