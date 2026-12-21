@@ -40,6 +40,17 @@ asarUnpack:
   - node_modules/bindings/**
   - node_modules/file-uri-to-path/**
 
+# MPL-2.0 requires recipients of the executable to know where the source is.
+# Keep the project license and third-party attributions beside the executable,
+# not buried inside app.asar.
+extraResources:
+  - from: ../../LICENSE
+    to: LICENSE
+  - from: ../../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: ../../SOURCE_CODE.md
+    to: SOURCE_CODE.md
+
 fileAssociations:
   - ext: nlgame
     name: NarraLeaf Player game
