@@ -189,6 +189,9 @@ jobs:
           if [[ "${{ matrix.name }}" == macos-* ]]; then
             app=$(find apps/desktop/release -maxdepth 3 -type d -name 'NarraLeaf Player.app' | head -n 1)
             test -n "$app" || { echo "::error::packaged macOS app was not found"; exit 1; }
+            # Electron-builder signs the .app before creating DMG/ZIP. Verify the
+            # inner executable and every nested helper, then check the notarized
+            # ticket that Gatekeeper will use.
             codesign --verify --deep --strict --verbose=2 "$app"
             codesign -dv --verbose=4 "$app" 2>&1 | tee /tmp/narraleaf-player-codesign.txt
             grep -q 'Authority=Developer ID Application:' /tmp/narraleaf-player-codesign.txt || {
@@ -198,18 +201,21 @@ jobs:
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose=4 "$app"
           else
-            installer=$(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort | head -n 1)
-            test -n "$installer" || { echo "::error::packaged Windows installer was not found"; exit 1; }
-            INSTALLER="$installer" powershell -NoProfile -Command '
-              $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
-              $signature | Format-List Status, StatusMessage, SignerCertificate
-              if ($signature.Status -ne "Valid") {
-                throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
-              }
-              if ($null -eq $signature.SignerCertificate) {
-                throw "Windows artifact has no signer certificate"
-              }
-            '
+            mapfile -t installers < <(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort)
+            test "${#installers[@]}" -gt 0 || { echo "::error::packaged Windows installer was not found"; exit 1; }
+            for installer in "${installers[@]}"; do
+              echo "verifying $installer"
+              INSTALLER="$installer" powershell -NoProfile -Command '
+                $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
+                $signature | Format-List Status, StatusMessage, SignerCertificate
+                if ($signature.Status -ne "Valid") {
+                  throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
+                }
+                if ($null -eq $signature.SignerCertificate) {
+                  throw "Windows artifact has no signer certificate"
+                }
+              '
+            done
           fi
 
       - name: Enforce release size budgets
