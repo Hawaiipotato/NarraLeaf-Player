@@ -41,8 +41,8 @@ type DropTarget =
  * position among filtered tiles would be ambiguous.
  *
  * In the phone layout the header is an app bar (search, settings), importing is a floating button,
- * the grid's cells stretch so the columns fill the width, and tiles do not drag: a long press is the
- * menu, and the menu's "Move to group" and the group menu do the arranging.
+ * the grid's cells stretch so the columns fill the width, and tiles do not drag: the visible tile
+ * menu button (and long press) opens the menu, and "Move to group" plus the group menu arrange them.
  */
 export function LibraryPage(props: {
     games: LibraryGame[];
@@ -176,7 +176,6 @@ export function LibraryPage(props: {
                 launchLabel={props.launchLabel(game)}
                 liveTiles={props.liveTiles}
                 draggable={arrangeable}
-                menuButton={!touch}
                 dragging={draggingId === gameId}
                 dropSide={dropSide}
                 onLaunch={() => props.onLaunch(game)}
