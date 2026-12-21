@@ -24,6 +24,8 @@ import type {
 } from "@narraleaf/player-launcher-protocol";
 import type { PlayerPaths } from "./paths";
 import { t } from "./i18n";
+import { saveError, SaveStoreError } from "./save-errors";
+import type { SaveStoreRegistry } from "./save-store";
 import { writeJsonFileAtomic } from "./state";
 
 /**
@@ -596,7 +598,9 @@ function uniqueInstallId(version: string): string {
     return `${slug}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
 }
 
-export function toLauncherError(error: unknown, fallback: string): LauncherError {
+export function toLauncherError(error: unknown, fallback: string,
+    saves?: Pick<SaveStoreRegistry, "launcherError">, gameId?: string): LauncherError {
+    if (error instanceof SaveStoreError) return saves?.launcherError(error, gameId) ?? saveError(error);
     if (error instanceof PackageError) {
         if (error.code === "unsupported_version") {
             return { code: "unsupported", message: t("errors.newerPlayer") };

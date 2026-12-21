@@ -44,6 +44,11 @@ export const PLAYER_HOST_METHOD = {
     savesList: "saves.list",
     savesRead: "saves.read",
     savesWrite: "saves.write",
+    savesGetOperation: "saves.getOperation",
+    savesGetWriteStatus: "saves.getWriteStatus",
+    savesCloseOperation: "saves.closeOperation",
+    savesListPendingWrites: "saves.listPendingWrites",
+    savesAcknowledgeWrite: "saves.acknowledgeWrite",
     savesDelete: "saves.delete",
     savesReadPreview: "saves.readPreview",
     persistenceGetAll: "persistence.getAll",
@@ -127,7 +132,35 @@ export type PlayerSaveHeader = {
     speaker?: string;
 };
 
+export type PlayerSaveOperation = {
+    operationId: string;
+    phase: "INTENT" | "WRITING" | "VERIFIED" | "PREPARED" | "UNKNOWN" | "SWITCHED" | "SYNCED"
+        | "CHECKED" | "COMPLETE" | "RETAINED" | "ABORTED";
+    current: "matches" | "absent" | "changed" | "unknown";
+    refusal?: string;
+};
+
+/** Admission and finality only. First-write evidence stays in PlayerSaveOperation. */
+export type PlayerSaveWriteStatus = {
+    operationId: string;
+    state: "unseen" | "pending" | "ended" | "closed";
+};
+
+/** A successful close must account for the ID, even when the write is still pending. */
+export type PlayerKnownWriteStatus = {
+    operationId: string;
+    state: Exclude<PlayerSaveWriteStatus["state"], "unseen">;
+};
+
+/** An unacknowledged write in the calling game's installation. */
+export type PlayerPendingWrite = PlayerKnownWriteStatus & {
+    kind: "slot" | "persistence";
+    /** Normalized slot ID or exact persistence key. */
+    target: string;
+};
+
 export type PlayerSaveWriteInput = {
+    operationId?: string;
     id: string;
     savedGame: unknown;
     capture?: string;
@@ -155,12 +188,17 @@ export type PlayerHostMethodMap = {
     "launch.options": { params: undefined; result: PlayerLaunchOptions };
     "saves.list": { params: undefined; result: PlayerSaveHeader[] };
     "saves.read": { params: { id: string }; result: PlayerSaveRecord | null };
+    "saves.getOperation": { params: { operationId: string }; result: PlayerSaveOperation | null };
+    "saves.getWriteStatus": { params: { operationId: string }; result: PlayerSaveWriteStatus };
+    "saves.closeOperation": { params: { operationId: string }; result: PlayerKnownWriteStatus };
+    "saves.listPendingWrites": { params: Record<string, never>; result: PlayerPendingWrite[] };
+    "saves.acknowledgeWrite": { params: { operationId: string }; result: null };
     "saves.write": { params: PlayerSaveWriteInput; result: { written: true } };
     "saves.delete": { params: { id: string }; result: { deleted: boolean } };
     "saves.readPreview": { params: { id: string }; result: string | null };
     "persistence.getAll": { params: undefined; result: Record<string, unknown> };
     "persistence.getValue": { params: { key: string }; result: unknown };
-    "persistence.setValue": { params: { key: string; value: unknown }; result: null };
+    "persistence.setValue": { params: { key: string; value: unknown; operationId?: string }; result: null };
     "persistence.removeValue": { params: { key: string }; result: null };
     "progress.read": { params: undefined; result: PlayerProgressImportResult };
     "progress.write": { params: PlayerProgressExportRequest; result: PlayerProgressExportResult };

@@ -85,6 +85,7 @@ sealed interface InstallReport {
 class GameLibrary(
     val gamesDir: File,
     private val messages: Translator,
+    private val saves: SaveStoreRegistry? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     fun list(): List<InstalledGame> {
@@ -175,7 +176,9 @@ class GameLibrary(
             signer = signer,
         )
         try {
-            AtomicFiles.writeJson(File(gameDir, "current.json"), encodeCurrent(current))
+            changeInstallation {
+                AtomicFiles.writeJson(File(gameDir, "current.json"), encodeCurrent(current))
+            }
         } catch (error: Exception) {
             finalDir.deleteRecursively()
             return InstallReport.Failed(displayName, toLauncherError(error, messages.t("errors.recordFailed")))
@@ -188,12 +191,19 @@ class GameLibrary(
         return InstallReport.Installed(displayName, read.manifest.gameId, read.manifest.title, read.manifest.version, action)
     }
 
-    fun remove(gameId: String): Boolean {
+    private fun <T> changeInstallation(action: () -> T): T =
+        if (saves == null) action() else saves.changeInstallation(action)
+
+    /** Resolve the current package again while holding the admission lock. */
+    fun currentInstallation(gameId: String): String? {
+        val directory = gameDir(gameId)
+        if (entry(File(directory, "current.json")) == null) return null
+        return readInstallation(directory)?.takeIf { it.gameId == gameId }?.current?.installId
+    }
+
+    fun remove(gameId: String): Boolean = changeInstallation {
         val dir = gameDir(gameId)
-        if (!dir.exists()) {
-            return false
-        }
-        return dir.deleteRecursively()
+        dir.exists() && dir.deleteRecursively()
     }
 
     /** Delete every version directory other than the one `current.json` points at. */
@@ -240,17 +250,15 @@ class GameLibrary(
 
     private fun gameDir(gameId: String): File = File(gamesDir, GameId.storageKey(gameId))
 
-    private fun read(gameDir: File): InstalledGame? {
-        val current = runCatching { parseCurrent(File(gameDir, "current.json").readBytes()) }.getOrNull() ?: return null
+    private fun read(gameDir: File): InstalledGame? = runCatching { readInstallation(gameDir) }.getOrNull()
+
+    private fun readInstallation(gameDir: File): InstalledGame? {
+        val current = parseCurrent(File(gameDir, "current.json").readBytes())
         val versions = File(gameDir, "versions")
         val installDir = resolveInside(versions, current.installId) ?: return null
-        return runCatching {
-            val manifest = GameManifests.parse(JsonValues.parseUtf8(File(installDir, GameManifest.FILENAME).readBytes()))
-            if (manifest.gameId != current.gameId) {
-                return null
-            }
-            InstalledGame(current.gameId, gameDir, installDir, current, manifest)
-        }.getOrNull()
+        val manifest = GameManifests.parse(JsonValues.parseUtf8(File(installDir, GameManifest.FILENAME).readBytes()))
+        if (manifest.gameId != current.gameId) return null
+        return InstalledGame(current.gameId, gameDir, installDir, current, manifest)
     }
 
     private fun toLauncherError(error: Throwable, fallback: String): LauncherError = when (error) {

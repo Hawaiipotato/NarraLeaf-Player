@@ -26,8 +26,10 @@ import {
     type LibraryGame,
     type LibraryLayout,
     type LaunchMode,
+    type SaveListResult,
     type TileSize,
 } from "@narraleaf/player-launcher-protocol";
+import { canContinue, continueDetail, continueRequest, importMode, listContinueRestriction, needsReview, removalNotice, reviewLabel, saveError, type SaveNotice } from "./saveStatus";
 import { getLauncher } from "./api";
 import { t, tn } from "./i18n";
 import { GameInfo } from "./components/GameInfo";
@@ -46,7 +48,7 @@ import { Toasts, type ToastItem } from "./ui/Toasts";
 import { TooltipHost } from "./ui/Tooltip";
 
 type DialogState =
-    | { kind: "saves"; gameId: string }
+    | { kind: "saves"; gameId: string; failure?: { key: string; notice: SaveNotice } }
     | { kind: "info"; gameId: string }
     | null;
 
@@ -68,12 +70,13 @@ export function App() {
     const toastId = useRef(1);
     const dragDepth = useRef(0);
 
-    const notify = useCallback((kind: ToastItem["kind"], message: string) => {
+    const notify = useCallback((kind: ToastItem["kind"], message: string, inspectSaves?: () => void) => {
         const id = toastId.current++;
-        setToasts(current => [...current.slice(-4), { id, kind, message }]);
-        window.setTimeout(() => {
-            setToasts(current => current.filter(item => item.id !== id));
-        }, kind === "error" ? 7_000 : 4_500);
+        setToasts(current => [...current, { id, kind, message, ...(inspectSaves && { inspectSaves }) }]);
+    }, []);
+
+    const dismissToast = useCallback((id: number) => {
+        setToasts(current => current.filter(item => item.id !== id));
     }, []);
 
     const refresh = useCallback(async () => {
@@ -111,20 +114,31 @@ export function App() {
         };
     }, [api, refresh, notify]);
 
-    const launch = useCallback(async (game: LibraryGame, mode: LaunchMode): Promise<void> => {
+    const keyFor = useCallback((game: LibraryGame) => JSON.stringify([game.gameId, game.installedAt, snapshot?.saveLocation.path]),
+        [snapshot?.saveLocation.path]);
+    const [observations, setObservations] = useState(() => new Map<string, {
+        time: string | undefined;
+        restriction: string | undefined;
+    }>());
+    const launch = useCallback(async (game: LibraryGame, mode: LaunchMode, saveId?: string): Promise<void> => {
+        const request = mode === "continue"
+            ? continueRequest(game, observations.get(keyFor(game))?.restriction, saveId)
+            : { gameId: game.gameId, mode };
+        if (!request) return;
         try {
-            const result = await api.launchGame({
-                gameId: game.gameId,
-                mode,
-                ...(mode === "continue" && game.latestSaveId ? { saveId: game.latestSaveId } : {}),
-            });
+            const result = await api.launchGame(request);
             if (!result.ok) {
-                notify("error", result.error.message);
+                const notice = saveError(result.error);
+                const inspect = result.error.reason || result.error.recovery || result.error.code === "io_error" || result.error.code === "conflict"
+                    || (api.listSaveRecovery && (result.error.code === "denied" || result.error.code === "unsupported"));
+                notify("error", [notice.message, ...notice.details].join("\n"), inspect ? () => {
+                    setDialog({ kind: "saves", gameId: game.gameId, failure: { key: keyFor(game), notice } });
+                } : undefined);
             }
         } catch {
             notify("error", t("launcher.errors.launchFailed"));
         }
-    }, [api, notify]);
+    }, [api, notify, keyFor, observations]);
 
     const reportInstall = useCallback((reports: InstallReport[]) => {
         const succeeded = reports.filter(report => report.ok);
@@ -290,7 +304,8 @@ export function App() {
         try {
             const result = await api.startBooth(game.gameId);
             if (!result.ok) {
-                notify("error", result.error.message);
+                const notice = saveError(result.error);
+                notify("error", [notice.message, ...notice.details].join("\n"));
             }
         } catch {
             notify("error", t("launcher.errors.launchFailed"));
@@ -325,17 +340,36 @@ export function App() {
     }, [api, notify, refresh]);
 
     const removeGame = async (game: LibraryGame): Promise<void> => {
-        const result = await api.removeGame(game.gameId);
-        if (!result.ok) {
-            notify("error", result.error.message);
-        } else if (result.value.removed) {
-            notify("success", t("launcher.remove.removed", { title: game.title }));
+        try {
+            const notice = removalNotice(await api.removeGame(game.gameId), game.title);
+            if (notice) notify(notice.kind, [notice.message, ...notice.details].join("\n"));
+        } catch {
+            notify("error", t("saves.outcomeUnknown"));
         }
         await refresh();
     };
 
     const menuGame = menu ? snapshot?.games.find(game => game.gameId === menu.gameId) ?? null : null;
     const dialogGame = dialog ? snapshot?.games.find(game => game.gameId === dialog.gameId) ?? null : null;
+    const inspectionKey = dialogGame && keyFor(dialogGame);
+    const recordReview = useCallback((review: boolean, listing: SaveListResult | null) => {
+        if (!inspectionKey) return;
+        const time = new Date().toLocaleString();
+        setObservations(previous => {
+            const restriction = listContinueRestriction(listing, previous.get(inspectionKey)?.restriction);
+            if (!review && restriction === undefined && !previous.has(inspectionKey)) return previous;
+            const next = new Map(previous);
+            if (review || restriction !== undefined) next.set(inspectionKey, { time: review ? time : undefined, restriction });
+            else next.delete(inspectionKey);
+            return next;
+        });
+    }, [inspectionKey]);
+    const reviewHint = (game: LibraryGame) => {
+        if (game.saveStatus && needsReview(game.saveStatus)) return reviewLabel(game.saveStatus);
+        const time = observations.get(keyFor(game))?.time;
+        return time && t("saves.reviewAt", { time });
+    };
+
     useEffect(() => {
         if (dialog && !dialogGame) {
             setDialog(null);
@@ -406,6 +440,7 @@ export function App() {
             dragAndDrop={snapshot.features.dragAndDrop}
             liveTiles={snapshot.settings.liveTiles}
             launchLabel={launchLabel}
+            reviewHint={reviewHint}
             renamingGroupId={renamingGroupId}
             onRenamingGroupChange={setRenamingGroupId}
             onImport={() => void installFromDialog()}
@@ -416,6 +451,8 @@ export function App() {
         />
     );
     const menuEntries = menuGame ? buildMenuEntries(menuGame, snapshot, {
+        review: reviewHint(menuGame),
+        restriction: observations.get(keyFor(menuGame))?.restriction,
         launch,
         setGameLaunchMode,
         removeGame,
@@ -512,6 +549,11 @@ export function App() {
 
             {dialog?.kind === "saves" && dialogGame ? (
                 <SaveManager
+                    key={inspectionKey}
+                    mode={importMode(snapshot)}
+                    onReview={recordReview}
+                    onContinue={id => launch(dialogGame, "continue", id)}
+                    launchFailure={dialog.failure && dialog.failure.key === inspectionKey ? dialog.failure.notice : undefined}
                     game={dialogGame}
                     running={running.has(dialogGame.gameId)}
                     canReveal={snapshot.features.revealInFileManager}
@@ -535,7 +577,7 @@ export function App() {
             <Toasts
                 items={toasts}
                 placement={toastPlacement}
-                onDismiss={id => setToasts(current => current.filter(item => item.id !== id))}
+                onDismiss={dismissToast}
             />
         </TouchLayoutContext.Provider>
     );
@@ -545,6 +587,8 @@ function buildMenuEntries(
     game: LibraryGame,
     snapshot: LauncherSnapshot,
     actions: {
+        review: string | undefined;
+        restriction: string | undefined;
         launch: (game: LibraryGame, mode: LaunchMode) => Promise<void>;
         setGameLaunchMode: (gameId: string, mode: "start" | "quickStart" | null) => Promise<void>;
         removeGame: (game: LibraryGame) => Promise<void>;
@@ -565,6 +609,7 @@ function buildMenuEntries(
     const modeLabel = game.effectiveLaunchMode === "quickStart"
         ? t("launcher.menu.quickStartMode")
         : t("launcher.menu.startMode");
+    const restriction = game.saveStatus?.restrictions?.continue ?? actions.restriction;
     const launch: MenuEntry[] = [
         {
             kind: "item",
@@ -589,9 +634,10 @@ function buildMenuEntries(
             kind: "item",
             label: t("launcher.menu.continue"),
             icon: <History className="h-4 w-4" />,
-            disabled: !game.latestSaveId,
-            hint: game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined,
-            detail: t("launcher.menu.continueNone"),
+            disabled: !canContinue(game, restriction),
+            hint: game.saveStatus?.restrictions?.continue
+                ?? (actions.restriction === undefined && game.latestSaveAt ? formatRelative(game.latestSaveAt) : undefined),
+            detail: restriction ?? actions.review ?? continueDetail(game),
             onSelect: () => void actions.launch(game, "continue"),
         },
     ];
@@ -663,7 +709,7 @@ function buildMenuEntries(
             ],
         },
         { kind: "separator" },
-        { kind: "item", label: t("launcher.menu.saves"), icon: <Archive className="h-4 w-4" />, onSelect: () => actions.openSaves(game) },
+        { kind: "item", label: t("launcher.menu.saves"), hint: actions.review, icon: <Archive className="h-4 w-4" />, onSelect: () => actions.openSaves(game) },
         { kind: "item", label: t("launcher.menu.info"), icon: <Info className="h-4 w-4" />, onSelect: () => actions.openInfo(game) },
         ...(snapshot.features.boothMode === true
             ? [{

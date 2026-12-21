@@ -244,6 +244,8 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 }
             }
             "setLayout" -> background(reply, notify = true) { service.setLayout(arg(0)) }
+            "getSaveRecoveryNotices" -> background(reply) { service.saveRecoveryNotices() }
+            "listSaveRecovery" -> background(reply) { service.listSaveRecovery(gameIdArg()) }
             "listSaves" -> background(reply) { service.listSaves(gameIdArg()) }
             "readSavePreview" -> background(reply) { service.readSavePreview(gameIdArg(), arg(1).stringOrNull()) }
             "deleteSave" -> background(reply, notify = true) { service.deleteSave(gameIdArg(), arg(1).stringOrNull()) }
@@ -316,10 +318,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(failure ?: LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
                 return@execute
             }
+            app.launching.add(plan.game.gameId)
             app.main.post {
                 try {
                     startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
                 } catch (error: Exception) {
+                    app.launching.remove(plan.game.gameId)
                     reply(LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
                     return@post
                 }
@@ -430,22 +434,28 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(LauncherService.ok(JsonNull))
                 return@startPick
             }
-            app.io.execute {
+            app.executeExport {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
                 try {
-                    val result = app.service.exportSave(gameId, scratch)
+                    val result = app.service.exportSave(gameId, scratch) { input ->
+                        try {
+                            val output = contentResolver.openOutputStream(target, "wt") ?: error("No output stream")
+                            output.use { stream -> input.copyTo(stream) }
+                        } catch (error: Exception) {
+                            throw java.io.IOException(app.messages.t("errors.exportFailed"), error)
+                        }
+                    }
                     if (!result.isOk()) {
                         reply(result)
-                        return@execute
+                        return@executeExport
                     }
-                    val output = contentResolver.openOutputStream(target, "wt") ?: error("No output stream")
-                    output.use { stream -> scratch.inputStream().use { it.copyTo(stream) } }
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
-                    reply(LauncherService.ok(buildJsonObject { put("path", JsonPrimitive(name)) }))
+                    reply(LauncherService.ok(buildJsonObject {
+                        put("path", JsonPrimitive(name))
+                        put("durability", JsonPrimitive("limited"))
+                    }))
                 } catch (error: Exception) {
                     reply(LauncherService.fail("io_error", app.messages.t("errors.exportFailed")))
-                } finally {
-                    scratch.delete()
                 }
             }
         }

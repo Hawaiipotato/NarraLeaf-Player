@@ -25,6 +25,7 @@ data class LaunchOptions(val mode: String, val saveId: String? = null) {
  * game; the gameId here is the only one the dispatcher ever uses.
  */
 interface GameSession {
+    val installId: String
     val gameId: String
     val manifest: GameManifest
     val launchOptions: LaunchOptions
@@ -45,6 +46,12 @@ object HostCapability {
     const val SAVE_FILE = "saves.file"
     const val SAVE_CAPTURE = "saves.capture"
     const val PERSISTENCE = "persistence.store"
+    const val WRITE_STATUS = "saves.getWriteStatus"
+    const val CLOSE_OPERATION = "saves.closeOperation"
+    const val LIST_PENDING_WRITES = "saves.listPendingWrites"
+    const val ACKNOWLEDGE_WRITE = "saves.acknowledgeWrite"
+
+    internal val writeRecovery = listOf(WRITE_STATUS, CLOSE_OPERATION, LIST_PENDING_WRITES, ACKNOWLEDGE_WRITE)
 }
 
 /**
@@ -63,13 +70,14 @@ class HostApi(
     private val saves: SaveStoreRegistry,
     private val logsDir: File,
     private val playerVersion: String,
+    private val currentInstallation: (String) -> String?,
 ) {
     fun capabilitiesFor(manifest: GameManifest): List<String> {
         val capabilities = mutableListOf(HostCapability.SAVE_FILE, HostCapability.SAVE_CAPTURE, HostCapability.PERSISTENCE)
         if (manifest.quickStart) {
             capabilities += HostCapability.QUICK_START
         }
-        return capabilities
+        return capabilities + HostCapability.writeRecovery
     }
 
     fun hostInfo(manifest: GameManifest): JsonObject = buildJsonObject {
@@ -93,23 +101,56 @@ class HostApi(
     } catch (error: SaveStoreException) {
         fail(
             when (error.code) {
+                SaveStoreErrorCode.PERMISSION -> "denied"
                 SaveStoreErrorCode.UNSUPPORTED -> "unsupported"
                 SaveStoreErrorCode.CONFLICT -> "conflict"
+                SaveStoreErrorCode.BUSY -> if (method in HostCapability.writeRecovery) "conflict" else "io_error"
                 else -> "io_error"
             },
-            error.message ?: "",
+            error.message.orEmpty(),
         )
     } catch (error: Exception) {
-        fail("internal", error.message ?: "Unknown error")
+        val message = if (method in HostCapability.writeRecovery || method == "saves.write" || method == "persistence.setValue") {
+            "Unexpected host error"
+        } else error.message ?: "Unknown error"
+        fail("internal", message)
     }
 
     private fun run(session: GameSession, method: String, params: JsonElement?): JsonObject {
-        val store = { saves.get(session.gameId) }
+        val store = { saves.forInstallation(session.gameId, session.installId, currentInstallation) }
         return when (method) {
             "host.info" -> ok(hostInfo(session.manifest))
             "launch.options" -> ok(session.launchOptions.toJson())
             "saves.list" -> ok(JsonArray(store().listHeaders().map(SaveFormat::headerToPublic)))
             "saves.read" -> ok(store().read(requireString(requireObject(params)["id"], "id")) ?: JsonNull)
+            "saves.getOperation" -> {
+                val id = requireString(requireObject(params)["operationId"], "operationId")
+                ok(store().operationResult(id) ?: JsonNull)
+            }
+            HostCapability.WRITE_STATUS, HostCapability.CLOSE_OPERATION, HostCapability.ACKNOWLEDGE_WRITE -> {
+                val record = requireObject(params)
+                val id = operationId(record)
+                if (record.size != 1 || id == null) return fail("invalid_argument", "Expected only operationId")
+                when (method) {
+                    HostCapability.WRITE_STATUS -> ok(writeStatus(id, store().writeStatus(id)))
+                    HostCapability.CLOSE_OPERATION -> ok(writeStatus(id, store().closeOperation(id)))
+                    else -> {
+                        store().acknowledgeWrite(id)
+                        ok(JsonNull)
+                    }
+                }
+            }
+            HostCapability.LIST_PENDING_WRITES -> {
+                if (requireObject(params).isNotEmpty()) return fail("invalid_argument", "Expected an empty object")
+                ok(JsonArray(store().pendingWrites().map { entry ->
+                    buildJsonObject {
+                        put("operationId", JsonPrimitive(entry.operationId))
+                        put("state", JsonPrimitive(entry.state.name.lowercase()))
+                        put("kind", JsonPrimitive(entry.destination.kind.name.lowercase()))
+                        put("target", JsonPrimitive(entry.destination.target))
+                    }
+                }))
+            }
             "saves.write" -> {
                 val record = requireObject(params)
                 val savedGame = record["savedGame"]
@@ -117,6 +158,7 @@ class HostApi(
                     return fail("invalid_argument", "savedGame is required")
                 }
                 store().write(
+                    operationId = operationId(record),
                     id = record["id"],
                     savedGame = savedGame,
                     capture = record["capture"],
@@ -140,7 +182,7 @@ class HostApi(
                 if ("value" !in record) {
                     return fail("invalid_argument", "value is required")
                 }
-                store().setPersistence(key, record["value"])
+                store().setPersistence(key, record["value"], operationId(record))
                 ok(JsonNull)
             }
             "persistence.removeValue" -> {
@@ -204,6 +246,17 @@ class HostApi(
     }
 
     private class HostMethodException(val code: String, message: String) : Exception(message)
+
+    private fun writeStatus(id: String, state: WriteState) = buildJsonObject {
+        put("operationId", JsonPrimitive(id))
+        put("state", JsonPrimitive(state.name.lowercase()))
+    }
+
+    private fun operationId(params: JsonObject): String? = params["operationId"]?.let {
+        requireString(it, "operationId").also { id ->
+            if (!validOperationId(id)) throw HostMethodException("invalid_argument", "Invalid operationId")
+        }
+    }
 
     private fun requireObject(value: JsonElement?): JsonObject =
         value as? JsonObject ?: throw HostMethodException("invalid_argument", "Parameters must be an object")

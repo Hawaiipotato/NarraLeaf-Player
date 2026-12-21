@@ -13,6 +13,8 @@ import {
 } from "@narraleaf/player-protocol";
 import type { PlayerPaths } from "./paths";
 import { gameStorageKey } from "./library";
+import { requireOperationId, StaleInstallationError } from "./save-requests";
+import { storeError } from "./save-errors";
 import { SaveInputError } from "./save-format";
 import { SaveStoreError, type SaveStoreRegistry } from "./save-store";
 import type { ProgressStore } from "./progress-store";
@@ -26,6 +28,7 @@ import type { ProgressStore } from "./progress-store";
  */
 
 export type GameContext = {
+    installation: string;
     gameId: string;
     manifest: PlayerGameManifest;
     /** The running version's directory; the progress key is read from its `pack.json`. */
@@ -51,6 +54,10 @@ export class HostApi {
         const capabilities = new Set<string>([
             PLAYER_CAPABILITY.saveFile,
             PLAYER_CAPABILITY.saveCapture,
+            PLAYER_HOST_METHOD.savesGetWriteStatus,
+            PLAYER_HOST_METHOD.savesCloseOperation,
+            PLAYER_HOST_METHOD.savesListPendingWrites,
+            PLAYER_HOST_METHOD.savesAcknowledgeWrite,
             PLAYER_CAPABILITY.persistence,
             PLAYER_CAPABILITY.fullscreen,
             PLAYER_CAPABILITY.windowScale,
@@ -99,12 +106,42 @@ export class HostApi {
         method: PlayerHostMethod,
         params: unknown,
     ): Promise<PlayerHostResponse<unknown>> {
-        const store = () => this.options.saves.get(context.gameId);
+        const saves = this.options.saves;
+        const store = () => {
+            saves.assertInstalled(context);
+            return saves.get(context.gameId);
+        };
         switch (method) {
             case PLAYER_HOST_METHOD.hostInfo:
                 return ok(this.hostInfo(context.manifest));
             case PLAYER_HOST_METHOD.launchOptions:
                 return ok(context.launchOptions);
+            case PLAYER_HOST_METHOD.savesGetOperation:
+            case PLAYER_HOST_METHOD.savesGetWriteStatus:
+            case PLAYER_HOST_METHOD.savesCloseOperation:
+            case PLAYER_HOST_METHOD.savesAcknowledgeWrite:
+            case PLAYER_HOST_METHOD.savesListPendingWrites: {
+                const record = requireObject(params);
+                const listing = method === PLAYER_HOST_METHOD.savesListPendingWrites;
+                if (method !== PLAYER_HOST_METHOD.savesGetOperation && (Object.keys(record).length !== (listing ? 0 : 1)
+                    || (!listing && !Object.hasOwn(record, "operationId")))) {
+                    return fail("invalid_argument", "Invalid parameters");
+                }
+                const id = listing ? "" : requireOperationId(record.operationId);
+                try {
+                    switch (method) {
+                        case PLAYER_HOST_METHOD.savesGetOperation: return ok(saves.getOperation(context, id));
+                        case PLAYER_HOST_METHOD.savesGetWriteStatus: return ok(saves.getWriteStatus(context, id));
+                        case PLAYER_HOST_METHOD.savesCloseOperation: return ok(saves.closeOperation(context, id));
+                        case PLAYER_HOST_METHOD.savesAcknowledgeWrite: return ok(saves.acknowledgeWrite(context, id));
+                        case PLAYER_HOST_METHOD.savesListPendingWrites: return ok(saves.listPendingWrites(context));
+                    }
+                } catch (error) {
+                    if (error instanceof StaleInstallationError || error instanceof SaveStoreError) throw error;
+                    if ((error as NodeJS.ErrnoException)?.code) throw storeError(error);
+                    return fail("internal", "Write reconciliation failed");
+                }
+            }
             case PLAYER_HOST_METHOD.savesList:
                 return ok(store().listHeaders());
             case PLAYER_HOST_METHOD.savesRead: {
@@ -116,14 +153,16 @@ export class HostApi {
                 if (!("savedGame" in record) || record.savedGame === undefined) {
                     return fail("invalid_argument", "savedGame is required");
                 }
-                store().write({
+                const input = {
                     id: record.id,
                     savedGame: record.savedGame,
                     capture: record.capture,
                     metadata: record.metadata,
                     compatibility: record.compatibility,
                     playtimeSeconds: record.playtimeSeconds,
-                });
+                };
+                if ("operationId" in record) store().write(input, requireOperationId(record.operationId));
+                else store().write(input);
                 return ok({ written: true });
             }
             case PLAYER_HOST_METHOD.savesDelete: {
@@ -146,7 +185,8 @@ export class HostApi {
                 if (!("value" in record)) {
                     return fail("invalid_argument", "value is required");
                 }
-                store().setPersistence(key, record.value);
+                if ("operationId" in record) store().setPersistence(key, record.value, requireOperationId(record.operationId));
+                else store().setPersistence(key, record.value);
                 return ok(null);
             }
             case PLAYER_HOST_METHOD.persistenceRemoveValue: {
@@ -269,6 +309,7 @@ function fail(code: PlayerHostError["code"], message: string): PlayerHostRespons
 }
 
 function toHostError(error: unknown): [PlayerHostError["code"], string] {
+    if (error instanceof StaleInstallationError) return ["denied", "Game installation changed"];
     if (error instanceof HostMethodError) {
         return [error.code, error.message];
     }
@@ -279,11 +320,8 @@ function toHostError(error: unknown): [PlayerHostError["code"], string] {
         if (error.code === "unsupported") {
             return ["unsupported", error.message];
         }
-        if (error.code === "conflict") {
+        if (error.code === "conflict" || error.code === "busy") {
             return ["conflict", error.message];
-        }
-        if (error.code === "corrupt") {
-            return ["io_error", error.message];
         }
         return ["io_error", error.message];
     }
