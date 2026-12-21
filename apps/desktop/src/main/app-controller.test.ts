@@ -403,7 +403,7 @@ describe("renderer crash recovery", () => {
         const entry = {
             gameId: "@test/crash",
             game: { gameId: "@test/crash", manifest: { title: "Crash" } },
-            window: { destroy: vi.fn() },
+            window: { destroy: vi.fn(), isDestroyed: vi.fn(() => false) },
             context: { launchOptions: { mode: "continue", saveId: "slot-7" } },
             webContentsId: 42,
         };
@@ -421,7 +421,7 @@ describe("renderer crash recovery", () => {
         expect(showMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: "warning",
             buttons: [expect.any(String), expect.any(String)],
-        }));
+        }), entry.window);
         expect(finalizeRunning).toHaveBeenCalledWith(entry);
         expect(entry.window.destroy).toHaveBeenCalledTimes(1);
         expect(openGameWindow).toHaveBeenCalledWith(entry.game, "continue", "slot-7");

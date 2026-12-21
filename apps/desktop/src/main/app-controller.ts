@@ -1472,7 +1472,7 @@ export class AppController {
             defaultId: 0,
             cancelId: 1,
             noLink: true,
-        }).then(({ response }) => {
+        }, entry.window).then(({ response }) => {
             if (this.quitting || this.running.get(game.gameId) !== entry) {
                 return;
             }
@@ -1718,10 +1718,12 @@ export class AppController {
         return response.response === 0;
     }
 
-    private showMessage(options: MessageBoxOptions): Promise<MessageBoxReturnValue> {
-        const window = this.launcherWindow;
-        return window && !window.isDestroyed()
-            ? dialog.showMessageBox(window, options)
+    private showMessage(
+        options: MessageBoxOptions,
+        parent: BrowserWindow | null = this.launcherWindow,
+    ): Promise<MessageBoxReturnValue> {
+        return parent && !parent.isDestroyed()
+            ? dialog.showMessageBox(parent, options)
             : dialog.showMessageBox(options);
     }
 }
