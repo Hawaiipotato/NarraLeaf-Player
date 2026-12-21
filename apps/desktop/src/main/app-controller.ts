@@ -761,7 +761,7 @@ export class AppController {
             return { ok: true, value: null };
         }
         try {
-            const summary = this.saves.get(gameId).importFrom(result.filePaths[0]);
+            const summary = this.saves.importFrom(gameId, result.filePaths[0]);
             this.notifyLibraryChanged(true);
             return { ok: true, value: { imported: true, slotCount: summary.count } };
         } catch (error) {

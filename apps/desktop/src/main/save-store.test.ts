@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SAVE_APPLICATION_ID, SAVE_SCHEMA_VERSION } from "./save-format";
-import { isBackupOfGame, SaveStore, SaveStoreError, validateSaveFile } from "./save-store";
+import { isBackupOfGame, SaveStore, SaveStoreError, SaveStoreRegistry, validateSaveFile } from "./save-store";
 
 let root: string;
 let backupsDir: string;
@@ -17,6 +17,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -289,6 +290,57 @@ describe("save import validation", () => {
             database.close();
         }
         expect(() => validateSaveFile(candidate, "@a/other")).toThrowError(expect.objectContaining({ code: "conflict" }));
+    });
+});
+
+describe("import recovery", () => {
+    it("quarantines a corrupt live save and publishes a valid import", () => {
+        const savesDir = path.join(root, "saves");
+        fs.mkdirSync(savesDir, { recursive: true });
+        const registry = new SaveStoreRegistry(savesDir, "0.0.0-test");
+        const live = registry.filePathFor(gameId);
+        const damaged = Buffer.from("not a sqlite save");
+        fs.writeFileSync(live, damaged);
+        const candidate = createSave();
+
+        expect(registry.importFrom(gameId, candidate).count).toBe(0);
+        const store = registry.get(gameId);
+        store.write({
+            id: "slot-1",
+            savedGame: { recovered: true },
+            capture: null,
+            metadata: null,
+            compatibility: undefined,
+            playtimeSeconds: undefined,
+        });
+        expect(store.read("slot-1")?.savedGame).toEqual({ recovered: true });
+        store.close();
+
+        const preserved = fs.readdirSync(registry.backupsDirectory).filter(name => name.includes("-corrupt-"));
+        expect(preserved).toHaveLength(1);
+        expect(preserved[0]).toMatch(/^a__b-corrupt-.*\.nlsave$/);
+        expect(fs.readFileSync(path.join(registry.backupsDirectory, preserved[0]!)).equals(damaged)).toBe(true);
+        expect(fs.readdirSync(savesDir).filter(name => name.startsWith(".import-"))).toEqual([]);
+    });
+
+    it("restores a damaged live save when publishing the import fails", () => {
+        const live = path.join(root, SaveStore.fileNameFor(gameId));
+        const damaged = Buffer.from("not a sqlite save");
+        fs.writeFileSync(live, damaged);
+        const candidate = createSave();
+        const store = new SaveStore(gameId, live, backupsDir, "0.0.0-test");
+        const realRename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[0]).endsWith(".tmp")) {
+                throw new Error("publish failed");
+            }
+            return realRename(...args);
+        });
+
+        expect(() => store.importFrom(candidate)).toThrow("publish failed");
+        expect(fs.readFileSync(live).equals(damaged)).toBe(true);
+        expect(fs.readdirSync(backupsDir)).toEqual([]);
+        expect(fs.readdirSync(root).filter(name => name.startsWith(".import-"))).toEqual([]);
     });
 });
 
