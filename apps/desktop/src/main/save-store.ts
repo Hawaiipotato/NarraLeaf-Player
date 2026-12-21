@@ -402,12 +402,20 @@ export class SaveStore {
             if (owner !== null && owner !== this.gameId) {
                 throw new SaveStoreError("conflict", t("errors.saveWrongGame"));
             }
-            if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
-                removeUnderCooperativeLock(destination);
+            const directory = path.dirname(destination);
+            const temporary = path.join(directory, `.${path.basename(destination)}.${randomUUID()}.export.tmp`);
+            try {
+                const literal = temporary.replace(/'/g, "''");
+                database.exec(`VACUUM INTO '${literal}'`);
+                validateSaveFile(temporary, this.gameId);
+                syncFile(temporary);
+                fs.renameSync(temporary, destination);
+                syncDirectory(directory);
+            } finally {
+                if (fs.lstatSync(temporary, { throwIfNoEntry: false })) {
+                    removeUnderCooperativeLock(temporary);
+                }
             }
-            const literal = destination.replace(/'/g, "''");
-            database.exec(`VACUUM INTO '${literal}'`);
-            validateSaveFile(destination, this.gameId);
         }, [path.dirname(destination)]);
     }
 
@@ -885,4 +893,29 @@ export function readSaveGameId(filePath: string): string | null {
 
 function timestampForFileName(): string {
     return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").replace("Z", "");
+}
+
+function syncFile(filePath: string): void {
+    const descriptor = fs.openSync(filePath, "r+");
+    try {
+        fs.fsyncSync(descriptor);
+    } finally {
+        fs.closeSync(descriptor);
+    }
+}
+
+function syncDirectory(directory: string): void {
+    if (process.platform === "win32") {
+        return;
+    }
+    try {
+        const descriptor = fs.openSync(directory, "r");
+        try {
+            fs.fsyncSync(descriptor);
+        } finally {
+            fs.closeSync(descriptor);
+        }
+    } catch {
+        // Directory fsync is a durability enhancement where the platform supports it.
+    }
 }

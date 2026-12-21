@@ -431,6 +431,48 @@ describe("exportTo", () => {
         expect(isBackupOfGame(destination, "@a/b")).toBe(true);
         store.close();
     });
+
+    it("preserves the previous export when VACUUM INTO fails with SQLITE_BUSY", () => {
+        writeSave("@a/b");
+        const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
+        store.open();
+        const destination = path.join(root, "export.nlsave");
+        const previous = Buffer.from("previous export");
+        fs.writeFileSync(destination, previous);
+        const realExec = Database.prototype.exec;
+        vi.spyOn(Database.prototype, "exec").mockImplementation(function (this: Database.Database, sql: string) {
+            if (sql.startsWith("VACUUM INTO")) {
+                throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+            }
+            return realExec.call(this, sql);
+        });
+
+        expect(() => store.exportTo(destination)).toThrowError(expect.objectContaining({ code: "SQLITE_BUSY" }));
+        expect(fs.readFileSync(destination).equals(previous)).toBe(true);
+        expect(fs.readdirSync(root).filter(name => name.includes(".export.tmp"))).toEqual([]);
+        store.close();
+    });
+
+    it("preserves the previous export when replacing it fails", () => {
+        writeSave("@a/b");
+        const store = new SaveStore("@a/b", path.join(root, SaveStore.fileNameFor("@a/b")), backupsDir, "0.0.0-test");
+        store.open();
+        const destination = path.join(root, "export.nlsave");
+        const previous = Buffer.from("previous export");
+        fs.writeFileSync(destination, previous);
+        const realRename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[0]).endsWith(".export.tmp")) {
+                throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+            }
+            return realRename(...args);
+        });
+
+        expect(() => store.exportTo(destination)).toThrowError(expect.objectContaining({ code: "EACCES" }));
+        expect(fs.readFileSync(destination).equals(previous)).toBe(true);
+        expect(fs.readdirSync(root).filter(name => name.includes(".export.tmp"))).toEqual([]);
+        store.close();
+    });
 });
 
 describe("cooperative directory locks", () => {
