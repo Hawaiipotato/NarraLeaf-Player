@@ -4,6 +4,7 @@ import type { GameVersion, LibraryGame, Result } from "@narraleaf/player-launche
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatRelative } from "../format";
+import { useTouchLayout } from "../layout/touch";
 import { Modal } from "../ui/Modal";
 import { Badge, Button, IconButton, InfoField, TEXT, dialogFooterButtonClass } from "../ui/controls";
 import { cn } from "../ui/cn";
@@ -19,6 +20,7 @@ export function GameInfo(props: {
     onChanged: () => void;
 }) {
     const api = getLauncher();
+    const touch = useTouchLayout();
     const { game } = props;
 
     const copy = async (text: string): Promise<void> => {
@@ -77,7 +79,7 @@ export function GameInfo(props: {
                 </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+            <div className={cn("grid gap-x-6 gap-y-4", touch ? "grid-cols-1" : "grid-cols-2")}>
                 <InfoField label={t("info.fields.installedAt")}>{formatDate(game.installedAt)}</InfoField>
                 <InfoField label={t("info.fields.lastPlayed")}>{formatRelative(game.lastPlayedAt)}</InfoField>
                 <InfoField label={t("info.fields.launchCount")}>{tn("info.launches", game.launchCount)}</InfoField>
