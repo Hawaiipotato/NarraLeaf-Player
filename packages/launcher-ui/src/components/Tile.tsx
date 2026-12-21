@@ -239,9 +239,11 @@ function RunningBadge(props: { small: boolean }) {
     if (props.small) {
         return (
             <span
+                role="status"
                 className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[rgb(109_176_148)] ring-2 ring-black/50"
-                aria-label={t("launcher.tile.running")}
-            />
+            >
+                <span className="sr-only">{t("launcher.tile.running")}</span>
+            </span>
         );
     }
     return (

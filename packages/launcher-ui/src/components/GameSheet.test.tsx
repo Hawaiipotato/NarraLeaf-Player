@@ -42,9 +42,9 @@ describe("GameSheet Japanese layout", () => {
             configurable: true,
         });
         const launch: MenuEntry[] = [
-            { kind: "item", label: ja.launcher.menu.start, onSelect: vi.fn() },
-            { kind: "item", label: ja.launcher.menu.quickStart, emphasis: true, onSelect: vi.fn() },
-            { kind: "item", label: ja.launcher.menu.continue, onSelect: vi.fn() },
+            { kind: "item", label: ja.launcher.menu.start, hint: ja.launcher.menu.defaultHint, onSelect: vi.fn() },
+            { kind: "item", label: ja.launcher.menu.quickStart, emphasis: true, hint: ja.launcher.menu.quickStartDetail, onSelect: vi.fn() },
+            { kind: "item", label: ja.launcher.menu.continue, hint: ja.launcher.menu.continueNone, onSelect: vi.fn() },
         ];
         render(<GameSheet game={game} running={false} launch={launch} entries={[]} onClose={vi.fn()} />);
 
@@ -53,5 +53,26 @@ describe("GameSheet Japanese layout", () => {
         expect(label.className).toContain("min-h-9");
         expect(label.className).toContain("leading-tight");
         expect(label.className).not.toContain("truncate");
+
+        const hint = screen.getByText(ja.launcher.menu.continueNone);
+        expect(hint.className).toContain("line-clamp-2");
+        expect(hint.className).not.toContain("truncate");
+    });
+
+    it("keeps the full title and author available on a narrow touch header", () => {
+        Object.defineProperty(window, "launcher", {
+            value: { setBackHandler: vi.fn() },
+            configurable: true,
+        });
+        render(<GameSheet
+            game={{ ...game, title: "とても長いゲームタイトルです", author: "長い作者名", version: "1.0.0-beta.12" }}
+            running
+            launch={[]}
+            entries={[]}
+            onClose={vi.fn()}
+        />);
+        expect(screen.getByText("とても長いゲームタイトルです").className).toContain("break-words");
+        expect(screen.getByText(/長い作者名/).className).toContain("break-words");
+        expect(screen.getByText("Running", { selector: "[class*='border-success']" })).toBeTruthy();
     });
 });

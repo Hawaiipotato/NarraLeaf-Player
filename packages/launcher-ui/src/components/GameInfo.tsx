@@ -70,15 +70,15 @@ export function GameInfo(props: {
                     <GameArt game={game} variant="cover" className="absolute inset-0 [&_span]:text-3xl" />
                 </span>
                 <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-2">
-                        <span className={cn("truncate", TEXT.title)}>{game.title}</span>
+                    <div className="flex min-w-0 items-start gap-2">
+                        <span className={cn("min-w-0 break-words", TEXT.title)}>{game.title}</span>
                         {props.running ? <Badge tone="success">{t("info.running")}</Badge> : null}
                     </div>
-                    <div className={cn("mt-1", TEXT.meta)}>{game.author} · {game.version}</div>
+                    <div className={cn("mt-1 break-words", TEXT.meta)}>{game.author} · {game.version}</div>
                 </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+            <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
                 <InfoField label={t("info.fields.installedAt")}>{formatDate(game.installedAt)}</InfoField>
                 <InfoField label={t("info.fields.lastPlayed")}>{formatRelative(game.lastPlayedAt)}</InfoField>
                 <InfoField label={t("info.fields.launchCount")}>{tn("info.launches", game.launchCount)}</InfoField>

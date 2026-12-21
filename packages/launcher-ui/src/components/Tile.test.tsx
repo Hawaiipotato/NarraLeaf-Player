@@ -94,4 +94,24 @@ describe("Tile menu access", () => {
         renderTile({ touch: false, size: "small" });
         expect(screen.queryByRole("button", { name: t("launcher.tile.moreActions") })).toBeNull();
     });
+
+    it("exposes the small-tile running state to assistive technology", () => {
+        render(
+            <TouchLayoutContext.Provider value>
+                <Tile
+                    game={game}
+                    size="small"
+                    running
+                    launchLabel="Start"
+                    liveTiles={false}
+                    draggable={false}
+                    dragging={false}
+                    dropSide={null}
+                    onLaunch={vi.fn()}
+                    onMenu={vi.fn()}
+                />
+            </TouchLayoutContext.Provider>,
+        );
+        expect(screen.getByRole("status").textContent).toBe(t("launcher.tile.running"));
+    });
 });

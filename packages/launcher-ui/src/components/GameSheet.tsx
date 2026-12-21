@@ -25,11 +25,11 @@ export function GameSheet(props: {
             <div className="flex items-center gap-3 px-4 pb-3 pt-1">
                 <GameArt game={game} variant="icon" className="h-12 w-12 shrink-0 rounded-lg text-xl" />
                 <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-base font-semibold text-fg">{game.title}</span>
+                    <div className="flex min-w-0 items-start gap-2">
+                        <span className="line-clamp-2 min-w-0 break-words text-base font-semibold text-fg">{game.title}</span>
                         {props.running ? <Badge tone="success">{t("launcher.tile.running")}</Badge> : null}
                     </div>
-                    <div className="truncate text-sm text-fg-muted">{game.author} · {game.version}</div>
+                    <div className="break-words text-sm text-fg-muted">{game.author} · {game.version}</div>
                 </div>
             </div>
             <div className="grid grid-cols-3 gap-2 px-4 pb-3">
@@ -50,7 +50,7 @@ export function GameSheet(props: {
                     >
                         {entry.icon}
                         <span className="line-clamp-2 min-h-9 w-full break-words text-center text-sm font-medium leading-tight">{entry.label}</span>
-                        <span className={cn("h-4 w-full truncate text-center text-2xs", entry.emphasis ? "text-on-primary/80" : "text-fg-muted")}>
+                        <span className={cn("line-clamp-2 min-h-8 w-full break-words text-center text-2xs leading-4", entry.emphasis ? "text-on-primary/80" : "text-fg-muted")}>
                             {entry.hint ?? entry.detail ?? ""}
                         </span>
                     </button>
