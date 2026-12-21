@@ -424,6 +424,7 @@ export const ja = {
         saveLocationForbidden: "ゲームフォルダやバックアップフォルダには保存できない",
         saveLocationNotFolder: "既存のフォルダを選ぶ",
         requestFailed: "操作に失敗した",
+        pickerInterrupted: "ファイル選択が中断された。もう一度試すこと",
         onlyLauncher: "ランチャーウィンドウからのみ呼び出せる",
         externalUrl: "開けるのは http、https、mailto のリンクのみ",
         savePathSelf: "セーブをそれ自身にエクスポートできない",

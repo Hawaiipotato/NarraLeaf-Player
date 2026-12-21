@@ -449,6 +449,7 @@ export const en = {
         saveLocationForbidden: "Saves cannot be kept in the games folder or the backups folder.",
         saveLocationNotFolder: "Choose an existing folder.",
         requestFailed: "The operation failed.",
+        pickerInterrupted: "The file picker was interrupted. Please try again.",
         onlyLauncher: "This can only be called from the launcher window.",
         externalUrl: "Only http, https and mailto links can be opened.",
         savePathSelf: "The save file cannot be exported over itself.",
