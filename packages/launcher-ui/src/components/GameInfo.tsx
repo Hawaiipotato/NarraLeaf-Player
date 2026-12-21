@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Copy, FolderOpen, ShieldCheck, ShieldQuestion } from "lucide-react";
-import type { GameVersion, LibraryGame } from "@narraleaf/player-launcher-protocol";
+import type { GameVersion, LibraryGame, Result } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatRelative } from "../format";
+import { useTouchLayout } from "../layout/touch";
 import { Modal } from "../ui/Modal";
 import { Badge, Button, IconButton, InfoField, TEXT, dialogFooterButtonClass } from "../ui/controls";
 import { cn } from "../ui/cn";
@@ -19,6 +20,7 @@ export function GameInfo(props: {
     onChanged: () => void;
 }) {
     const api = getLauncher();
+    const touch = useTouchLayout();
     const { game } = props;
 
     const copy = async (text: string): Promise<void> => {
@@ -27,6 +29,17 @@ export function GameInfo(props: {
             props.notify("success", t("common.copied"));
         } catch {
             props.notify("error", t("common.copyFailed"));
+        }
+    };
+
+    const reveal = async (action: () => Promise<Result<null>>): Promise<void> => {
+        try {
+            const result = await action();
+            if (!result.ok) {
+                props.notify("error", result.error.message);
+            }
+        } catch {
+            props.notify("error", t("errors.requestFailed"));
         }
     };
 
@@ -41,7 +54,7 @@ export function GameInfo(props: {
                         <button
                             type="button"
                             className={cn(dialogFooterButtonClass({ variant: "secondary" }), "mr-auto nl-focus-ring")}
-                            onClick={() => void api.revealGameFolder(game.gameId)}
+                            onClick={() => void reveal(() => api.revealGameFolder(game.gameId))}
                         >
                             <FolderOpen className="h-4 w-4" />
                             {t("info.openFolder")}
@@ -58,20 +71,21 @@ export function GameInfo(props: {
                     <GameArt game={game} variant="cover" className="absolute inset-0 [&_span]:text-3xl" />
                 </span>
                 <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-2">
-                        <span className={cn("truncate", TEXT.title)}>{game.title}</span>
+                    <div className="flex min-w-0 items-start gap-2">
+                        <span className={cn("min-w-0 break-words", TEXT.title)}>{game.title}</span>
                         {props.running ? <Badge tone="success">{t("info.running")}</Badge> : null}
                     </div>
-                    <div className={cn("mt-1", TEXT.meta)}>{game.author} · {game.version}</div>
+                    <div className={cn("mt-1 break-words", TEXT.meta)}>{game.author} · {game.version}</div>
                 </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+            <div className={cn("grid gap-x-6 gap-y-4", touch ? "grid-cols-1" : "grid-cols-2")}>
                 <InfoField label={t("info.fields.installedAt")}>{formatDate(game.installedAt)}</InfoField>
                 <InfoField label={t("info.fields.lastPlayed")}>{formatRelative(game.lastPlayedAt)}</InfoField>
                 <InfoField label={t("info.fields.launchCount")}>{tn("info.launches", game.launchCount)}</InfoField>
                 <InfoField label={t("info.fields.status")}>{props.running ? t("info.running") : t("info.notRunning")}</InfoField>
                 <PathField
+                    touch={touch}
                     label={t("info.fields.gameId")}
                     value={game.gameId}
                     action={
@@ -80,15 +94,16 @@ export function GameInfo(props: {
                         </IconButton>
                     }
                 />
-                <SignatureField game={game} onCopy={text => void copy(text)} />
-                <PathField label={t("info.fields.installDir")} value={game.installDir} />
+                <SignatureField touch={touch} game={game} onCopy={text => void copy(text)} />
+                <PathField touch={touch} label={t("info.fields.installDir")} value={game.installDir} />
                 <PathField
+                    touch={touch}
                     label={t("info.fields.saveFile")}
                     value={game.saveFilePath}
                     action={props.canReveal ? (
                         <IconButton
                             size="sm"
-                            onClick={() => void api.revealSave(game.gameId)}
+                            onClick={() => void reveal(() => api.revealSave(game.gameId))}
                             aria-label={t("info.reveal")}
                             data-tip={t("info.reveal")}
                         >
@@ -114,6 +129,7 @@ function VersionsSection(props: {
     onChanged: () => void;
 }) {
     const api = getLauncher();
+    const touch = useTouchLayout();
     const [versions, setVersions] = useState<GameVersion[] | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
     const supported = typeof api.listGameVersions === "function";
@@ -176,8 +192,9 @@ function VersionsSection(props: {
                             <Badge tone="success">{t("info.versionActive")}</Badge>
                         ) : (
                             <Button
-                                size="sm"
+                                size={touch ? "lg" : "sm"}
                                 variant="secondary"
+                                className={touch ? "min-h-12" : undefined}
                                 disabled={props.running || busy !== null}
                                 onClick={() => void activate(version)}
                             >
@@ -196,11 +213,11 @@ function VersionsSection(props: {
  * publisher lists, so it is shown in full and copyable; an unsigned package says plainly that its
  * origin cannot be checked rather than looking like an error.
  */
-function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => void }) {
+function SignatureField(props: { touch: boolean; game: LibraryGame; onCopy: (text: string) => void }) {
     const signer = props.game.signer;
     if (!signer) {
         return (
-            <div className="col-span-2 min-w-0">
+            <div className={cn("min-w-0", props.touch ? "col-span-1" : "col-span-2")}>
                 <div className={cn("mb-1", TEXT.label)}>{t("info.fields.signature")}</div>
                 <div className={cn("flex items-center gap-1.5", TEXT.item)}>
                     <ShieldQuestion className="h-4 w-4 shrink-0 text-fg-subtle" />
@@ -211,7 +228,7 @@ function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => vo
         );
     }
     return (
-        <div className="col-span-2 min-w-0">
+        <div className={cn("min-w-0", props.touch ? "col-span-1" : "col-span-2")}>
             <div className={cn("mb-1 flex items-center gap-1.5", TEXT.label)}>
                 {t("info.fields.signature")}
                 <span className="inline-flex items-center gap-1 text-success">
@@ -238,9 +255,9 @@ function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => vo
 }
 
 /** A full-width value that is a path or an identifier: monospace, selectable, with one action beside it. */
-function PathField(props: { label: string; value: string; action?: ReactNode }) {
+function PathField(props: { touch: boolean; label: string; value: string; action?: ReactNode }) {
     return (
-        <div className="col-span-2 min-w-0">
+        <div className={cn("min-w-0", props.touch ? "col-span-1" : "col-span-2")}>
             <div className={cn("mb-1", TEXT.label)}>{props.label}</div>
             <div className="flex items-start gap-2">
                 {/* Padding lives on the wrapper: a clamped box paints the next line into its own

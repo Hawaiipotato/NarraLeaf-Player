@@ -48,6 +48,8 @@ export default {
                 },
                 binding: "rgb(var(--nl-binding) / <alpha-value>)",
                 danger: "rgb(var(--nl-danger) / <alpha-value>)",
+                "danger-solid": "rgb(var(--nl-danger-solid) / <alpha-value>)",
+                "on-danger": "rgb(var(--nl-on-danger) / <alpha-value>)",
                 success: "rgb(var(--nl-success) / <alpha-value>)",
                 warning: "rgb(var(--nl-warning) / <alpha-value>)",
             },

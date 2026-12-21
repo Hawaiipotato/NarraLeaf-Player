@@ -16,8 +16,9 @@ const ipc = vi.hoisted(() => ({
     sender: 1, origin: "", loseReply: false,
 }));
 vi.mock("electron", () => ({
-    app: { getPath: () => os.tmpdir(), setName: vi.fn(), requestSingleInstanceLock: () => false,
-        quit: vi.fn(), setAppUserModelId: vi.fn() },
+    app: { getPath: () => os.tmpdir(), setPath: vi.fn(), setName: vi.fn(), requestSingleInstanceLock: () => false,
+        quit: vi.fn(), exit: vi.fn(), setAppUserModelId: vi.fn() },
+    dialog: { showErrorBox: vi.fn() },
     protocol: { registerSchemesAsPrivileged: vi.fn() },
     ipcMain: { on: vi.fn(), handle: (key: string, fn: (...args: unknown[]) => unknown) => ipc.handlers.set(key, fn) },
     ipcRenderer: {

@@ -164,6 +164,45 @@ class GameLibraryTest {
     }
 
     @Test
+    fun `refuses a same-key package whose manifest changes while the prompt is open`() {
+        val key = TestKeys.generate()
+        install(pkg(TestPackages.manifest(version = "1.0.0", title = "Approved Game"), signWith = key))
+        val file = pkg(TestPackages.manifest(version = "2.0.0", title = "Approved Game"), signWith = key)
+        val replacement = pkg(TestPackages.manifest(version = "2.0.0", title = "Swapped Game"), signWith = key)
+        val swapping = object : InstallPrompts {
+            override fun confirmReplace(existing: InstallGameFacts, incoming: InstallGameFacts, conflict: Boolean, signature: SignatureChange): Boolean {
+                replacement.copyTo(file, overwrite = true)
+                return true
+            }
+            override fun confirmPublisher(incoming: InstallGameFacts, publisher: String, knownTitle: String, knownFingerprint: String) = true
+        }
+        val report = install(file, swapping) as InstallReport.Failed
+        assertEquals("invalid_argument", report.error.code)
+        assertEquals("1.0.0", library.get("@mewbaka/game")!!.manifest.version)
+        assertEquals("Approved Game", library.get("@mewbaka/game")!!.manifest.title)
+        assertTrue(File(root, "games/mewbaka__game/versions").listFiles()!!.none { it.name.startsWith(".staging-") })
+    }
+
+    @Test
+    fun `refuses a same-key package whose body changes while the prompt is open`() {
+        val key = TestKeys.generate()
+        val manifest = TestPackages.manifest(version = "2.0.0")
+        install(pkg(TestPackages.manifest(version = "1.0.0"), signWith = key))
+        val file = pkg(manifest, signWith = key)
+        val replacement = pkg(manifest, signWith = key, extra = mapOf("renderer.js" to "tampered body".toByteArray()))
+        val swapping = object : InstallPrompts {
+            override fun confirmReplace(existing: InstallGameFacts, incoming: InstallGameFacts, conflict: Boolean, signature: SignatureChange): Boolean {
+                replacement.copyTo(file, overwrite = true)
+                return true
+            }
+            override fun confirmPublisher(incoming: InstallGameFacts, publisher: String, knownTitle: String, knownFingerprint: String) = true
+        }
+        val report = install(file, swapping) as InstallReport.Failed
+        assertEquals("invalid_argument", report.error.code)
+        assertEquals("1.0.0", library.get("@mewbaka/game")!!.manifest.version)
+    }
+
+    @Test
     fun `cleans up old versions, serves icons from inside the install and removes games`() {
         install(pkg(TestPackages.manifest(icons = mapOf("tile" to "assets/tile.png", "wide" to "assets/missing.png")), extra = mapOf("assets/tile.png" to byteArrayOf(1, 2, 3))))
         install(pkg(TestPackages.manifest(version = "2.0.0", icons = mapOf("tile" to "assets/tile.png")), extra = mapOf("assets/tile.png" to byteArrayOf(4))))
@@ -197,6 +236,17 @@ class GameLibraryTest {
         assertEquals("invalid_argument", report.error.code)
         assertEquals(listOf("@mewbaka/game"), library.list().map { it.gameId })
         assertEquals("1.0.0", library.get("@mewbaka/game")!!.manifest.version)
+    }
+
+    @Test
+    fun `auto-launches only a single successful external package`() {
+        val installed = InstallReport.Installed("one.nlgame", "@mewbaka/game", "Game", "1.0.0", "installed")
+        val failed = InstallReport.Failed("two.nlgame", LauncherError("invalid_argument", "bad"))
+        assertEquals("@mewbaka/game", GameLibrary.autoLaunchTarget(listOf(installed)))
+        assertNull(GameLibrary.autoLaunchTarget(listOf(installed, installed)))
+        assertNull(GameLibrary.autoLaunchTarget(listOf(installed, failed)))
+        assertNull(GameLibrary.autoLaunchTarget(listOf(failed)))
+        assertNull(GameLibrary.autoLaunchTarget(emptyList()))
     }
 
     @Test

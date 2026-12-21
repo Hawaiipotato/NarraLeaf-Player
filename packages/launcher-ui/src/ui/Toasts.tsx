@@ -32,6 +32,7 @@ const ICON = {
  */
 export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => void; placement?: "corner" | "bottom" | "aboveFab" }) {
     const placement = props.placement ?? "corner";
+    const touch = placement !== "corner";
     return (
         <div
             className={cn(
@@ -43,14 +44,14 @@ export function Toasts(props: { items: ToastItem[]; onDismiss: (id: number) => v
             aria-live="polite"
         >
             {props.items.slice(0, placement === "corner" ? 5 : 1).map(item => (
-                <Toast key={item.id} item={item} onDismiss={props.onDismiss} placement={placement} />
+                <Toast key={item.id} item={item} onDismiss={props.onDismiss} placement={placement} touch={touch} />
             ))}
         </div>
     );
 }
 
-function Toast({ item, onDismiss, placement }: {
-    item: ToastItem; onDismiss: (id: number) => void; placement: "corner" | "bottom" | "aboveFab";
+function Toast({ item, onDismiss, placement, touch }: {
+    item: ToastItem; onDismiss: (id: number) => void; placement: "corner" | "bottom" | "aboveFab"; touch: boolean;
 }) {
     useEffect(() => {
         const timer = window.setTimeout(() => onDismiss(item.id), item.kind === "error" ? 7_000 : 4_500);
@@ -81,7 +82,10 @@ function Toast({ item, onDismiss, placement }: {
             </div>
             <button
                 type="button"
-                className="nl-focus-ring -mr-1 -mt-1 grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg"
+                className={cn(
+                    "nl-focus-ring grid shrink-0 cursor-default place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-fg",
+                    touch ? "-my-2 -mr-2 h-12 w-12" : "-mr-1 -mt-1 h-6 w-6",
+                )}
                 onClick={() => onDismiss(item.id)}
                 aria-label={t("common.close")}
                 data-tip={t("common.close")}

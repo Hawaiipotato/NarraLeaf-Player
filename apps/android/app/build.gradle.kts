@@ -7,6 +7,15 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+val releaseKeystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+val releaseSigningEnabled = releaseKeystorePath != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
 android {
     namespace = "cn.mewbaka.narraleaf.player"
     compileSdk = 36
@@ -15,8 +24,8 @@ android {
         applicationId = "cn.mewbaka.narraleaf.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -35,9 +44,23 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    signingConfigs {
+        if (releaseSigningEnabled) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseSigningEnabled) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -107,8 +130,43 @@ val copyLauncherAssets = tasks.register<CopyLauncherAssets>("copyLauncherAssets"
     outputDir.set(layout.buildDirectory.dir("generated/launcherAssets"))
 }
 
+/**
+ * MPL-2.0 source availability and third-party attributions are shipped as APK assets. They are
+ * generated from the repository root so a package build cannot silently omit them.
+ */
+abstract class CopyReleaseDocuments : DefaultTask() {
+    @get:InputFiles
+    abstract val documents: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        val missing = documents.files.filterNot { it.isFile }
+        check(missing.isEmpty()) {
+            "Release documents are missing: ${missing.joinToString { it.path }}"
+        }
+        files.sync {
+            into(outputDir)
+            from(documents) { into("licenses") }
+        }
+    }
+}
+
+val copyReleaseDocuments = tasks.register<CopyReleaseDocuments>("copyReleaseDocuments") {
+    documents.from(repositoryRoot.resolve("LICENSE"))
+    documents.from(repositoryRoot.resolve("THIRD_PARTY_NOTICES.md"))
+    documents.from(repositoryRoot.resolve("SOURCE_CODE.md"))
+    outputDir.set(layout.buildDirectory.dir("generated/releaseDocuments"))
+}
+
 androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(copyLauncherAssets, CopyLauncherAssets::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(copyReleaseDocuments, CopyReleaseDocuments::outputDir)
     }
 }

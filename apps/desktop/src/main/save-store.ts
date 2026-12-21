@@ -29,8 +29,9 @@ import { SaveStoreError, saveError, restrictedStatus, storeError, type RecoveryF
 export { SaveImportUnavailableError, SaveStoreError, type SaveStoreErrorCode } from "./save-errors";
 import { columns, extraColumns, tables, type Table } from "./save-schema";
 import { inspectSave, currentIdentity, readSlot, readPersistence } from "./save-manifest";
-import { migrationLinkNotice } from "./i18n";
+import { migrationLinkNotice, t } from "./i18n";
 import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
+import { withDirectoryLocks } from "./directory-lock";
 
 /**
  * One `.nlsave` file: saves, screenshots and persistence for one gameId.
@@ -40,6 +41,11 @@ import { backupsDirFor, isDirectoryAvailable } from "./save-paths";
  * WAL: the platform file browsers on iOS expose `Documents/Saves`, and a player who copies the
  * `.nlsave` away must not silently leave the last few autosaves behind in `-wal` sidecars.
  */
+
+function unwritableLock(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return code === "EACCES" || code === "EPERM" || code === "EROFS";
+}
 
 export type SaveSummary = {
     count: number;
@@ -121,6 +127,7 @@ export class SaveStore {
         private readonly committed: () => void = () => {},
         private readonly checkGroup: (observe: boolean) => void = () => {},
         private readonly openElsewhere: (id: string) => boolean = () => false,
+        private readonly checkLocation: () => void = () => {},
     ) {
         this.rootId = objectKey(path.dirname(filePath), true);
         this.rootGeneration = generation();
@@ -158,6 +165,39 @@ export class SaveStore {
         };
     }
 
+    private withStoreLocks<T>(extraDirectories: readonly string[], fn: () => T, includeBackups = true): T {
+        this.checkLocation?.();
+        const directories = [...new Set([
+            path.dirname(this.filePath),
+            ...(includeBackups ? [this.backupsDir] : []),
+            ...extraDirectories,
+        ].map(directory => path.resolve(directory)))]
+            .filter(directory => entry(directory)?.isDirectory());
+        const run = () => {
+            this.checkLocation?.();
+            return fn();
+        };
+        const lock = (targets: readonly string[]) => targets.length ? withDirectoryLocks(targets, run) : run();
+        try {
+            try {
+                return lock(directories);
+            } catch (error) {
+                // A read-only directory cannot hold a lock file, but no cooperative writer can
+                // mutate it either. Let the real filesystem operation surface the EACCES instead
+                // of reporting a lock failure before the write is attempted.
+                if (!unwritableLock(error)) throw error;
+                const writable = directories.filter(directory => {
+                    try { fs.accessSync(directory, fs.constants.W_OK); return true; } catch { return false; }
+                });
+                if (writable.length === directories.length) throw error;
+                return lock(writable);
+            }
+        } catch (error) {
+            if (error instanceof SaveStoreError || (error as { name?: string })?.name === "DirectoryLockedError") throw error;
+            throw storeError(error, this.filePath);
+        }
+    }
+
     static fileNameFor(gameId: string): string {
         const [publisher = "", game = ""] = gameId.replace(/^@/, "").split("/");
         return `${publisher}__${game}${SAVE_FILE_EXTENSION}`;
@@ -170,16 +210,38 @@ export class SaveStore {
 
     private mutate<T>(write: (database: Database.Database) => T, allowCreate = true,
         target?: WriteTarget & { operationId: string }): T {
-        if (!target) return this.applyMutation(write, allowCreate);
-        const installation = this.installedVersion;
-        if (!installation) conflict();
-        requireOperationId(target.operationId);
+        // Reject an ineligible write before acquiring a directory lock. Creating and removing
+        // the lock file would otherwise change the directory's mtime even though no save changed.
+        this.checkLocation?.();
         try {
-            return this.operations.requests.exclusive(this.gameId, () =>
-                this.applyMutation(write, allowCreate, { ...target, gameId: this.gameId, installation }));
+            if (!entry(this.operations.directory) && entry(`${this.operations.directory}.locks`)) {
+                throw new SaveStoreError("save_read_failed");
+            }
+            if (!target) {
+                if (!this.hasSource(false) && !allowCreate) throw new SaveStoreError("save_changed");
+            } else {
+                const installation = this.installedVersion;
+                if (!installation) conflict();
+                requireOperationId(target.operationId);
+                this.hasSource(false);
+            }
         } catch (error) {
             throw storeError(error, this.filePath);
         }
+        // Live-file mutations do not touch the backups directory. Keeping its lock file out of
+        // ordinary saves avoids changing backup directory metadata on every autosave.
+        return this.withStoreLocks([], () => {
+            try {
+                if (!target) return this.applyMutation(write, allowCreate);
+                const installation = this.installedVersion;
+                if (!installation) conflict();
+                requireOperationId(target.operationId);
+                return this.operations.requests.exclusive(this.gameId, () =>
+                    this.applyMutation(write, allowCreate, { ...target, gameId: this.gameId, installation }));
+            } catch (error) {
+                throw storeError(error, this.filePath);
+            }
+        }, false);
     }
 
     private applyMutation<T>(write: (database: Database.Database) => T, allowCreate: boolean,
@@ -393,6 +455,10 @@ export class SaveStore {
 
     /** A consistent copy of the whole file, usable while the game is running. */
     exportTo(destination: string): void {
+        this.withStoreLocks([path.dirname(destination)], () => this.exportToLocked(destination), false);
+    }
+
+    private exportToLocked(destination: string): void {
         const parent = fs.realpathSync(path.dirname(destination));
         const root = fs.realpathSync(path.dirname(this.filePath));
         const name = path.basename(destination).normalize("NFC").toLowerCase();
@@ -474,22 +540,95 @@ export class SaveStore {
             incoming, current,
             confirm: () => {
                 consume();
-                try {
+                return this.withStoreLocks([], () => this.operations.requests.exclusive(this.gameId, () => {
                     recheck();
-                    return this.operations.requests.exclusive(this.gameId, () => {
-                        this.close();
-                        recheck();
-                        return this.publishImport(version, incoming, current, recheck);
-                    });
-                } catch (error) {
-                    throw storeError(error, this.filePath);
-                }
+                    this.close();
+                    recheck();
+                    return this.publishImport(version, incoming, current, recheck);
+                }));
             },
         };
     }
 
     importFrom(source: string): SaveSummary {
         return this.prepareImport(source).confirm();
+    }
+
+    /** Explicit recovery path used by the registry when the current live save is unreadable. */
+    recoverImportFrom(source: string): SaveSummary {
+        return this.withStoreLocks([], () => this.shouldRecoverCorruptLive()
+            ? this.recoverCorruptImport(source)
+            : this.importFrom(source));
+    }
+
+    private shouldRecoverCorruptLive(): boolean {
+        const stat = entry(this.filePath);
+        if (!stat) return false;
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size === 0) return true;
+        try {
+            validateCurrent(this.filePath, this.gameId, false);
+            return false;
+        } catch (error) {
+            return storeError(error, this.filePath).code === "corrupt";
+        }
+    }
+
+    private recoveryVersion(): SaveVersion {
+        if (this.generation() !== this.rootGeneration || this.state.lifecycle !== this.lifecycle
+            || this.installation() !== this.installedVersion) conflict();
+        const root = path.dirname(this.filePath);
+        if (objectKey(root, true) !== this.rootId) conflict();
+        const stat = entry(this.filePath);
+        return {
+            gameId: this.gameId, installation: this.installation(), lifecycle: this.state.lifecycle,
+            root, rootId: this.rootId, rootGeneration: this.rootGeneration, main: this.filePath,
+            fileId: stat?.isFile() && stat.nlink === 1 ? fileId(this.filePath) : null, commits: this.state.commits,
+        };
+    }
+
+    /** Direct import is also a recovery path for a damaged live file; the dialog path stays strict. */
+    private recoverCorruptImport(source: string): SaveSummary {
+        const version = this.recoveryVersion();
+        this.checkImport(source, version);
+        const incoming = inspectImport(source, this.gameId, true);
+        const root = path.dirname(this.filePath);
+        const staging = path.join(root, `.import-${randomUUID()}.tmp`);
+        let copied = false;
+        let quarantined: string | null = null;
+        try {
+            fs.copyFileSync(source, staging, fs.constants.COPYFILE_EXCL);
+            copied = true;
+            const candidate = inspectImport(staging, this.gameId, true);
+            verifyImportFile(incoming);
+            verifyImportFile(candidate);
+            fs.mkdirSync(this.backupsDir, { recursive: true });
+            const stamp = new Date().toISOString().slice(0, -1).replace("T", "_").replace(/[:.]/g, "-");
+            quarantined = path.join(this.backupsDir,
+                `${path.parse(this.filePath).name}-corrupt-${stamp}-${randomUUID().slice(0, 6)}${SAVE_FILE_EXTENSION}`);
+            fs.renameSync(this.filePath, quarantined);
+            try {
+                fs.renameSync(staging, this.filePath);
+                copied = false;
+            } catch (error) {
+                fs.renameSync(quarantined, this.filePath);
+                quarantined = null;
+                throw error;
+            }
+            this.state.commits++;
+            this.committed();
+            return validateCurrent(this.filePath, this.gameId);
+        } catch (error) {
+            if (quarantined && entry(quarantined) && !entry(this.filePath)) {
+                try { fs.renameSync(quarantined, this.filePath); quarantined = null; } catch { /* retain both */ }
+            }
+            const failure = storeError(error, this.filePath);
+            if (!(error instanceof SaveStoreError) && error instanceof Error) failure.message = error.message;
+            throw failure;
+        } finally {
+            if (copied && entry(staging)) {
+                try { fs.unlinkSync(staging); } catch { /* retain for recovery */ }
+            }
+        }
     }
 
     private checkImport(source: string, version: SaveVersion, candidate?: string) {
@@ -656,6 +795,9 @@ export class SaveStore {
                 ...leftovers.map(name => path.join(directory, name))], this.gameId, new Map(pending.map(op => [op.target, op])));
         }
         this.checkGroup(observe);
+        if (stat?.isFile() && stat.nlink === 1 && stat.size === 0) {
+            throw new SaveStoreError("save_corrupt", [this.filePath]);
+        }
         if ((stat && (!stat.isFile() || stat.nlink !== 1 || !stat.size))
             || (this.database && (!stat || this.boundId !== fileId(this.filePath)))) throw recoveryConflict([this.filePath], this.gameId);
         if (stat && !this.database) {
@@ -667,6 +809,9 @@ export class SaveStore {
 
     private readExisting<T>(empty: T, read: (database: Database.Database) => T,
         mode: "game" | "diagnostics" | "managed" = "managed"): T {
+        // Directory locks create and remove a lock file, which mutates directory metadata and
+        // makes read-only inspection observable. Reads use SQLite's own locking instead.
+        this.checkLocation?.();
         try {
             if (!this.hasSource(mode !== "game")) return empty;
             const database = this.database ?? new Database(this.filePath, { readonly: true, fileMustExist: true });
@@ -1094,16 +1239,33 @@ export class SaveStoreRegistry {
     private interrupted: SaveStoreError | undefined;
     private readonly active = new Set<string>();
 
+    private readonly resolveDirectory: (() => string | undefined) | undefined;
+
     constructor(
         savesDir: string,
         private readonly playerVersion: string,
-        operationDirectory = path.join(savesDir, ".save-operations"),
+        operationDirectoryOrResolver: string | (() => string | undefined) = path.join(savesDir, ".save-operations"),
         private readonly installed: (gameId: string) => string | null = () => null,
         private readonly checkSetting?: (root: string) => void,
+        resolveDirectory?: () => string | undefined,
     ) {
         this.savesDir = savesDir;
-        this.operations = new SaveOperations(operationDirectory);
+        if (typeof operationDirectoryOrResolver === "function") {
+            this.resolveDirectory = operationDirectoryOrResolver;
+            this.operations = new SaveOperations(path.join(savesDir, ".save-operations"));
+        } else {
+            this.operations = new SaveOperations(operationDirectoryOrResolver);
+            this.resolveDirectory = resolveDirectory;
+        }
         this.scanRecovery();
+    }
+
+    confirmDirectory(): boolean {
+        if (!this.resolveDirectory) return true;
+        const directory = this.resolveDirectory();
+        if (directory === undefined) return false;
+        if (directory !== this.savesDir) this.bindDirectory(directory);
+        return true;
     }
 
     assertInstalled(scope: WriteScope) {
@@ -1327,10 +1489,17 @@ export class SaveStoreRegistry {
     private scanRecovery(target?: string): void {
         this.interrupted = undefined;
         const roots = target ? [this.directory, target] : [this.directory];
+        let copies: string[];
+        let pending: SaveOperation[];
         try {
-            const copies = this.operations.interruptedCopies().filter(file => roots.some(root => within(file, root)));
-            const pending = this.operations.pending().filter(op => roots.some(root => within(op.target, root)
+            copies = this.operations.interruptedCopies().filter(file => roots.some(root => within(file, root)));
+            pending = this.operations.pending().filter(op => roots.some(root => within(op.target, root)
                 || ((op.kind === "candidate" || op.kind === "backup") && within(op.version.main, root))));
+        } catch (error) {
+            this.interrupted = error instanceof SaveStoreError ? error : recoveryConflict([this.operations.directory]);
+            return;
+        }
+        try {
             for (const root of roots) {
                 const reviewed = this.operations.retained(root, true);
                 const registered = this.operations.retained(root);
@@ -1376,7 +1545,8 @@ export class SaveStoreRegistry {
                     new Map(group.map(op => [op.target, op])));
             } else if (copies.length) this.interrupted = recoveryConflict(copies);
         } catch (error) {
-            this.interrupted = error instanceof SaveStoreError ? error : recoveryConflict([this.operations.directory]);
+            if (error instanceof SaveStoreError) this.interrupted = error;
+            else throw error;
         }
     }
 
@@ -1510,12 +1680,12 @@ export class SaveStoreRegistry {
      * set of saves.
      */
     isAvailable(): boolean {
-        return isDirectoryAvailable(this.savesDir);
+        return this.confirmDirectory() && isDirectoryAvailable(this.savesDir);
     }
 
     /** Points at another directory. Closes every open file first; callers move the files. */
-    setDirectory(savesDir: string): void {
-        this.checkRelocation(savesDir);
+    setDirectory(savesDir: string, duringRelocation = false): void {
+        if (!duringRelocation) this.checkRelocation(savesDir);
         this.bindDirectory(savesDir);
     }
 
@@ -1535,15 +1705,8 @@ export class SaveStoreRegistry {
         return fs.existsSync(this.filePathFor(gameId));
     }
 
-    get(gameId: string): SaveStore {
-        const existing = this.stores.get(gameId);
-        if (existing) {
-            return existing;
-        }
-        if (!this.isAvailable()) {
-            throw new SaveStoreError("save_location_unavailable", [this.directory]);
-        }
-        const store = new SaveStore(
+    private createStore(gameId: string): SaveStore {
+        return new SaveStore(
             gameId,
             this.filePathFor(gameId),
             this.backupsDirectory,
@@ -1555,9 +1718,43 @@ export class SaveStoreRegistry {
             () => { this.activity++; },
             observe => this.checkRetained(gameId, observe),
             id => Array.from(this.stores.values()).some(store => store.isOpen() && fileId(store.filePath) === id),
+            () => {
+                if (!this.confirmDirectory()) throw new Error(t("errors.savesPaused"));
+            },
         );
+    }
+
+    get(gameId: string): SaveStore {
+        if (!this.confirmDirectory()) throw new Error(t("errors.savesPaused"));
+        const existing = this.stores.get(gameId);
+        if (existing) {
+            return existing;
+        }
+        if (!this.isAvailable()) {
+            throw new SaveStoreError("save_location_unavailable", [this.directory]);
+        }
+        const store = this.createStore(gameId);
         this.stores.set(gameId, store);
         return store;
+    }
+
+    importFrom(gameId: string, source: string): SaveSummary {
+        if (!isValidGameId(gameId)) conflict();
+        if (!this.confirmDirectory()) throw new SaveStoreError("save_location_unavailable", [this.savesDir]);
+        if (!this.isAvailable()) throw new SaveStoreError("save_location_unavailable", [this.directory]);
+        const store = this.stores.get(gameId) ?? this.createStore(gameId);
+        let recovery = false;
+        const stat = entry(store.filePath);
+        if (stat) {
+            if (!stat.isFile() || stat.nlink !== 1 || stat.size === 0) recovery = true;
+            else {
+                try { validateCurrent(store.filePath, gameId, false); }
+                catch (error) { recovery = storeError(error, store.filePath).code === "corrupt"; }
+            }
+        }
+        const summary = recovery ? store.recoverImportFrom(source) : store.importFrom(source);
+        this.stores.set(gameId, store);
+        return summary;
     }
 
     /** A summary without creating a file for a game that has never saved. */

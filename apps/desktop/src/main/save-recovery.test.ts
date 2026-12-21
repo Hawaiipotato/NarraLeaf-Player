@@ -24,8 +24,8 @@ const ipc = vi.hoisted(() => ({
     outbound: [] as unknown[],
 }));
 vi.mock("electron", () => ({
-    app: { getPath: () => os.tmpdir(), setName: vi.fn(), requestSingleInstanceLock: () => false,
-        quit: vi.fn(), setAppUserModelId: vi.fn() },
+    app: { getPath: () => os.tmpdir(), setPath: vi.fn(), setName: vi.fn(), requestSingleInstanceLock: () => false,
+        quit: vi.fn(), exit: vi.fn(), setAppUserModelId: vi.fn() },
     BrowserWindow: class {
         webContents = { id: 23, on: vi.fn(), setWindowOpenHandler: vi.fn() };
         setMenu = vi.fn();
@@ -34,7 +34,7 @@ vi.mock("electron", () => ({
         loadURL = vi.fn();
     },
     protocol: { registerSchemesAsPrivileged: vi.fn() },
-    dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
+    dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn(), showErrorBox: vi.fn() },
     ipcMain: { on: vi.fn(), handle: (key: string, fn: (...args: unknown[]) => unknown) => ipc.handlers.set(key, fn) },
     ipcRenderer: {
         sendSync: () => ({ protocol: 1, capabilities: [], launchOptions: {} }),
@@ -61,7 +61,8 @@ const recordLaunch = vi.fn();
 const mount = vi.fn();
 
 beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-recovery-"));
+    // /var is a symlink to /private/var on macOS; the settings review requires canonical paths.
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "launcher-recovery-")));
     const saves = path.join(root, "saves");
     fs.mkdirSync(saves);
     registry = new SaveStoreRegistry(saves, "test", path.join(root, "private"));

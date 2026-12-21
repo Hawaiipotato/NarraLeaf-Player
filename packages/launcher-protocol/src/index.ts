@@ -241,6 +241,8 @@ export type LibraryGame = {
     /** Current inspection, when supplied by the snapshot owner. Counts alone cannot establish absence. */
     saveStatus?: SaveStatus;
     saveCount: number;
+    /** A live save exists but cannot be read; the library must offer recovery instead of 0 saves. */
+    saveHealth?: "ok" | "corrupt";
     latestSaveAt: string | null;
     latestSaveId: string | null;
     /**
@@ -317,7 +319,17 @@ export type LauncherSnapshot = {
     /** Already normalized against `games`: every installed game appears exactly once. */
     layout: LibraryLayout;
     runningGameIds: string[];
+    /**
+     * Host recovery messages that must be shown once after startup. Android uses this for a
+     * damaged launcher-settings file preserved as `.corrupt-*`; desktop shows a native dialog.
+     */
+    notices?: LauncherNotice[];
     features: LauncherFeatures;
+};
+
+export type LauncherNotice = {
+    kind: "info" | "warning" | "error";
+    message: string;
 };
 
 export type InstallAction = "installed" | "updated" | "reinstalled" | "unchanged";

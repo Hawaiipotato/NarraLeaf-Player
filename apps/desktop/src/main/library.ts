@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
     extractPlayerPackage,
     readPlayerPackage,
@@ -85,6 +85,12 @@ const VERSION_RETENTION = 5;
 export type SignatureChange = "same" | "added" | "changed" | "removed" | "none";
 
 export type InstallGameFacts = { title: string; author: string; version: string };
+
+type PackageSnapshot = {
+    directory: string;
+    path: string;
+    sha256: string;
+};
 
 export type InstalledGame = {
     gameId: string;
@@ -182,9 +188,54 @@ export class GameLibrary {
                 error: { code: "invalid_argument", message: t("errors.choosePackage") },
             };
         }
+        let snapshot: PackageSnapshot;
+        try {
+            snapshot = await this.preparePackageSnapshot(file);
+        } catch (error) {
+            return { ok: false, file, error: toLauncherError(error, t("errors.readPackage")) };
+        }
+        try {
+            return await this.installSnapshot(file, snapshot, prompts);
+        } finally {
+            fs.rmSync(snapshot.directory, { recursive: true, force: true });
+        }
+    }
+
+    /**
+     * Copy the package before showing any prompt. The private copy is what gets read, judged by
+     * the player and extracted, so the bytes cannot change between those steps. The original path
+     * is hashed again after the prompt to make a swap visible instead of silently installing the
+     * approved copy under a changed source file.
+     */
+    private async preparePackageSnapshot(file: string): Promise<PackageSnapshot> {
+        const sourceDigest = await fileDigest(file);
+        const directory = fs.mkdtempSync(path.join(this.paths.dataDir, ".package-"));
+        const snapshotPath = path.join(directory, `package${PLAYER_PACKAGE_EXTENSION}`);
+        try {
+            fs.copyFileSync(
+                file,
+                snapshotPath,
+                fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
+            );
+            const snapshotDigest = await fileDigest(snapshotPath);
+            if (snapshotDigest !== sourceDigest) {
+                throw packageChangedError();
+            }
+            return { directory, path: snapshotPath, sha256: snapshotDigest };
+        } catch (error) {
+            fs.rmSync(directory, { recursive: true, force: true });
+            throw error;
+        }
+    }
+
+    private async installSnapshot(
+        file: string,
+        snapshot: PackageSnapshot,
+        prompts: InstallPrompts,
+    ): Promise<InstallReport> {
         let read: PlayerPackageReadResult;
         try {
-            read = await readPlayerPackage(file);
+            read = await readPlayerPackage(snapshot.path);
         } catch (error) {
             return { ok: false, file, error: toLauncherError(error, t("errors.readPackage")) };
         }
@@ -253,20 +304,31 @@ export class GameLibrary {
             }
         }
 
+        const confirmedDigest = await fileDigest(file).catch(() => null);
+        if (confirmedDigest !== snapshot.sha256) {
+            return {
+                ok: false,
+                file,
+                error: toLauncherError(packageChangedError(), t("errors.installFailed")),
+            };
+        }
+
         const versionsDir = path.join(gameDir, "versions");
         const installId = uniqueInstallId(read.manifest.version);
         const finalDir = path.join(versionsDir, installId);
         const stagingDir = path.join(versionsDir, `.staging-${randomUUID()}`);
         try {
             fs.mkdirSync(versionsDir, { recursive: true });
-            const extracted = await extractPlayerPackage(file, stagingDir, { verify: true });
+            const extracted = await extractPlayerPackage(snapshot.path, stagingDir, { verify: true });
             // The prompts above judged the package `readPlayerPackage` saw; a file replaced while a
-            // dialog was open must not install under that judgement. The whole identity is compared,
-            // not just the key: a publisher's own key signs every game it publishes, so a key match
-            // alone would let one of its packages replace another after the player said yes.
+            // dialog was open must not install under that judgement. The snapshot closes the
+            // extraction-time race, and this final comparison keeps future format readers honest.
             if (extracted.gameId !== read.manifest.gameId
-                || (extracted.signer?.publicKey ?? null) !== (signer?.publicKey ?? null)) {
-                throw new PackageError("bad_signature", "The package changed during installation");
+                || extracted.gameId !== read.index.gameId
+                || (extracted.signer?.publicKey ?? null) !== (signer?.publicKey ?? null)
+                || extracted.extractedCount !== read.index.files.length
+                || extracted.extractedBytes !== read.bodyLength) {
+                throw packageChangedError();
             }
             fs.renameSync(stagingDir, finalDir);
         } catch (error) {
@@ -514,12 +576,18 @@ export class GameLibrary {
     }
 
     private read(gameDir: string): InstalledGame | null {
-        let current: CurrentInstall;
+        const currentPath = path.join(gameDir, "current.json");
         try {
-            current = parseCurrentInstall(fs.readFileSync(path.join(gameDir, "current.json"), "utf-8"));
+            return this.readCurrent(gameDir, parseCurrentInstall(fs.readFileSync(currentPath, "utf-8")));
         } catch {
-            return null;
+            // A torn pointer is recoverable when the extracted versions are still intact. Keep the
+            // unreadable pointer for diagnosis, rebuild it from a complete manifest, and expose the
+            // recovered install rather than making the game disappear from the library.
+            return this.recoverCurrent(gameDir);
         }
+    }
+
+    private readCurrent(gameDir: string, current: CurrentInstall): InstalledGame | null {
         const installDir = path.resolve(gameDir, "versions", current.installId);
         const root = path.resolve(gameDir, "versions");
         if (!installDir.startsWith(`${root}${path.sep}`)) {
@@ -536,6 +604,54 @@ export class GameLibrary {
         } catch {
             return null;
         }
+    }
+
+    private recoverCurrent(gameDir: string): InstalledGame | null {
+        const currentPath = path.join(gameDir, "current.json");
+        const versionsDir = path.join(gameDir, "versions");
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(versionsDir, { withFileTypes: true });
+        } catch {
+            return null;
+        }
+        const candidates: { current: CurrentInstall; game: InstalledGame; mtime: number }[] = [];
+        for (const entry of entries) {
+            if (!entry.isDirectory() || !isSafeInstallId(entry.name) || entry.name.startsWith(".staging-")) continue;
+            const installDir = path.join(versionsDir, entry.name);
+            try {
+                const manifest = parsePlayerGameManifest(
+                    JSON.parse(fs.readFileSync(path.join(installDir, "manifest.json"), "utf-8")),
+                );
+                const stat = fs.statSync(path.join(installDir, "manifest.json"));
+                const current: CurrentInstall = {
+                    schemaVersion: 1,
+                    gameId: manifest.gameId,
+                    version: manifest.version,
+                    installId: entry.name,
+                    installedAt: stat.mtime.toISOString(),
+                    packageName: "",
+                    packageBytes: 0,
+                    signer: null,
+                };
+                candidates.push({ current, game: { gameId: manifest.gameId, gameDir, installDir, current, manifest }, mtime: stat.mtimeMs });
+            } catch {
+                // An incomplete extraction cannot be used as a recovery source.
+            }
+        }
+        candidates.sort((a, b) => b.mtime - a.mtime);
+        const recovered = candidates[0]?.game;
+        if (!recovered) return null;
+        try {
+            if (fs.existsSync(currentPath)) {
+                const backup = path.join(gameDir, `current.json.corrupt-${Date.now()}`);
+                fs.copyFileSync(currentPath, backup, fs.constants.COPYFILE_EXCL);
+            }
+            writeJsonFileAtomic(currentPath, recovered.current);
+        } catch {
+            // The recovered in-memory view still lets the user launch or reinstall.
+        }
+        return recovered;
     }
 }
 
@@ -596,6 +712,18 @@ function isSafeInstallId(value: string): boolean {
 function uniqueInstallId(version: string): string {
     const slug = version.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+|[._]+$/g, "") || "0";
     return `${slug}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+}
+
+async function fileDigest(file: string): Promise<string> {
+    const hash = createHash("sha256");
+    for await (const chunk of fs.createReadStream(file)) {
+        hash.update(chunk as Buffer);
+    }
+    return hash.digest("hex");
+}
+
+function packageChangedError(): PackageError {
+    return new PackageError("bad_signature", "The package changed during installation");
 }
 
 export function toLauncherError(error: unknown, fallback: string,

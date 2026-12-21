@@ -41,8 +41,8 @@ type DropTarget =
  * position among filtered tiles would be ambiguous.
  *
  * In the phone layout the header is an app bar (search, settings), importing is a floating button,
- * the grid's cells stretch so the columns fill the width, and tiles do not drag: a long press is the
- * menu, and the menu's "Move to group" and the group menu do the arranging.
+ * the grid's cells stretch so the columns fill the width, and tiles do not drag: the visible tile
+ * menu button (and long press) opens the menu, and "Move to group" plus the group menu arrange them.
  */
 export function LibraryPage(props: {
     games: LibraryGame[];
@@ -178,7 +178,6 @@ export function LibraryPage(props: {
                 review={props.reviewHint(game)}
                 liveTiles={props.liveTiles}
                 draggable={arrangeable}
-                menuButton={!touch}
                 dragging={draggingId === gameId}
                 dropSide={dropSide}
                 onLaunch={() => props.onLaunch(game)}
@@ -492,10 +491,11 @@ function GroupHeading(props: {
 
     if (props.editing) {
         return (
-            <div className={cn("mb-2 flex max-w-xs items-center", props.touch ? "h-10" : "h-7")}>
+            <div className={cn("mb-2 flex max-w-xs items-center", props.touch ? "h-12" : "h-7")}>
                 <Input
                     ref={inputRef}
-                    size="sm"
+                    size={props.touch ? "lg" : "sm"}
+                    className={props.touch ? "min-h-12" : undefined}
                     value={draft}
                     maxLength={GROUP_NAME_MAX_LENGTH}
                     placeholder={t("launcher.group.namePlaceholder")}
@@ -523,24 +523,27 @@ function GroupHeading(props: {
     }
 
     return (
-        <div className={cn("group/heading flex items-center gap-1", props.touch ? "-mx-1 mb-1 h-10" : "mb-2 h-7")}>
+        <div className={cn("group/heading flex items-center gap-1", props.touch ? "-mx-1 mb-1 h-12" : "mb-2 h-7")}>
             <button
                 type="button"
                 onClick={props.onEdit}
                 className={cn(
-                    "nl-focus-ring min-w-0 cursor-default truncate rounded-md px-1 py-0.5 text-left text-sm text-fg transition-colors hover:bg-fill",
+                    "nl-focus-ring min-w-0 cursor-default rounded-md text-left text-sm text-fg transition-colors hover:bg-fill",
+                    props.touch ? "flex h-12 flex-1 items-center px-2" : "px-1 py-0.5",
                     !named && props.soleGroup && "opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
                 )}
                 data-tip={t("launcher.group.rename")}
             >
-                {named ? props.group.name : t("launcher.group.unnamed")}
+                <span className="block truncate">{named ? props.group.name : t("launcher.group.unnamed")}</span>
             </button>
             <button
                 type="button"
                 onClick={props.onMenu}
                 className={cn(
                     "nl-focus-ring cursor-default rounded-md text-fg-subtle transition-opacity hover:bg-fill hover:text-fg",
-                    props.touch ? "p-2.5" : "p-1 opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
+                    props.touch
+                        ? "grid h-12 w-12 shrink-0 place-items-center"
+                        : "p-1 opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 touch:opacity-100",
                 )}
                 aria-label={t("launcher.group.actions")}
                 data-tip={t("launcher.group.actions")}

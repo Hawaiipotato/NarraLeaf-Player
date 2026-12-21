@@ -21,7 +21,12 @@ const releaseDir = path.resolve(here, "../apps/desktop/release");
 /** Budgets in MiB. A build over budget fails unless `--warn` is passed. */
 const BUDGETS = {
     archive: 100,
-    unpacked: 250,
+    // Electron's x64 Windows/Linux distributions are larger than the arm64 macOS app.
+    unpacked: {
+        mac: 250,
+        win: 300,
+        linux: 300,
+    },
 };
 
 const ARTIFACT = /\.(dmg|zip|exe|AppImage)$/;
@@ -86,9 +91,15 @@ const rows = [
     ...unpacked.map(item => ({ kind: "unpacked", ...item })),
 ];
 
+function budgetFor(row) {
+    if (row.kind === "archive") return BUDGETS.archive;
+    if (row.kind === "unpacked") return BUDGETS.unpacked[row.name.split("-")[0]];
+    return undefined;
+}
+
 const failures = [];
 for (const row of rows) {
-    const budget = BUDGETS[row.kind];
+    const budget = budgetFor(row);
     const size = sizeMiB(row.bytes);
     const over = budget !== undefined && size > budget;
     if (over) {

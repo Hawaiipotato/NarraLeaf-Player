@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, ChevronRight } from "lucide-react";
 import { t } from "../i18n";
 import { useBackLayer } from "./backStack";
+import { useDialogLayer } from "./dialogLayer";
 import { cn } from "./cn";
 import type { MenuEntry } from "./ContextMenu";
 
@@ -19,18 +20,10 @@ export function BottomSheet(props: { label: string; onClose: () => void; childre
     const { onClose } = props;
     const [pull, setPull] = useState(0);
     const drag = useRef<{ pointerId: number; startY: number } | null>(null);
+    const layerRef = useRef<HTMLDivElement | null>(null);
+    const panelRef = useRef<HTMLDivElement | null>(null);
     useBackLayer(true, onClose);
-
-    useEffect(() => {
-        const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === "Escape") {
-                event.stopPropagation();
-                onClose();
-            }
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [onClose]);
+    useDialogLayer(layerRef, panelRef, onClose);
 
     const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
         drag.current = { pointerId: event.pointerId, startY: event.clientY };
@@ -54,14 +47,16 @@ export function BottomSheet(props: { label: string; onClose: () => void; childre
     };
 
     return createPortal(
-        <div className="fixed inset-0 z-[60]">
+        <div ref={layerRef} className="fixed inset-0 z-[60]">
             <div className="absolute inset-0 animate-fade-in bg-black/50" onClick={onClose} />
             <div
+                ref={panelRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label={props.label}
+                tabIndex={-1}
                 className={cn(
-                    "absolute inset-x-0 bottom-0 mx-auto flex max-h-[85vh] max-w-xl animate-sheet-in flex-col overflow-hidden",
+                    "absolute inset-x-0 bottom-0 mx-auto flex max-h-[85vh] max-w-xl animate-sheet-in flex-col overflow-hidden outline-none",
                     "rounded-t-lg border-t border-edge bg-surface-raised pb-[var(--nl-inset-bottom)] text-fg shadow-2xl",
                     drag.current === null && "transition-transform duration-200",
                 )}

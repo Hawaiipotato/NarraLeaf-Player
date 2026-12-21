@@ -82,6 +82,12 @@ class LauncherService(
             put("games", JsonArray(games.map { describeGame(it, current) }))
             put("layout", LibraryLayout.normalize(state.getLayout(), layoutHints(games)))
             put("runningGameIds", JsonArray(runningGameIds().map(::JsonPrimitive)))
+            settings.recovery()?.let { recovery ->
+                put("notices", JsonArray(listOf(buildJsonObject {
+                    put("kind", JsonPrimitive("warning"))
+                    put("message", JsonPrimitive(messages.t("errors.settingsRecoveredDetailNoDirectory", mapOf("backup" to recovery.backupPath.absolutePath))))
+                })))
+            }
             put("features", features)
         }
     }
@@ -182,6 +188,19 @@ class LauncherService(
         return LaunchPlan(game, options) to null
     }
 
+    /** Plan the launch of a freshly installed package opened from outside the launcher. */
+    fun planExternalLaunch(gameId: String): Pair<LaunchPlan?, JsonObject?> {
+        val game = library.get(gameId) ?: return null to fail("not_found", messages.t("errors.notInstalled"))
+        val configured = state.get(gameId).launchModeOverride ?: settings.get().defaultLaunchMode
+        val mode = if (configured == "quickStart" && !game.manifest.quickStart) "start" else configured
+        return planLaunch(
+            buildJsonObject {
+                put("gameId", JsonPrimitive(gameId))
+                put("mode", JsonPrimitive(mode))
+            },
+        )
+    }
+
     fun recordLaunch(gameId: String) {
         state.recordLaunch(gameId, IsoTime.fromMillis(clock()))
     }
@@ -251,7 +270,7 @@ class LauncherService(
             return fail("conflict", messages.t("errors.gameRunningImport"))
         }
         return guarded {
-            val summary = saves.get(gameId).importFrom(source) { library.get(gameId) != null && gameId !in runningGameIds() }
+            val summary = saves.importFrom(gameId, source) { library.get(gameId) != null && gameId !in runningGameIds() }
             ok(
                 buildJsonObject {
                     put("imported", JsonPrimitive(true))
@@ -308,7 +327,9 @@ class LauncherService(
             effective = "start"
         }
         // A damaged save file must not hide the game from the launcher.
-        val summary = runCatching { saves.peek(game.gameId) }.getOrDefault(SaveSummary.EMPTY)
+        val saveResult = runCatching { saves.peek(game.gameId) }
+        val summary = saveResult.getOrDefault(SaveSummary.EMPTY)
+        val saveHealth = if (saveResult.isFailure) "corrupt" else "ok"
         val version = encode(game.current.installedAt)
         return buildJsonObject {
             put("gameId", JsonPrimitive(game.gameId))
@@ -326,6 +347,7 @@ class LauncherService(
             put("launchModeOverride", override?.let(::JsonPrimitive) ?: JsonNull)
             put("effectiveLaunchMode", JsonPrimitive(effective))
             put("saveCount", JsonPrimitive(summary.count))
+            put("saveHealth", JsonPrimitive(saveHealth))
             put("latestSaveAt", summary.latestUpdatedAt?.let(::JsonPrimitive) ?: JsonNull)
             put("latestSaveId", summary.latestSaveId?.let(::JsonPrimitive) ?: JsonNull)
             put("latestLine", summary.latestLine?.let(::JsonPrimitive) ?: JsonNull)

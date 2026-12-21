@@ -19,7 +19,7 @@
     color-scheme: dark;
 
     --nl-primary: 64 168 196;        /* #40a8c4, the brand anchor */
-    --nl-on-primary: 255 255 255;
+    --nl-on-primary: 15 17 21;       /* #0f1115, dark ink on the bright brand fill */
     --nl-primary-ink: 64 168 196;
 
     --nl-surface-canvas: 5 6 10;     /* #05060a */
@@ -30,10 +30,12 @@
 
     --nl-fg: 238 241 245;            /* #eef1f5 */
     --nl-fg-muted: 154 163 174;      /* #9aa3ae */
-    --nl-fg-subtle: 107 116 128;     /* #6b7480 */
+    --nl-fg-subtle: 137 147 161;     /* #8993a1, AA on every dark surface */
 
     --nl-binding: 126 112 194;       /* #7e70c2 */
     --nl-danger: 218 105 88;         /* #da6958 */
+    --nl-danger-solid: 178 72 59;    /* #b2483b, white text stays AA on hover */
+    --nl-on-danger: 255 255 255;
     --nl-success: 109 176 148;       /* #6db094 */
     --nl-warning: 204 170 92;        /* #ccaa5c */
 
@@ -79,11 +81,12 @@
         --nl-surface-overlay: 255 255 255;/* #ffffff */
 
         --nl-fg: 27 33 41;                /* #1b2129 */
-        --nl-fg-muted: 90 100 114;        /* #5a6472 */
-        --nl-fg-subtle: 112 122 135;      /* #707a87 */
+        --nl-fg-muted: 80 90 104;         /* #505a68, darker to keep the text hierarchy */
+        --nl-fg-subtle: 92 103 118;       /* #5c6776, AA on light surfaces and subtle fills */
 
         --nl-binding: 103 90 168;         /* #675aa8 */
         --nl-danger: 172 73 57;           /* #ac4939 */
+        --nl-danger-solid: 172 73 57;     /* #ac4939 */
         --nl-success: 59 114 91;          /* #3b725b */
         --nl-warning: 127 103 46;         /* #7f672e */
 
@@ -154,7 +157,7 @@ select:focus {
  * `outline` declaration here would be discarded by the `!important` native-control rule.
  */
 .nl-focus-ring:focus-visible {
-    outline: 2px solid rgb(var(--nl-primary)) !important;
+    outline: 2px solid rgb(var(--nl-primary-ink)) !important;
     outline-offset: 1px !important;
 }
 
@@ -226,7 +229,7 @@ input[type="checkbox"]:disabled {
 
 input[type="checkbox"]:focus {
     outline: none;
-    box-shadow: 0 0 0 2px rgb(var(--nl-primary) / 0.3) !important;
+    box-shadow: 0 0 0 2px rgb(var(--nl-primary-ink)) !important;
 }
 
 input[type="radio"]:checked {
@@ -262,7 +265,7 @@ input[type="radio"]:disabled {
 
 input[type="radio"]:focus {
     outline: none;
-    box-shadow: 0 0 0 2px rgb(var(--nl-primary) / 0.3) !important;
+    box-shadow: 0 0 0 2px rgb(var(--nl-primary-ink)) !important;
 }
 
 ::selection {

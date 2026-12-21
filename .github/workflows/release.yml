@@ -1,9 +1,9 @@
 name: Release
 
-# Cuts a downloadable GitHub Release from a version tag. Push a tag like v0.1.1
+# Cuts a downloadable GitHub Release from a version tag. Push a tag like v1.0.1
 # and the desktop installers are built for Windows x64 and macOS Apple Silicon,
 # then attached to a Release named for the tag. A version with a suffix
-# (v0.2.0-beta.1) is published as a pre-release.
+# (v1.1.0-beta.1) is published as a pre-release.
 #
 # workflow_dispatch is a dry run: there is no tag, so only the installers are
 # produced as run artifacts and no Release is published.
@@ -22,8 +22,59 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Verify release source
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      # Tags can point at any commit, including one that never passed the normal
+      # main-branch gate. A stable release must be a commit reachable from
+      # origin/main. Pull the actual default branch first so a tag on a detached
+      # commit cannot pass merely because the checkout already contains it.
+      - name: Verify the tag is from main
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || {
+            echo "::error::release tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main"
+            exit 1
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - run: corepack enable
+      - run: yarn install --immutable
+
+      # The tag, root package, desktop package, workspace dependencies and
+      # Android version must describe the same release before any installer is built.
+      - name: Check release versions
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            yarn version:check --tag "${GITHUB_REF_NAME}"
+          else
+            yarn version:check
+          fi
+
+      - name: Typecheck and build
+        run: yarn typecheck
+      - name: Style ratchet
+        run: yarn style:ratchet
+      - name: Unit tests
+        run: yarn test
+
   build:
     name: Build (${{ matrix.name }})
+    needs: verify
     strategy:
       # One broken target must not hide the results of the other.
       fail-fast: false
@@ -37,12 +88,10 @@ jobs:
             args: --mac dmg zip --arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      # No signing identity in the repository: the Windows installer is unsigned
-      # and the macOS app is unsigned, so Gatekeeper still asks on first open.
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -52,19 +101,6 @@ jobs:
 
       - run: yarn install --immutable
 
-      # A Release whose tag and package.json disagree would name one version and
-      # install another. The tag is the source of the release name, so hold them
-      # together here rather than discovering it after publishing.
-      - name: Check the tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          version=$(node -p "require('./package.json').version")
-          test "${GITHUB_REF_NAME}" = "v${version}" || {
-            echo "::error::tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
-            exit 1
-          }
-
       # better-sqlite3 is a native module: install gives the Node ABI, the
       # packaged app needs Electron's.
       - name: Rebuild native modules for Electron
@@ -72,16 +108,182 @@ jobs:
 
       - run: yarn build:packages
 
+      - name: Prepare release signing
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+            echo "Workflow dispatch dry run: signing credentials are optional."
+            exit 0
+          fi
+
+          if [[ "${{ matrix.name }}" == macos-* ]]; then
+            test -n "$MAC_CSC_LINK" || { echo "::error::MAC_CSC_LINK is required for a tagged macOS release"; exit 1; }
+            test -n "$MAC_CSC_KEY_PASSWORD" || { echo "::error::MAC_CSC_KEY_PASSWORD is required for a tagged macOS release"; exit 1; }
+            if [[ -n "$APPLE_API_KEY_BASE64" || -n "$APPLE_API_KEY_ID" || -n "$APPLE_API_ISSUER" ]]; then
+              test -n "$APPLE_API_KEY_BASE64" && test -n "$APPLE_API_KEY_ID" && test -n "$APPLE_API_ISSUER" || {
+                echo "::error::APPLE_API_KEY_BASE64, APPLE_API_KEY_ID and APPLE_API_ISSUER must be set together"
+                exit 1
+              }
+              key_path="$RUNNER_TEMP/AuthKey.p8"
+              APPLE_API_KEY_BASE64="$APPLE_API_KEY_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.APPLE_API_KEY_BASE64, "base64"))' "$key_path"
+              chmod 600 "$key_path"
+              printf 'APPLE_API_KEY=%s\n' "$key_path" >> "$GITHUB_ENV"
+              printf 'APPLE_API_KEY_ID=%s\n' "$APPLE_API_KEY_ID" >> "$GITHUB_ENV"
+              printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER" >> "$GITHUB_ENV"
+            elif [[ -n "$APPLE_ID" || -n "$APPLE_APP_SPECIFIC_PASSWORD" || -n "$APPLE_TEAM_ID" ]]; then
+              test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || {
+                echo "::error::APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set together"
+                exit 1
+              }
+              printf 'APPLE_ID=%s\n' "$APPLE_ID" >> "$GITHUB_ENV"
+              printf 'APPLE_APP_SPECIFIC_PASSWORD=%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
+              printf 'APPLE_TEAM_ID=%s\n' "$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+            else
+              echo "::error::macOS notarization credentials are required for a tagged release"
+              exit 1
+            fi
+            printf 'CSC_LINK=%s\n' "$MAC_CSC_LINK" >> "$GITHUB_ENV"
+            printf 'CSC_KEY_PASSWORD=%s\n' "$MAC_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            test -n "$WIN_CSC_LINK" || { echo "::error::WIN_CSC_LINK is required for a tagged Windows release"; exit 1; }
+            test -n "$WIN_CSC_KEY_PASSWORD" || { echo "::error::WIN_CSC_KEY_PASSWORD is required for a tagged Windows release"; exit 1; }
+            printf 'WIN_CSC_LINK=%s\n' "$WIN_CSC_LINK" >> "$GITHUB_ENV"
+            printf 'WIN_CSC_KEY_PASSWORD=%s\n' "$WIN_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+          fi
+
       - name: Build and package
         working-directory: apps/desktop
+        shell: bash
         run: |
+          extra=()
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            extra=(-c.forceCodeSigning=true)
+          fi
           yarn electron-vite build
-          yarn electron-builder ${{ matrix.args }} --publish never
+          yarn electron-builder ${{ matrix.args }} --publish never "${extra[@]}"
 
       # Proves the packaged binary loads the bundled native module, which is
       # exactly the class of failure a tag build must not discover after upload.
       - name: Smoke test the packaged app
         run: yarn workspace @narraleaf/player-desktop smoke:packaged
+
+      # electron-builder can report success while producing an ad-hoc or
+      # unsigned artifact when a certificate is missing or malformed. On a tag,
+      # inspect the finished binaries instead of trusting the build log.
+      - name: Verify desktop signatures
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.name }}" == macos-* ]]; then
+            # Verify what users actually download, not only the intermediate
+            # unpacked directory. The .app inside each archive carries the
+            # Developer ID signature and the stapled notarization ticket.
+            dmg=$(find apps/desktop/release -maxdepth 1 -type f -name '*.dmg' | head -n 1)
+            zip=$(find apps/desktop/release -maxdepth 1 -type f -name '*.zip' | head -n 1)
+            test -n "$dmg" && test -f "$dmg" || { echo "::error::macOS DMG was not produced"; exit 1; }
+            test -n "$zip" && test -f "$zip" || { echo "::error::macOS ZIP was not produced"; exit 1; }
+            dmg_mount="$RUNNER_TEMP/narraleaf-player-dmg"
+            zip_dir="$RUNNER_TEMP/narraleaf-player-zip"
+            cleanup_mount() {
+              if [[ -d "$dmg_mount" ]]; then
+                hdiutil detach "$dmg_mount" -quiet || true
+              fi
+            }
+            trap cleanup_mount EXIT
+
+            verify_app() {
+              local app="$1"
+              codesign --verify --deep --strict --verbose=2 "$app"
+              codesign -dv --verbose=4 "$app" 2>&1 | tee /tmp/narraleaf-player-codesign.txt
+              grep -q 'Authority=Developer ID Application:' /tmp/narraleaf-player-codesign.txt || {
+                echo "::error::macOS app is not signed by a Developer ID Application certificate"
+                exit 1
+              }
+              xcrun stapler validate "$app"
+              spctl --assess --type execute --verbose=4 "$app"
+              for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+                test -f "$app/Contents/Resources/$document" || {
+                  echo "::error::macOS app is missing release document $document"
+                  exit 1
+                }
+              done
+            }
+
+            # A DMG is a disk image, and electron-builder leaves dmg.sign off
+            # by default. Verify the image itself, then mount it read-only and
+            # verify the signed/notarized app that users will actually run.
+            hdiutil verify "$dmg"
+            rm -rf "$dmg_mount"
+            mkdir -p "$dmg_mount"
+            hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$dmg_mount" -quiet
+            app=$(find "$dmg_mount" -maxdepth 2 -type d -name 'NarraLeaf Player.app' | head -n 1)
+            test -n "$app" || { echo "::error::DMG does not contain NarraLeaf Player.app"; exit 1; }
+            verify_app "$app"
+            hdiutil detach "$dmg_mount" -quiet
+            rmdir "$dmg_mount"
+
+            rm -rf "$zip_dir"
+            mkdir -p "$zip_dir"
+            ditto -x -k "$zip" "$zip_dir"
+            app=$(find "$zip_dir" -maxdepth 2 -type d -name 'NarraLeaf Player.app' | head -n 1)
+            test -n "$app" || { echo "::error::ZIP does not contain NarraLeaf Player.app"; exit 1; }
+            verify_app "$app"
+          else
+            mapfile -t executables < <(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort)
+            installers=()
+            portables=()
+            for executable in "${executables[@]}"; do
+              case "$(basename "$executable")" in
+                *portable*.exe) portables+=("$executable") ;;
+                *) installers+=("$executable") ;;
+              esac
+            done
+            if [[ "${#installers[@]}" -ne 1 ]]; then
+              echo "::error::expected exactly one Windows NSIS installer, found ${#installers[@]}"
+              exit 1
+            fi
+            if [[ "${#portables[@]}" -ne 1 ]]; then
+              echo "::error::expected exactly one Windows portable executable, found ${#portables[@]}"
+              exit 1
+            fi
+            for artifact in "${installers[@]}" "${portables[@]}"; do
+              echo "verifying $artifact"
+              INSTALLER="$artifact" powershell -NoProfile -Command '
+                $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
+                $signature | Format-List Status, StatusMessage, SignerCertificate
+                if ($signature.Status -ne "Valid") {
+                  throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
+                }
+                if ($null -eq $signature.SignerCertificate) {
+                  throw "Windows artifact has no signer certificate"
+                }
+              '
+            done
+            unpacked="apps/desktop/release/win-unpacked/resources"
+            for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+              test -f "$unpacked/$document" || {
+                echo "::error::Windows app is missing release document $document"
+                exit 1
+              }
+            done
+          fi
+
+      - name: Enforce release size budgets
+        run: yarn measure:release
 
       - name: Upload installers
         uses: actions/upload-artifact@v4
@@ -93,19 +295,153 @@ jobs:
             apps/desktop/release/*.zip
           if-no-files-found: error
 
+  android:
+    name: Build (android-release)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - run: corepack enable
+      - run: yarn install --immutable
+      - name: Build launcher assets
+        run: |
+          yarn build:packages
+          yarn workspace @narraleaf/player-launcher-ui build
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Android release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            echo "Workflow dispatch dry run: Android signing credentials are optional."
+            exit 0
+          fi
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::ANDROID_KEYSTORE_BASE64 is required for a tagged Android release"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::ANDROID_KEYSTORE_PASSWORD is required for a tagged Android release"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::ANDROID_KEY_ALIAS is required for a tagged Android release"; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::ANDROID_KEY_PASSWORD is required for a tagged Android release"; exit 1; }
+          key_path="$RUNNER_TEMP/narraleaf-player-release.jks"
+          ANDROID_KEYSTORE_BASE64="$ANDROID_KEYSTORE_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.ANDROID_KEYSTORE_BASE64, "base64"))' "$key_path"
+          chmod 600 "$key_path"
+          printf 'ANDROID_KEYSTORE_PATH=%s\n' "$key_path" >> "$GITHUB_ENV"
+          printf 'ANDROID_KEYSTORE_PASSWORD=%s\n' "$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          printf 'ANDROID_KEY_ALIAS=%s\n' "$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          printf 'ANDROID_KEY_PASSWORD=%s\n' "$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Test, lint and build Android release artifacts
+        working-directory: apps/android
+        run: ./gradlew :core:test :app:lint :app:assembleRelease :app:bundleRelease --console=plain
+
+      - name: Verify Android release signature
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: apps/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk" || { echo "::error::tagged Android release APK was not produced as app-release.apk"; exit 1; }
+          bundle="app/build/outputs/bundle/release/app-release.aab"
+          test -f "$bundle" || { echo "::error::no signed Android App Bundle was produced"; exit 1; }
+          unzip -Z1 "$bundle" | grep -Eiq '^META-INF/[^/]+\.(RSA|EC|DSA)$' || { echo "::error::tagged Android App Bundle is unsigned"; exit 1; }
+          bundle_verification=$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$bundle" 2>&1)
+          printf '%s\n' "$bundle_verification"
+          grep -q '^jar verified\.$' <<<"$bundle_verification" || { echo "::error::tagged Android App Bundle signature is invalid"; exit 1; }
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          apksigner=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          test -x "$apksigner" || { echo "::error::apksigner was not found"; exit 1; }
+          "$apksigner" verify --verbose "$apk"
+
+      - name: Verify Android release documents
+        working-directory: apps/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          if [[ ! -f "$apk" ]]; then
+            apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
+          fi
+          test -f "$apk" || { echo "::error::no Android release APK was produced"; exit 1; }
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          test -f "$bundle" || { echo "::error::no Android App Bundle was produced"; exit 1; }
+          for file in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+            unzip -Z1 "$apk" | grep -Fx "assets/licenses/$file" >/dev/null || {
+              echo "::error::release APK is missing assets/licenses/$file"
+              exit 1
+            }
+            unzip -Z1 "$bundle" | grep -Fx "base/assets/licenses/$file" >/dev/null || {
+              echo "::error::release AAB is missing base/assets/licenses/$file"
+              exit 1
+            }
+          done
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: narraleaf-player-android-release
+          path: |
+            apps/android/app/build/outputs/apk/release/*.apk
+            apps/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
   # Collect every platform's installers and publish them as one Release for the
   # tag. Skipped on workflow_dispatch (there is no tag to release).
   release:
-    needs: build
+    needs: [build, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download all installers
         uses: actions/download-artifact@v4
         with:
           path: dist-artifacts
+
+      - name: Stage release assets and generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist-release
+          mkdir -p dist-release
+          mapfile -t downloaded < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
+          test "${#downloaded[@]}" -gt 0 || { echo "::error::no release files found"; exit 1; }
+          for file in "${downloaded[@]}"; do
+            name=$(basename "$file")
+            test ! -e "dist-release/$name" || { echo "::error::two platforms produced the same asset name: $name"; exit 1; }
+            cp "$file" "dist-release/$name"
+          done
+          (
+            cd dist-release
+            for file in *; do
+              if [[ -f "$file" && "$file" != "SHA256SUMS" ]]; then
+                sha256sum "$file"
+              fi
+            done > SHA256SUMS
+          )
+          cat dist-release/SHA256SUMS
 
       # gh is preinstalled on the runner, so no third-party action is pulled in
       # to touch the release. Re-running against an existing tag refreshes its
@@ -118,7 +454,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \) | sort)
+          mapfile -t files < <(find dist-release -maxdepth 1 -type f | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms
@@ -135,11 +471,12 @@ jobs:
           fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --notes-file RELEASE_NOTES.md "${prerelease[@]}"
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
               --title "$TAG" \
-              --generate-notes \
+              --notes-file RELEASE_NOTES.md \
               "${prerelease[@]}" \
               --verify-tag
           fi

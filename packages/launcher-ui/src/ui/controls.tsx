@@ -8,6 +8,7 @@
  */
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode, Ref, SelectHTMLAttributes, InputHTMLAttributes } from "react";
 import { ChevronDown } from "lucide-react";
+import { useTouchLayout } from "../layout/touch";
 import { cn } from "./cn";
 
 export type ControlSize = "sm" | "md" | "lg";
@@ -30,7 +31,7 @@ const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
     primary: "bg-primary text-on-primary hover:brightness-110",
     secondary: "bg-fill text-fg-muted hover:bg-fill-strong hover:text-fg",
     ghost: "text-fg-muted hover:bg-fill hover:text-fg",
-    danger: "bg-danger text-white hover:brightness-110",
+    danger: "bg-danger-solid text-on-danger hover:brightness-110",
 };
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -66,6 +67,7 @@ export function IconButton({
     type,
     ...props
 }: Omit<ButtonProps, "fullWidth"> & { "aria-label": string }) {
+    const touch = useTouchLayout();
     return (
         <button
             type={type ?? "button"}
@@ -75,6 +77,7 @@ export function IconButton({
                 "disabled:cursor-not-allowed disabled:opacity-50",
                 BUTTON_VARIANT_CLASS[variant],
                 CONTROL_SQUARE_CLASS[size],
+                touch && "h-12 w-12",
                 className,
             )}
             {...props}
@@ -92,7 +95,7 @@ export function dialogFooterButtonClass(options: { variant: "secondary" | "prima
         return `${base} bg-primary font-medium text-on-primary hover:brightness-110`;
     }
     if (options.variant === "danger") {
-        return `${base} bg-danger font-medium text-white hover:brightness-110`;
+        return `${base} bg-danger-solid font-medium text-on-danger hover:brightness-110`;
     }
     return `${base} bg-fill-subtle text-fg-muted hover:bg-fill`;
 }

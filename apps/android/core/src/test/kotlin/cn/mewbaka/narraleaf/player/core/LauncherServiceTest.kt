@@ -99,6 +99,13 @@ class LauncherServiceTest {
         val described = game(snapshot, "@mewbaka/game")
         assertEquals(JsonNull, described["lastPlayedAt"])
         assertEquals(0, described["saveCount"]!!.jsonPrimitive.int)
+        assertEquals("ok", described["saveHealth"]!!.jsonPrimitive.content)
+
+        saves.fileFor("@mewbaka/game").apply {
+            parentFile?.mkdirs()
+            writeText("damaged")
+        }
+        assertEquals("corrupt", game(service.snapshot(features), "@mewbaka/game")["saveHealth"]!!.jsonPrimitive.content)
         assertEquals(JsonNull, described["signer"])
         val wide = described["iconUrls"]!!.jsonObject["wide"]!!.jsonPrimitive.content
         assertTrue(wide.startsWith("https://launcher.player.localhost/icons/@mewbaka/game/wide?v="), wide)
@@ -166,6 +173,17 @@ class LauncherServiceTest {
         assertEquals(1, described["launchCount"]!!.jsonPrimitive.int)
         assertEquals(IsoTime.fromMillis(1_700_000_000_000), described["lastPlayedAt"]!!.jsonPrimitive.content)
         assertEquals("second", described["latestLine"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `plans an external launch with the effective default mode`() {
+        install(TestPackages.manifest(quickStart = true))
+        assertTrue(service.setSettings(Json.parseToJsonElement("""{"defaultLaunchMode":"quickStart"}""")).isOk())
+        assertEquals("quickStart", service.planExternalLaunch("@mewbaka/game").first!!.options.mode)
+
+        assertTrue(service.setGameLaunchMode("@mewbaka/game", JsonPrimitive("start")).isOk())
+        assertEquals("start", service.planExternalLaunch("@mewbaka/game").first!!.options.mode)
+        assertEquals("not_found", service.planExternalLaunch("@missing/game").second!!.errorCode())
     }
 
     @Test
@@ -292,6 +310,26 @@ class LauncherServiceTest {
         // Another game's file is refused.
         install(TestPackages.manifest(gameId = "@mewbaka/other"))
         assertEquals("conflict", service.importSave("@mewbaka/other", exported).errorCode())
+    }
+
+    @Test
+    fun `imports a valid save when the live file is damaged`() {
+        install(TestPackages.manifest())
+        val seed = SaveStoreRegistry(File(root, "seed-service"), "test", BundledSQLiteDriver(), messages, JvmSavePlatform(root, "seed-state"))
+        val replacement = File(root, "replacement.nlsave")
+        seed.get("@mewbaka/game").apply {
+            write(JsonPrimitive("slot-1"), Json.parseToJsonElement("""{"meta":{"lastSentence":"recovered"}}"""), null, null, null, null)
+            exportTo(replacement)
+        }
+        seed.closeAll()
+        val live = saves.fileFor("@mewbaka/game")
+        live.parentFile.mkdirs()
+        live.writeText("damaged live save")
+
+        val result = service.importSave("@mewbaka/game", replacement)
+        assertTrue(result.isOk())
+        assertEquals("recovered", saves.get("@mewbaka/game").listHeaders().single().line)
+        assertTrue(saves.backupsDirectory.listFiles()!!.any { it.name.endsWith(".corrupt") })
     }
 
     @Test
@@ -422,6 +460,13 @@ class LauncherServiceTest {
         assertEquals(GameLibraryState(null, 0, "quickStart"), state.get("@a/b"))
         assertNull(state.getLayout())
         File(root, "launcher-settings.json").writeText("not json")
+        val store = SettingsStore(File(root, "launcher-settings.json"))
+        assertEquals(LauncherSettings(), store.get())
+        val backup = store.recovery()?.backupPath
+        assertTrue(backup?.isFile == true)
+        assertTrue(backup!!.name.contains(".corrupt-"))
+        assertEquals("not json", backup.readText())
         assertEquals(LauncherSettings(), SettingsStore(File(root, "launcher-settings.json")).get())
+        assertNull(SettingsStore(File(root, "launcher-settings.json")).recovery())
     }
 }

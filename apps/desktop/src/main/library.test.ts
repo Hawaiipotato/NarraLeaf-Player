@@ -278,6 +278,54 @@ describe("publisher signatures", () => {
         expect(library.get("@mewbaka/game")?.manifest.version).toBe("1.0.0");
     });
 
+    it("refuses a same-key package whose manifest changes while the prompt was open", async () => {
+        const key = generatePublisherKey();
+        await library.installFile(await buildPackage("@mewbaka/game", "1.0.0", "Approved Game", "Mewbaka", undefined, key), recordReplace(true).prompts);
+        const packagePath = await buildPackage("@mewbaka/game", "2.0.0", "Approved Game", "Mewbaka", undefined, key);
+        const replacement = await buildPackage("@mewbaka/game", "2.0.0", "Swapped Game", "Mewbaka", undefined, key);
+        const prompts = {
+            confirmPublisher: unexpectedPublisherPrompt,
+            confirmReplace: async () => {
+                fs.copyFileSync(replacement, packagePath);
+                return true;
+            },
+        };
+
+        const result = await library.installFile(packagePath, prompts);
+        expect(result).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
+        expect(library.get("@mewbaka/game")?.manifest).toMatchObject({ version: "1.0.0", title: "Approved Game" });
+        expect(fs.readdirSync(paths.dataDir).filter(name => name.startsWith(".package-"))).toEqual([]);
+    });
+
+    it("refuses a same-key package whose content changes while the prompt was open", async () => {
+        const key = generatePublisherKey();
+        await library.installFile(await buildPackage("@mewbaka/game", "1.0.0", "Approved Game", "Mewbaka", undefined, key), recordReplace(true).prompts);
+        const packagePath = await buildPackage("@mewbaka/game", "2.0.0", "Approved Game", "Mewbaka", undefined, key);
+        const replacement = await buildPackage(
+            "@mewbaka/game",
+            "2.0.0",
+            "Approved Game",
+            "Mewbaka",
+            undefined,
+            key,
+            { "renderer.js": "// tampered body" },
+        );
+        const prompts = {
+            confirmPublisher: unexpectedPublisherPrompt,
+            confirmReplace: async () => {
+                fs.copyFileSync(replacement, packagePath);
+                return true;
+            },
+        };
+
+        const result = await library.installFile(packagePath, prompts);
+        expect(result).toMatchObject({ ok: false, error: { code: "invalid_argument" } });
+        expect(library.get("@mewbaka/game")?.manifest).toMatchObject({ version: "1.0.0", title: "Approved Game" });
+        expect(fs.readFileSync(path.join(library.get("@mewbaka/game")!.installDir, "renderer.js"), "utf-8"))
+            .toBe("// renderer");
+        expect(fs.readdirSync(paths.dataDir).filter(name => name.startsWith(".package-"))).toEqual([]);
+    });
+
     it("reads installs from before signing as unsigned", async () => {
         await library.installFile(await buildPackage("@mewbaka/game", "1.0.0", "My Game"), recordReplace(true).prompts);
         const currentPath = path.join(library.get("@mewbaka/game")!.gameDir, "current.json");
@@ -289,6 +337,39 @@ describe("publisher signatures", () => {
 });
 
 describe("current.json reads", () => {
+    it("recovers a missing pointer from a complete extracted version", async () => {
+        await library.installFile(
+            await buildPackage("@mewbaka/game", "1.0.0", "My Game"),
+            { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true },
+        );
+        const installed = library.get("@mewbaka/game")!;
+        const currentPath = path.join(installed.gameDir, "current.json");
+        await rm(currentPath);
+        expect(library.get("@mewbaka/game")).toMatchObject({
+            gameId: "@mewbaka/game",
+            current: { version: "1.0.0" },
+        });
+        expect(JSON.parse(await readFile(currentPath, "utf-8"))).toMatchObject({
+            gameId: "@mewbaka/game",
+            version: "1.0.0",
+        });
+    });
+
+    it("recovers a corrupt pointer and preserves it as a diagnostic backup", async () => {
+        await library.installFile(
+            await buildPackage("@mewbaka/game", "1.0.0", "My Game"),
+            { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true },
+        );
+        const installed = library.get("@mewbaka/game")!;
+        const currentPath = path.join(installed.gameDir, "current.json");
+        await writeFile(currentPath, "{not-json");
+        expect(library.get("@mewbaka/game")?.manifest.version).toBe("1.0.0");
+        expect(JSON.parse(await readFile(currentPath, "utf-8"))).toMatchObject({ gameId: "@mewbaka/game" });
+        const backups = fs.readdirSync(installed.gameDir).filter(name => name.startsWith("current.json.corrupt-"));
+        expect(backups).toHaveLength(1);
+        expect(await readFile(path.join(installed.gameDir, backups[0]!), "utf-8")).toBe("{not-json");
+    });
+
     it("ignores a game directory whose manifest disagrees with current.json", async () => {
         const packagePath = await buildPackage("@mewbaka/game", "1.0.0", "My Game");
         await library.installFile(packagePath, { confirmPublisher: unexpectedPublisherPrompt, confirmReplace: async () => true });
@@ -332,6 +413,7 @@ async function buildPackage(
     author = "Mewbaka",
     omitFile?: string,
     signingKey?: PublisherKey,
+    fileOverrides: Record<string, string> = {},
 ): Promise<string> {
     const source = path.join(root, `source-${version}-${Date.now()}-${Math.random()}`);
     await mkdir(source, { recursive: true });
@@ -354,6 +436,7 @@ async function buildPackage(
         "renderer.js": "// renderer",
         "renderer.css": "/* renderer */",
         "player.js": "// fixture",
+        ...fileOverrides,
     };
     for (const [name, contents] of Object.entries(files)) {
         if (name !== omitFile) {

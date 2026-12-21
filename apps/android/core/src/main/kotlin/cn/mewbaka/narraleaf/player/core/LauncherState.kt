@@ -1,6 +1,7 @@
 package cn.mewbaka.narraleaf.player.core
 
 import java.io.File
+import java.util.UUID
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,19 +35,68 @@ data class LauncherSettings(
     }
 }
 
+/** What happened when a damaged `launcher-settings.json` was preserved and reset. */
+data class SettingsRecovery(val backupPath: File)
+
 /** `launcher-settings.json`. */
 class SettingsStore(private val file: File) {
-    private var settings: LauncherSettings = LauncherSettings.from(readJson(file))
+    private var settings: LauncherSettings
+    private var recovery: SettingsRecovery? = null
+
+    init {
+        val loaded = readSettingsDocument(file)
+        settings = when (loaded.status) {
+            SettingsDocumentStatus.VALID -> LauncherSettings.from(loaded.value)
+            SettingsDocumentStatus.MISSING -> LauncherSettings()
+            SettingsDocumentStatus.INVALID -> LauncherSettings().also {
+                recovery = SettingsRecovery(preserveCorruptSettings(file))
+                AtomicFiles.writeJson(file, it.toJson())
+            }
+        }
+    }
 
     @Synchronized
     fun get(): LauncherSettings = settings
 
     @Synchronized
+    fun recovery(): SettingsRecovery? = recovery
+
+    @Synchronized
     fun update(next: LauncherSettings): LauncherSettings {
         settings = next
         AtomicFiles.writeJson(file, next.toJson())
+        recovery = null
         return next
     }
+}
+
+private enum class SettingsDocumentStatus { MISSING, VALID, INVALID }
+
+private data class SettingsDocument(
+    val status: SettingsDocumentStatus,
+    val value: JsonElement? = null,
+)
+
+private fun readSettingsDocument(file: File): SettingsDocument {
+    if (!file.exists()) return SettingsDocument(SettingsDocumentStatus.MISSING)
+    val text = runCatching { file.readText() }.getOrNull()
+        ?: return SettingsDocument(SettingsDocumentStatus.INVALID)
+    val value = readSettingsRecord(text)
+    return if (value != null) {
+        SettingsDocument(SettingsDocumentStatus.VALID, value)
+    } else {
+        SettingsDocument(SettingsDocumentStatus.INVALID)
+    }
+}
+
+private fun readSettingsRecord(text: String): JsonObject? =
+    runCatching { JsonValues.parseUtf8(text.toByteArray(Charsets.UTF_8)) as? JsonObject }.getOrNull()
+
+private fun preserveCorruptSettings(file: File): File {
+    val stamp = java.time.Instant.now().toString().replace(Regex("[:.]"), "-")
+    val backup = File(file.parentFile, "${file.name}.corrupt-$stamp-${UUID.randomUUID().toString().take(8)}")
+    file.copyTo(backup, overwrite = false)
+    return backup
 }
 
 data class GameLibraryState(

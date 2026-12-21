@@ -430,7 +430,8 @@ it("moves a healthy main with its historical backup and restores the default dir
     expect(await controller.chooseSaveLocation()).toMatchObject({ ok: true, value: { moved: 1 } });
     expect(registry.get(game).getPersistence("progress")).toBe(2);
     expect(await controller.resetSaveLocation()).toMatchObject({ ok: true, value: { moved: 1 } });
-    expect(settings.mock.calls).toEqual([[archive], [null]]);
+    expect(settings.mock.calls.map(call => [call[0]])).toEqual([[archive], [null]]);
+    expect(settings.mock.calls.every(call => typeof call[1] === "function")).toBe(true);
     expect(digest(backup.target)).toBe(backup.proof!.sha256);
     expect(registry.get(game).getPersistence("progress")).toBe(2);
 });

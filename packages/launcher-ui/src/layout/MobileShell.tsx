@@ -1,8 +1,9 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft } from "lucide-react";
 import { t } from "../i18n";
 import { useBackLayer } from "../ui/backStack";
+import { useDialogLayer } from "../ui/dialogLayer";
 import { cn } from "../ui/cn";
 
 /**
@@ -47,14 +48,10 @@ export function BackButton(props: { onClick: () => void }) {
     );
 }
 
-/** The elements Tab may stop on inside a page, the same set the desktop dialog traps. */
-const FOCUSABLE_SELECTOR =
-    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 /**
  * A screen pushed over the library. Back (the arrow, the system gesture, or Escape with a keyboard)
- * closes it. Tab stays inside: the library behind the page is not inert, so a focus that walked out
- * would land on a control the page covers.
+ * closes it. The dialog layer stack makes the library behind it inert, traps Tab inside the top
+ * layer, and keeps Escape single-purpose when a sheet opens above this page.
  */
 export function FullPage(props: {
     title: string;
@@ -66,49 +63,7 @@ export function FullPage(props: {
     const panelRef = useRef<HTMLDivElement | null>(null);
     const { onClose } = props;
     useBackLayer(true, onClose);
-
-    useEffect(() => {
-        const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === "Escape") {
-                event.stopPropagation();
-                onClose();
-                return;
-            }
-            if (event.key !== "Tab") {
-                return;
-            }
-            const panel = panelRef.current;
-            if (!panel) {
-                return;
-            }
-            // A menu sheet portals in above the page as a second dialog; while it is up, it owns Tab.
-            const dialogs = document.querySelectorAll('[role="dialog"]');
-            if (dialogs[dialogs.length - 1] !== panel) {
-                return;
-            }
-            const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-                .filter(element => element.getClientRects().length > 0);
-            if (focusable.length === 0) {
-                event.preventDefault();
-                panel.focus();
-                return;
-            }
-            const first = focusable[0]!;
-            const last = focusable[focusable.length - 1]!;
-            const active = document.activeElement;
-            const inside = active !== null && panel.contains(active);
-            if (event.shiftKey ? !inside || active === first || active === panel : !inside || active === last) {
-                event.preventDefault();
-                (event.shiftKey ? last : first).focus();
-            }
-        };
-        window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
-    }, [onClose]);
-
-    useEffect(() => {
-        panelRef.current?.focus();
-    }, []);
+    useDialogLayer(panelRef, panelRef, onClose);
 
     return createPortal(
         <div

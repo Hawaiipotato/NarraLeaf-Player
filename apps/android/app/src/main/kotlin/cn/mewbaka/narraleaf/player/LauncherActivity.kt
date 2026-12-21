@@ -2,18 +2,20 @@ package cn.mewbaka.narraleaf.player
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.UiModeManager
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.RenderProcessGoneDetail
@@ -29,10 +31,20 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import cn.mewbaka.narraleaf.player.core.BoundedCopy
+import cn.mewbaka.narraleaf.player.core.GameLibrary
 import cn.mewbaka.narraleaf.player.core.InstallReport
+import cn.mewbaka.narraleaf.player.core.LaunchPlan
 import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
+import cn.mewbaka.narraleaf.player.core.SafeSaveExport
+import cn.mewbaka.narraleaf.player.core.SafeSaveExportTarget
+import cn.mewbaka.narraleaf.player.core.SaveExportDurability
+import cn.mewbaka.narraleaf.player.core.SettingsStore
+import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.UUID
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -58,15 +70,44 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     private var replyProxy: JavaScriptReplyProxy? = null
     private val queuedEvents = mutableListOf<String>()
     private var pendingPick: Pair<Int, (List<Uri>) -> Unit>? = null
+    private var pendingPickRequest: Int? = null
     /** Whether the page has a sheet or page open that Back should close (`setBackHandler`). */
     private var backClaimed = false
     private var backCallback: Any? = null
     /** The status bar and gesture bar heights in CSS pixels, handed to the page as `--nl-inset-*`. */
     private var pageInsets = 0f to 0f
+    private var webViewDestroyed = false
+    /** The preference this Activity's base configuration was built for; changes recreate it. */
+    private var configuredTheme = "system"
+
+    /**
+     * Apply a fixed light/dark preference to this Activity's resources on every supported Android
+     * version. `UiModeManager.setApplicationNightMode` exists only on Android 12+, while the WebView
+     * reads `prefers-color-scheme` from its host context's `uiMode`; this is the platform equivalent
+     * of AppCompat's night-mode configuration override without adding a dependency.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val theme = SettingsStore(File(newBase.filesDir, "launcher-settings.json")).get().theme
+        configuredTheme = theme
+        if (theme != "light" && theme != "dark") {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val configuration = Configuration(newBase.resources.configuration)
+        val night = if (theme == "dark") Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        configuration.uiMode = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        super.attachBaseContext(newBase.createConfigurationContext(configuration))
+    }
 
     @SuppressLint("RequiresFeature")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingPickRequest = savedInstanceState?.getInt(STATE_PENDING_PICK, 0)?.takeIf { it != 0 }
+        if (pendingPickRequest != null) {
+            // The callback belongs to the destroyed Activity. The WebView reloads after recreation,
+            // so fail the interrupted picker visibly instead of silently hanging the page request.
+            root.post { toast("info", app.messages.t("errors.pickerInterrupted")) }
+        }
         app = PlayerApp.of(this)
         dialogs = Dialogs(this)
         root = FrameLayout(this)
@@ -88,8 +129,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            settings.textZoom = 100
-            settings.setSupportZoom(false)
+            settings.textZoom = WebAccessibility.textZoomPercent(resources.configuration.fontScale)
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     assets.intercept(request) ?: blocked()
@@ -110,9 +153,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 override fun onPageFinished(view: WebView, url: String?) = pushInsets()
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    // The page cannot be revived in this WebView; everything it shows comes from the
-                    // stores, so start the activity over rather than letting the app go down.
+                    // The page cannot be revived in this WebView; destroy it before recreating so no
+                    // dead renderer stays attached while the Activity lifecycle replaces it.
                     Log.w(TAG, "Launcher renderer gone (crashed=${detail.didCrash()})")
+                    destroyLauncherWebView()
                     recreate()
                     return true
                 }
@@ -170,21 +214,36 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingPickRequest?.let { outState.putInt(STATE_PENDING_PICK, it) }
+    }
+
     override fun onDestroy() {
         app.removeListener(this)
         dialogs.dismissAll()
         pendingPick?.second?.invoke(emptyList())
         pendingPick = null
-        if (::webView.isInitialized) {
-            webView.destroy()
-        }
+        pendingPickRequest = null
+        destroyLauncherWebView()
         super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::webView.isInitialized) {
-            applyTheme(app.settings.get().theme)
+        val theme = app.settings.get().theme
+        if (theme != "system") {
+            val actualDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            if (actualDark != (theme == "dark")) {
+                // A fixed preference must not be overwritten when the system theme changes; rebuild
+                // the configuration context so the WebView keeps the selected appearance.
+                recreate()
+                return
+            }
+        }
+        if (::webView.isInitialized && !webViewDestroyed) {
+            webView.settings.textZoom = WebAccessibility.textZoomPercent(newConfig.fontScale)
+            applyTheme(theme)
         }
     }
 
@@ -239,7 +298,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 service.setSettings(arg(0)).also { result ->
                     if (result.isOk()) {
                         val theme = app.settings.get().theme
-                        app.main.post { applyTheme(theme) }
+                        app.main.post { updateTheme(theme) }
                     }
                 }
             }
@@ -318,20 +377,29 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(failure ?: LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
                 return@execute
             }
-            app.launching.add(plan.game.gameId)
-            app.main.post {
-                try {
-                    startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
-                } catch (error: Exception) {
-                    app.launching.remove(plan.game.gameId)
+            startPlannedGame(plan, reply)
+        }
+    }
+
+    /** Start [plan] on the main thread, record the launch and optionally answer a bridge request. */
+    private fun startPlannedGame(plan: LaunchPlan, reply: ((JsonElement) -> Unit)? = null) {
+        app.launching.add(plan.game.gameId)
+        app.main.post {
+            try {
+                startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
+            } catch (error: Exception) {
+                app.launching.remove(plan.game.gameId)
+                if (reply != null) {
                     reply(LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
-                    return@post
+                } else {
+                    toast("error", app.messages.t("launcher.errors.launchFailed"))
                 }
-                app.io.execute {
-                    app.service.recordLaunch(plan.game.gameId)
-                    app.notifyLibraryChanged()
-                    reply(LauncherService.ok(JsonNull))
-                }
+                return@post
+            }
+            app.io.execute {
+                app.service.recordLaunch(plan.game.gameId)
+                app.notifyLibraryChanged()
+                reply?.invoke(LauncherService.ok(JsonNull))
             }
         }
     }
@@ -361,16 +429,21 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     }
 
     private fun handlePackageIntent(intent: Intent?) {
-        val uris = when (intent?.action) {
-            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
-            Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra())
-            Intent.ACTION_SEND_MULTIPLE -> intent.streamExtras()
-            else -> emptyList()
-        }
+        val uris = intent?.documentUris().orEmpty()
         if (uris.isEmpty()) {
             return
         }
-        app.io.execute { reportInstallResults(install(uris)) }
+        app.io.execute {
+            val reports = install(uris)
+            reportInstallResults(reports)
+            val gameId = GameLibrary.autoLaunchTarget(reports) ?: return@execute
+            val (plan, _) = app.service.planExternalLaunch(gameId)
+            if (plan == null) {
+                toast("error", app.messages.t("launcher.errors.launchFailed"))
+                return@execute
+            }
+            startPlannedGame(plan)
+        }
     }
 
     /** Copy each document to the cache and install it, asking the library's questions as dialogs. */
@@ -380,7 +453,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             val name = displayName(uri) ?: uri.lastPathSegment ?: "package.nlgame"
             val copy = File(cacheDir, "imports/${UUID.randomUUID()}.nlgame")
             try {
-                copyToFile(uri, copy)
+                copyToFile(uri, copy, BoundedCopy.MAX_GAME_PACKAGE_BYTES)
                 app.library.install(copy, name, prompts)
             } catch (error: Exception) {
                 Log.w(TAG, "Cannot install $name", error)
@@ -436,11 +509,17 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             }
             app.executeExport {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
+                val previous = File(cacheDir, "exports/${UUID.randomUUID()}.previous")
                 try {
+                    var durability: SaveExportDurability? = null
+                    // The service hands over a verified, pinned snapshot; SafeSaveExport snapshots the
+                    // picked document before replacing it and restores it if the provider fails.
                     val result = app.service.exportSave(gameId, scratch) { input ->
                         try {
-                            val output = contentResolver.openOutputStream(target, "wt") ?: error("No output stream")
-                            output.use { stream -> input.copyTo(stream) }
+                            val exported = SafeSaveExport.write(SafExportTarget(target), previous) { output ->
+                                input.copyTo(output)
+                            }
+                            durability = exported.durability
                         } catch (error: Exception) {
                             throw java.io.IOException(app.messages.t("errors.exportFailed"), error)
                         }
@@ -450,12 +529,20 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                         return@executeExport
                     }
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
-                    reply(LauncherService.ok(buildJsonObject {
-                        put("path", JsonPrimitive(name))
-                        put("durability", JsonPrimitive("limited"))
-                    }))
+                    reply(
+                        LauncherService.ok(
+                            buildJsonObject {
+                                put("path", JsonPrimitive(name))
+                                put("durability", JsonPrimitive((durability ?: SaveExportDurability.LIMITED).wireValue))
+                            },
+                        ),
+                    )
                 } catch (error: Exception) {
+                    Log.w(TAG, "Cannot export save to $target", error)
                     reply(LauncherService.fail("io_error", app.messages.t("errors.exportFailed")))
+                } finally {
+                    scratch.delete()
+                    previous.delete()
                 }
             }
         }
@@ -479,7 +566,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
             app.io.execute {
                 val scratch = File(cacheDir, "imports/${UUID.randomUUID()}.nlsave")
                 try {
-                    copyToFile(source, scratch)
+                    copyToFile(source, scratch, BoundedCopy.MAX_SAVE_FILE_BYTES)
                     val result = app.service.importSave(gameId, scratch)
                     if (result.isOk()) {
                         app.notifyLibraryChanged()
@@ -512,10 +599,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         // One picker at a time; a second request cancels the first.
         pendingPick?.second?.invoke(emptyList())
         pendingPick = requestCode to onResult
+        pendingPickRequest = requestCode
         try {
             startActivityForResult(intent, requestCode)
         } catch (missing: ActivityNotFoundException) {
             pendingPick = null
+            pendingPickRequest = null
             onResult(emptyList())
         }
     }
@@ -525,6 +614,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         super.onActivityResult(requestCode, resultCode, data)
         val pending = pendingPick?.takeIf { it.first == requestCode } ?: return
         pendingPick = null
+        pendingPickRequest = null
         val uris = if (resultCode != RESULT_OK || data == null) {
             emptyList()
         } else {
@@ -534,11 +624,49 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         pending.second(uris)
     }
 
-    private fun copyToFile(uri: Uri, target: File) {
-        target.parentFile?.mkdirs()
-        val input = contentResolver.openInputStream(uri) ?: error("No input stream for $uri")
-        input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
+    /**
+     * SAF has no portable atomic rename. [SafeSaveExport] snapshots the chosen document before
+     * replacing it and restores it if writing fails; FD sync confirms durability where the provider
+     * exposes a file descriptor, otherwise the result is explicitly `limited`.
+     */
+    private inner class SafExportTarget(private val uri: Uri) : SafeSaveExportTarget {
+        override fun snapshotTo(backup: File): Boolean {
+            val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull() ?: return false
+            return runCatching {
+                input.use { source ->
+                    BoundedCopy.copyToFile(source, backup, BoundedCopy.MAX_SAVE_FILE_BYTES)
+                }
+            }.isSuccess
+        }
+
+        override fun openOutput(): OutputStream {
+            val descriptor = contentResolver.openFileDescriptor(uri, "wt")
+            if (descriptor != null) {
+                return ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+            }
+            return contentResolver.openOutputStream(uri, "wt") ?: error("No output stream for $uri")
+        }
+
+        override fun sync(output: OutputStream): Boolean {
+            val fileOutput = output as? FileOutputStream ?: return false
+            return runCatching { fileOutput.fd.sync() }.isSuccess
+        }
     }
+
+    private fun copyToFile(uri: Uri, target: File, maxBytes: Long) {
+        val declared = declaredSize(uri)
+        if (declared != null && declared > maxBytes) {
+            throw BoundedCopy.LimitExceededException(maxBytes)
+        }
+        val input = contentResolver.openInputStream(uri) ?: error("No input stream for $uri")
+        input.use { stream -> BoundedCopy.copyToFile(stream, target, maxBytes) }
+    }
+
+    private fun declaredSize(uri: Uri): Long? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+        }
+    }.getOrNull()
 
     private fun displayName(uri: Uri): String? = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -562,23 +690,41 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
     }
 
-    /**
-     * Theme the window and the page. The page follows prefers-color-scheme, which the WebView takes
-     * from the app's night mode; on Android 12 and later that can be set for this app alone.
-     */
-    private fun applyTheme(theme: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val mode = when (theme) {
-                "light" -> UiModeManager.MODE_NIGHT_NO
-                "dark" -> UiModeManager.MODE_NIGHT_YES
-                else -> UiModeManager.MODE_NIGHT_AUTO
-            }
-            getSystemService(UiModeManager::class.java)?.setApplicationNightMode(mode)
+    private fun destroyLauncherWebView() {
+        if (!::webView.isInitialized || webViewDestroyed) {
+            return
         }
-        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        webViewDestroyed = true
+        replyProxy = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+    }
+
+    /**
+     * The page follows prefers-color-scheme, which the WebView takes from this Activity's
+     * configuration: [attachBaseContext] supplies a fixed light/dark mode, while `system` uses the
+     * current configuration. Updating the preference recreates the Activity so the WebView picks up
+     * the new configuration on every supported Android version.
+     */
+    private fun updateTheme(theme: String) {
+        applyTheme(theme)
+        if (theme != configuredTheme && !isFinishing) {
+            configuredTheme = theme
+            recreate()
+        }
+    }
+
+    private fun applyTheme(theme: String) {
+        val dark = when (theme) {
+            "dark" -> true
+            "light" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
         val color = getColor(if (dark) R.color.surface_dark else R.color.surface_light)
         root.setBackgroundColor(color)
-        webView.setBackgroundColor(color)
+        if (::webView.isInitialized && !webViewDestroyed) {
+            webView.setBackgroundColor(color)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
@@ -652,7 +798,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     }
 
     private fun pushInsets() {
-        if (!::webView.isInitialized) {
+        if (!::webView.isInitialized || webViewDestroyed) {
             return
         }
         val (top, bottom) = pageInsets
@@ -669,6 +815,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         private const val REQUEST_INSTALL = 1
         private const val REQUEST_EXPORT = 2
         private const val REQUEST_IMPORT = 3
+        private const val STATE_PENDING_PICK = "pending-pick"
 
         @Suppress("DEPRECATION")
         private const val LAYOUT_BEHIND_BARS = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
@@ -685,6 +832,27 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
 }
 
 internal fun JsonObject.isOk(): Boolean = (this["ok"] as? JsonPrimitive)?.content == "true"
+
+/**
+ * Documents delivered by VIEW or SEND. Some share targets put the URI only in ClipData, and
+ * ACTION_SEND_MULTIPLE can use either EXTRA_STREAM or ClipData, so collect all sources and remove
+ * duplicates while preserving order.
+ */
+internal fun Intent.documentUris(): List<Uri> {
+    val candidates = when (action) {
+        Intent.ACTION_VIEW -> listOfNotNull(data)
+        Intent.ACTION_SEND -> listOfNotNull(streamExtra())
+        Intent.ACTION_SEND_MULTIPLE -> streamExtras()
+        else -> emptyList()
+    }.toMutableList()
+    val clip = clipData
+    if (clip != null) {
+        for (index in 0 until clip.itemCount) {
+            clip.getItemAt(index).uri?.let(candidates::add)
+        }
+    }
+    return candidates.distinct()
+}
 
 @Suppress("DEPRECATION")
 private fun Intent.streamExtra(): Uri? =

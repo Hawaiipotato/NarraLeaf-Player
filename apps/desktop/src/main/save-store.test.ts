@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSave, gameId, slotColumns } from "./save-import-fixtures";
 import { saveManifest } from "./save-manifest";
 import { SAVE_SCHEMA_VERSION } from "./save-format";
@@ -18,6 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -34,6 +35,44 @@ function writeSave(gameId: string): void {
         playtimeSeconds: undefined,
     });
     store.close();
+}
+
+
+describe("open", () => {
+    it("initializes a missing save file", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(fs.existsSync(file)).toBe(false);
+        store.open();
+        expect(fs.existsSync(file)).toBe(true);
+        expect(store.summary().count).toBe(0);
+        store.close();
+    });
+
+    it.each([
+        ["zero-byte", () => fs.writeFileSync(fileForTest(), "")],
+        ["empty SQLite database", () => {
+            const database = new Database(fileForTest());
+            try {
+                database.exec("CREATE TABLE seed (value TEXT); DROP TABLE seed;");
+            } finally {
+                database.close();
+            }
+        }],
+    ])("rejects an existing %s without modifying it", (_label, writeFile) => {
+        writeFile();
+        const file = fileForTest();
+        const before = fs.readFileSync(file);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.open()).toThrowError(expect.objectContaining({ code: "corrupt" }));
+        expect(store.isOpen()).toBe(false);
+        expect(fs.existsSync(file)).toBe(true);
+        expect(fs.readFileSync(file).equals(before)).toBe(true);
+    });
+});
+
+function fileForTest(): string {
+    return path.join(root, SaveStore.fileNameFor(gameId));
 }
 
 describe("save import validation", () => {
@@ -257,6 +296,62 @@ describe("save import validation", () => {
             database.close();
         }
         expect(() => validateSaveFile(candidate, "@a/other")).toThrowError(expect.objectContaining({ code: "conflict" }));
+    });
+});
+
+
+describe("import recovery", () => {
+    it("quarantines a corrupt live save and publishes a valid import", () => {
+        const savesDir = path.join(root, "saves");
+        fs.mkdirSync(savesDir, { recursive: true });
+        const registry = new SaveStoreRegistry(savesDir, "0.0.0-test");
+        try {
+            const live = registry.filePathFor(gameId);
+            const damaged = Buffer.from("not a sqlite save");
+            fs.writeFileSync(live, damaged);
+            const candidate = createSave(root);
+
+            expect(registry.importFrom(gameId, candidate).count).toBe(0);
+            const store = registry.get(gameId);
+            store.write({
+                id: "slot-1",
+                savedGame: { recovered: true },
+                capture: null,
+                metadata: null,
+                compatibility: undefined,
+                playtimeSeconds: undefined,
+            });
+            expect(store.read("slot-1")?.savedGame).toEqual({ recovered: true });
+            store.close();
+
+            const preserved = fs.readdirSync(registry.backupsDirectory).filter(name => name.includes("-corrupt-"));
+            expect(preserved).toHaveLength(1);
+            expect(preserved[0]).toMatch(/^a__b-corrupt-.*\.nlsave$/);
+            expect(fs.readFileSync(path.join(registry.backupsDirectory, preserved[0]!)).equals(damaged)).toBe(true);
+            expect(fs.readdirSync(savesDir).filter(name => name.startsWith(".import-"))).toEqual([]);
+        } finally {
+            registry.closeAll();
+        }
+    });
+
+    it("restores a damaged live save when publishing the import fails", () => {
+        const live = path.join(root, SaveStore.fileNameFor(gameId));
+        const damaged = Buffer.from("not a sqlite save");
+        fs.writeFileSync(live, damaged);
+        const candidate = createSave(root);
+        const store = new SaveStore(gameId, live, backupsDir, "0.0.0-test");
+        const realRename = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[0]).endsWith(".tmp")) {
+                throw new Error("publish failed");
+            }
+            return realRename(...args);
+        });
+
+        expect(() => store.recoverImportFrom(candidate)).toThrow("publish failed");
+        expect(fs.readFileSync(live).equals(damaged)).toBe(true);
+        expect(fs.readdirSync(backupsDir)).toEqual([]);
+        expect(fs.readdirSync(root).filter(name => name.startsWith(".import-"))).toEqual([]);
     });
 });
 
@@ -683,5 +778,88 @@ describe("managed save removal", () => {
         }
         expect(fs.readFileSync(backup)).toEqual(before);
         expect(validateSaveFile(source, gameId).count).toBe(1);
+    });
+});
+
+
+describe("cooperative directory locks", () => {
+    function externalLock(directory: string): void {
+        fs.writeFileSync(path.join(directory, ".nlplayer-lock"), JSON.stringify({
+            pid: 999999, token: "other-writer", startedAt: Date.now(),
+        }));
+    }
+
+    const writeInput = {
+        id: "slot-1",
+        savedGame: { meta: { lastSentence: "Hello" } },
+        capture: null,
+        metadata: null,
+        compatibility: undefined,
+        playtimeSeconds: undefined,
+    };
+
+    it("refuses to open a save while another process holds the saves directory lock", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        externalLock(root);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.open()).toThrow(/Another NarraLeaf operation/);
+        expect(fs.existsSync(file)).toBe(false);
+        expect(fs.existsSync(path.join(backupsDir, ".nlplayer-lock"))).toBe(false);
+    });
+
+    it("refuses imports while another process holds the backups directory lock and releases its partial locks", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        const candidate = createSave(root);
+        const before = fs.readFileSync(file);
+        externalLock(backupsDir);
+        expect(() => store.importFrom(candidate)).toThrow(/Another NarraLeaf operation/);
+        expect(fs.existsSync(path.join(root, ".nlplayer-lock"))).toBe(false);
+        expect(fs.readFileSync(file).equals(before)).toBe(true);
+        expect(store.listHeaders().map(header => header.id)).toEqual(["slot-1"]);
+        fs.unlinkSync(path.join(backupsDir, ".nlplayer-lock"));
+        store.importFrom(candidate);
+        expect(store.listHeaders()).toEqual([]);
+    });
+
+    it("refuses import while locked and leaves the live save intact", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const before = fs.readFileSync(file);
+        const candidate = createSave(root);
+        externalLock(root);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.importFrom(candidate)).toThrow(/Another NarraLeaf operation/);
+        expect(fs.readFileSync(file).equals(before)).toBe(true);
+        expect(fs.readdirSync(root).filter(name => name.startsWith(".import-"))).toEqual([]);
+    });
+
+    it("locks export destinations and preserves an absent destination on contention", () => {
+        writeSave(gameId);
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const exportDir = path.join(root, "exports");
+        fs.mkdirSync(exportDir);
+        const destination = path.join(exportDir, "a__b-20261201.nlsave");
+        externalLock(exportDir);
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test");
+        expect(() => store.exportTo(destination)).toThrow(/Another NarraLeaf operation/);
+        expect(fs.existsSync(destination)).toBe(false);
+        fs.unlinkSync(path.join(exportDir, ".nlplayer-lock"));
+        store.exportTo(destination);
+        expect(isBackupOfGame(destination, gameId)).toBe(true);
+    });
+
+    it("leaves no lock files after normal operations", () => {
+        writeSave(gameId);
+        const store = new SaveStore(gameId, path.join(root, SaveStore.fileNameFor(gameId)), backupsDir, "0.0.0-test");
+        store.write(writeInput);
+        store.setPersistence("seen", true);
+        store.summary();
+        const exportDir = path.join(root, "exports");
+        fs.mkdirSync(exportDir);
+        store.exportTo(path.join(exportDir, "export.nlsave"));
+        expect(fs.existsSync(path.join(root, ".nlplayer-lock"))).toBe(false);
+        expect(fs.existsSync(path.join(backupsDir, ".nlplayer-lock"))).toBe(false);
     });
 });

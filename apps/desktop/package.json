@@ -1,6 +1,6 @@
 {
   "name": "@narraleaf/player-desktop",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "NarraLeaf Player desktop launcher for Windows and macOS",
   "license": "MPL-2.0",
@@ -11,14 +11,14 @@
     "dist": "electron-vite build && electron-builder",
     "typecheck": "tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
-    "rebuild:native": "electron-builder install-app-deps",
+    "rebuild:native": "node scripts/rebuild-native.mjs",
     "smoke:packaged": "node scripts/smoke-packaged.mjs"
   },
   "dependencies": {
-    "@narraleaf/player-format": "0.1.0",
-    "@narraleaf/player-launcher-i18n": "0.1.0",
-    "@narraleaf/player-launcher-protocol": "0.1.0",
-    "@narraleaf/player-protocol": "0.1.0",
+    "@narraleaf/player-format": "1.0.0",
+    "@narraleaf/player-launcher-i18n": "1.0.0",
+    "@narraleaf/player-launcher-protocol": "1.0.0",
+    "@narraleaf/player-protocol": "1.0.0",
     "better-sqlite3": "^12.11.1"
   },
   "devDependencies": {

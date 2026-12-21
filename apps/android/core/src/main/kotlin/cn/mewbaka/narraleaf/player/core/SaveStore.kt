@@ -68,6 +68,36 @@ class SaveStore(
     fun close() = Unit
     fun isOpen(): Boolean = false
 
+    /**
+     * An existing zero-byte file, or a SQLite database without any of our tables, is a damaged save
+     * rather than a first run: initializing it would hide the evidence the player needs to recover.
+     * Leave the bytes untouched so the damage stays reportable.
+     */
+    internal fun rejectUninitialized() {
+        val stat = entry(file) ?: return
+        if (!stat.isRegularFile) return
+        if (stat.size() == 0L) {
+            throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+        }
+        if (hasCompanions(file)) return
+        try {
+            checkJournalHeader(file, messages)
+        } catch (_: Exception) {
+            return
+        }
+        try {
+            driver.open(sqlitePath(file), SQLITE_OPEN_READONLY or SQLITE_OPEN_NOFOLLOW).use { db ->
+                if (isEmptyDatabase(db)) {
+                    throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+                }
+            }
+        } catch (error: SaveStoreException) {
+            throw error
+        } catch (_: Exception) {
+            // Other damage is reported by the operations that read the file, with table-level evidence.
+        }
+    }
+
     private fun conflict(key: String = "saveChanged"): Nothing =
         throw SaveStoreException(SaveStoreErrorCode.CONFLICT, messages.t("errors.$key"))
 
@@ -528,12 +558,46 @@ class SaveStore(
         if (!eligible() || entry(source)?.isRegularFile != true || hasCompanions(source)) conflict("saveReadFailed")
         val sourceId = platform.identify(source)
         val selected = platform.readOnly(source, sourceId).use { it.digest() }
-        val original = if (hasSource()) publication.seal(file) else null
+        val livePresent = entry(file) != null
+        var original: Seal? = if (!livePresent) null else try {
+            publication.seal(file)
+        } catch (error: Exception) {
+            val mapped = storeError(error, messages)
+            if (mapped.code != SaveStoreErrorCode.CORRUPT) throw mapped
+            null
+        }
         publication.checkSpace(file.parentFile!!, source.length() + if (original != null) file.length() else 0)
+        // A damaged live file cannot be sealed for the usual backup. Validate the replacement first,
+        // then keep the damaged file in the backups folder instead of letting it block recovery.
+        var quarantined: File? = null
+        fun restoreQuarantine() {
+            val damaged = quarantined ?: return
+            if (entry(file) == null && entry(damaged) != null) {
+                runCatching {
+                    if (damaged.renameTo(file)) {
+                        platform.syncDirectory(file.parentFile!!)
+                        platform.syncDirectory(backupsDir)
+                    }
+                }
+            }
+        }
+        if (livePresent && original == null) {
+            SaveFiles.validate(source, gameId, driver, messages, allowLegacy = true)
+            platform.checkDirectory(backupsDir)
+            val damaged = File(backupsDir, "${file.name}.${IsoTime.forFileName()}-${UUID.randomUUID().toString().take(6)}.corrupt")
+            if (!file.renameTo(damaged)) throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
+            platform.syncDirectory(file.parentFile!!)
+            platform.syncDirectory(backupsDir)
+            quarantined = damaged
+        }
         var candidate = try {
             publication.begin(journal, Purpose.IMPORT, file, original = original)
         } catch (_: NameOccupied) {
+            restoreQuarantine()
             conflict()
+        } catch (error: Exception) {
+            restoreQuarantine()
+            throw error
         }
         try {
             val copy = candidate.work
@@ -582,6 +646,7 @@ class SaveStore(
             } catch (cleanup: Exception) {
                 error.addSuppressed(cleanup)
             }
+            restoreQuarantine()
             if (error is NameOccupied) conflict()
             throw error
         }
@@ -885,8 +950,20 @@ class SaveStoreRegistry(
     fun get(gameId: String): SaveStore {
         stores[gameId]?.let { return it }
         val store = SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, messages, platform)
+        store.rejectUninitialized()
         stores[gameId] = store
         return store
+    }
+
+    /**
+     * Import through the registry so a damaged live file can be recovered even when `get()` refuses
+     * it. The store is cached only once the import has produced a valid save.
+     */
+    @Synchronized
+    fun importFrom(gameId: String, source: File, eligible: () -> Boolean = { true }): SaveSummary {
+        val existing = stores[gameId]
+        val store = existing ?: SaveStore(gameId, fileFor(gameId), backupsDirectory, playerVersion, driver, messages, platform)
+        return store.importFrom(source, eligible).also { stores[gameId] = store }
     }
 
     /** A summary without creating a file for a game that has never saved. */
@@ -1029,6 +1106,12 @@ internal fun pragmaLong(database: SQLiteConnection, name: String): Long =
 
 private fun changes(database: SQLiteConnection): Long =
     database.prepare("SELECT changes()").use { if (it.step()) it.getLong(0) else 0L }
+
+private fun isEmptyDatabase(database: SQLiteConnection): Boolean =
+    database.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").use {
+        it.step()
+        it.getLong(0) == 0L
+    }
 
 private fun writeMeta(database: SQLiteConnection, key: String, value: String) {
     database.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").use {
