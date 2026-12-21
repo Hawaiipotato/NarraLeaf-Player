@@ -188,8 +188,8 @@ jobs:
           set -euo pipefail
           if [[ "${{ matrix.name }}" == macos-* ]]; then
             # Verify what users actually download, not only the intermediate
-            # unpacked directory. DMG and ZIP each carry their own signature and
-            # notarization ticket after electron-builder finishes.
+            # unpacked directory. The .app inside each archive carries the
+            # Developer ID signature and the stapled notarization ticket.
             dmg=$(find apps/desktop/release -maxdepth 1 -type f -name '*.dmg' | head -n 1)
             zip=$(find apps/desktop/release -maxdepth 1 -type f -name '*.zip' | head -n 1)
             test -n "$dmg" && test -f "$dmg" || { echo "::error::macOS DMG was not produced"; exit 1; }
@@ -213,11 +213,18 @@ jobs:
               }
               xcrun stapler validate "$app"
               spctl --assess --type execute --verbose=4 "$app"
+              for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+                test -f "$app/Contents/Resources/$document" || {
+                  echo "::error::macOS app is missing release document $document"
+                  exit 1
+                }
+              done
             }
 
-            # A DMG is a disk image, not an app bundle. Verify its signature,
-            # then mount read-only and verify the app inside it.
-            codesign --verify --strict --verbose=2 "$dmg"
+            # A DMG is a disk image, and electron-builder leaves dmg.sign off
+            # by default. Verify the image itself, then mount it read-only and
+            # verify the signed/notarized app that users will actually run.
+            hdiutil verify "$dmg"
             rm -rf "$dmg_mount"
             mkdir -p "$dmg_mount"
             hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$dmg_mount" -quiet
@@ -248,6 +255,13 @@ jobs:
                   throw "Windows artifact has no signer certificate"
                 }
               '
+            done
+            unpacked="apps/desktop/release/win-unpacked/resources"
+            for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+              test -f "$unpacked/$document" || {
+                echo "::error::Windows app is missing release document $document"
+                exit 1
+              }
             done
           fi
 
@@ -326,12 +340,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
-          test -n "$apk" || { echo "::error::no Android release APK was produced"; exit 1; }
-          [[ "$apk" != *unsigned* ]] || { echo "::error::tagged Android APK is unsigned"; exit 1; }
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk" || { echo "::error::tagged Android release APK was not produced as app-release.apk"; exit 1; }
           bundle="app/build/outputs/bundle/release/app-release.aab"
           test -f "$bundle" || { echo "::error::no signed Android App Bundle was produced"; exit 1; }
           unzip -Z1 "$bundle" | grep -Eiq '^META-INF/[^/]+\.(RSA|EC|DSA)$' || { echo "::error::tagged Android App Bundle is unsigned"; exit 1; }
+          bundle_verification=$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$bundle" 2>&1)
+          printf '%s\n' "$bundle_verification"
+          grep -q '^jar verified\.$' <<<"$bundle_verification" || { echo "::error::tagged Android App Bundle signature is invalid"; exit 1; }
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           apksigner=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -x "$apksigner" || { echo "::error::apksigner was not found"; exit 1; }
@@ -342,8 +358,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
+          apk=app/build/outputs/apk/release/app-release.apk
+          if [[ ! -f "$apk" ]]; then
+            apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
+          fi
+          test -f "$apk" || { echo "::error::no Android release APK was produced"; exit 1; }
           bundle=app/build/outputs/bundle/release/app-release.aab
+          test -f "$bundle" || { echo "::error::no Android App Bundle was produced"; exit 1; }
           for file in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
             unzip -Z1 "$apk" | grep -Fx "assets/licenses/$file" >/dev/null || {
               echo "::error::release APK is missing assets/licenses/$file"
@@ -382,19 +403,28 @@ jobs:
         with:
           path: dist-artifacts
 
-      - name: Generate SHA256 checksums
+      - name: Stage release assets and generate SHA256 checksums
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
-          test "${#files[@]}" -gt 0 || { echo "::error::no release files found"; exit 1; }
+          rm -rf dist-release
+          mkdir -p dist-release
+          mapfile -t downloaded < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
+          test "${#downloaded[@]}" -gt 0 || { echo "::error::no release files found"; exit 1; }
+          for file in "${downloaded[@]}"; do
+            name=$(basename "$file")
+            test ! -e "dist-release/$name" || { echo "::error::two platforms produced the same asset name: $name"; exit 1; }
+            cp "$file" "dist-release/$name"
+          done
           (
-            cd dist-artifacts
-            find . -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) -print0 \
-              | sort -z \
-              | xargs -0 sha256sum > SHA256SUMS
+            cd dist-release
+            for file in *; do
+              if [[ -f "$file" && "$file" != "SHA256SUMS" ]]; then
+                sha256sum "$file"
+              fi
+            done > SHA256SUMS
           )
-          cat dist-artifacts/SHA256SUMS
+          cat dist-release/SHA256SUMS
 
       # gh is preinstalled on the runner, so no third-party action is pulled in
       # to touch the release. Re-running against an existing tag refreshes its
@@ -407,7 +437,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' -o -name 'SHA256SUMS' \) | sort)
+          mapfile -t files < <(find dist-release -maxdepth 1 -type f | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms
