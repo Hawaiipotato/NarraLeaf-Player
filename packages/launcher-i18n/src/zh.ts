@@ -46,6 +46,7 @@ export const zh = {
         },
         tile: {
             running: "正在运行",
+            saveCorrupt: "存档需要恢复",
             moreActions: "更多操作",
             lastPlayed: "上次游玩 {time}",
             size: {

@@ -46,6 +46,7 @@ export const ja = {
         },
         tile: {
             running: "実行中",
+            saveCorrupt: "セーブの復旧が必要",
             moreActions: "その他の操作",
             lastPlayed: "前回のプレイ {time}",
             size: {

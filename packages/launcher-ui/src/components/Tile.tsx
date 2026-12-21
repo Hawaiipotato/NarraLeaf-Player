@@ -104,6 +104,14 @@ export function Tile(props: {
                 {/* A hover wash over whichever face is up. Media, so it stays white on any theme. */}
                 <span className="pointer-events-none absolute inset-0 bg-white/0 transition-colors duration-150 group-hover:bg-white/[0.06]" />
                 {running ? <RunningBadge small={small} /> : null}
+                {game.saveHealth === "corrupt" ? (
+                    <span
+                        role="status"
+                        className="absolute bottom-1.5 left-1.5 rounded-md bg-danger-solid px-1.5 py-0.5 text-2xs font-medium text-on-danger"
+                    >
+                        {t("launcher.tile.saveCorrupt")}
+                    </span>
+                ) : null}
             </button>
 
             {!small && props.menuButton !== false ? (

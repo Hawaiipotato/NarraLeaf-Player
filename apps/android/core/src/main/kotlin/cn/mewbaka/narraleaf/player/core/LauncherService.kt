@@ -264,7 +264,9 @@ class LauncherService(
             effective = "start"
         }
         // A damaged save file must not hide the game from the launcher.
-        val summary = runCatching { saves.peek(game.gameId) }.getOrDefault(SaveSummary.EMPTY)
+        val saveResult = runCatching { saves.peek(game.gameId) }
+        val summary = saveResult.getOrDefault(SaveSummary.EMPTY)
+        val saveHealth = if (saveResult.isFailure) "corrupt" else "ok"
         val version = encode(game.current.installedAt)
         return buildJsonObject {
             put("gameId", JsonPrimitive(game.gameId))
@@ -282,6 +284,7 @@ class LauncherService(
             put("launchModeOverride", override?.let(::JsonPrimitive) ?: JsonNull)
             put("effectiveLaunchMode", JsonPrimitive(effective))
             put("saveCount", JsonPrimitive(summary.count))
+            put("saveHealth", JsonPrimitive(saveHealth))
             put("latestSaveAt", summary.latestUpdatedAt?.let(::JsonPrimitive) ?: JsonNull)
             put("latestSaveId", summary.latestSaveId?.let(::JsonPrimitive) ?: JsonNull)
             put("latestLine", summary.latestLine?.let(::JsonPrimitive) ?: JsonNull)

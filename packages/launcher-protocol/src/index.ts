@@ -196,6 +196,8 @@ export type LibraryGame = {
     /** What this game resolves to after applying the override and the global default. */
     effectiveLaunchMode: DefaultLaunchMode;
     saveCount: number;
+    /** A live save exists but cannot be read; the library must offer recovery instead of 0 saves. */
+    saveHealth?: "ok" | "corrupt";
     latestSaveAt: string | null;
     latestSaveId: string | null;
     /**

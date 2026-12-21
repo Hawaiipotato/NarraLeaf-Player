@@ -58,6 +58,7 @@ export const en = {
         },
         tile: {
             running: "Running",
+            saveCorrupt: "Save needs recovery",
             moreActions: "More actions",
             lastPlayed: "Last played {time}",
             size: {
