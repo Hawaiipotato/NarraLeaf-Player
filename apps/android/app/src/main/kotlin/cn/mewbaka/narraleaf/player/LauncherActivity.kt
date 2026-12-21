@@ -15,6 +15,7 @@ import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.RenderProcessGoneDetail
@@ -38,6 +39,7 @@ import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
 import cn.mewbaka.narraleaf.player.core.SafeSaveExport
 import cn.mewbaka.narraleaf.player.core.SafeSaveExportTarget
+import cn.mewbaka.narraleaf.player.core.SaveExportDurability
 import cn.mewbaka.narraleaf.player.core.SettingsStore
 import cn.mewbaka.narraleaf.player.core.WebAccessibility
 import java.io.File
@@ -74,6 +76,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     private var backCallback: Any? = null
     /** The status bar and gesture bar heights in CSS pixels, handed to the page as `--nl-inset-*`. */
     private var pageInsets = 0f to 0f
+    private var webViewDestroyed = false
     /** The preference this Activity's base configuration was built for; changes recreate it. */
     private var configuredTheme = "system"
 
@@ -150,9 +153,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 override fun onPageFinished(view: WebView, url: String?) = pushInsets()
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    // The page cannot be revived in this WebView; everything it shows comes from the
-                    // stores, so start the activity over rather than letting the app go down.
+                    // The page cannot be revived in this WebView; destroy it before recreating so no
+                    // dead renderer stays attached while the Activity lifecycle replaces it.
                     Log.w(TAG, "Launcher renderer gone (crashed=${detail.didCrash()})")
+                    destroyLauncherWebView()
                     recreate()
                     return true
                 }
@@ -221,9 +225,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         pendingPick?.second?.invoke(emptyList())
         pendingPick = null
         pendingPickRequest = null
-        if (::webView.isInitialized) {
-            webView.destroy()
-        }
+        destroyLauncherWebView()
         super.onDestroy()
     }
 
@@ -239,7 +241,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 return
             }
         }
-        if (::webView.isInitialized) {
+        if (::webView.isInitialized && !webViewDestroyed) {
             webView.settings.textZoom = WebAccessibility.textZoomPercent(newConfig.fontScale)
             applyTheme(theme)
         }
@@ -301,6 +303,8 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 }
             }
             "setLayout" -> background(reply, notify = true) { service.setLayout(arg(0)) }
+            "getSaveRecoveryNotices" -> background(reply) { service.saveRecoveryNotices() }
+            "listSaveRecovery" -> background(reply) { service.listSaveRecovery(gameIdArg()) }
             "listSaves" -> background(reply) { service.listSaves(gameIdArg()) }
             "readSavePreview" -> background(reply) { service.readSavePreview(gameIdArg(), arg(1).stringOrNull()) }
             "deleteSave" -> background(reply, notify = true) { service.deleteSave(gameIdArg(), arg(1).stringOrNull()) }
@@ -379,10 +383,12 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
 
     /** Start [plan] on the main thread, record the launch and optionally answer a bridge request. */
     private fun startPlannedGame(plan: LaunchPlan, reply: ((JsonElement) -> Unit)? = null) {
+        app.launching.add(plan.game.gameId)
         app.main.post {
             try {
                 startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
             } catch (error: Exception) {
+                app.launching.remove(plan.game.gameId)
                 if (reply != null) {
                     reply(LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
                 } else {
@@ -501,22 +507,33 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(LauncherService.ok(JsonNull))
                 return@startPick
             }
-            app.io.execute {
+            app.executeExport {
                 val scratch = File(cacheDir, "exports/${UUID.randomUUID()}.nlsave")
                 val previous = File(cacheDir, "exports/${UUID.randomUUID()}.previous")
                 try {
-                    val result = app.service.exportSave(gameId, scratch)
+                    var durability: SaveExportDurability? = null
+                    // The service hands over a verified, pinned snapshot; SafeSaveExport snapshots the
+                    // picked document before replacing it and restores it if the provider fails.
+                    val result = app.service.exportSave(gameId, scratch) { input ->
+                        try {
+                            val exported = SafeSaveExport.write(SafExportTarget(target), previous) { output ->
+                                input.copyTo(output)
+                            }
+                            durability = exported.durability
+                        } catch (error: Exception) {
+                            throw java.io.IOException(app.messages.t("errors.exportFailed"), error)
+                        }
+                    }
                     if (!result.isOk()) {
                         reply(result)
-                        return@execute
+                        return@executeExport
                     }
-                    val exported = SafeSaveExport.write(scratch, SafExportTarget(target), previous)
                     val name = displayName(target) ?: target.lastPathSegment.orEmpty()
                     reply(
                         LauncherService.ok(
                             buildJsonObject {
                                 put("path", JsonPrimitive(name))
-                                put("durability", JsonPrimitive(exported.durability.wireValue))
+                                put("durability", JsonPrimitive((durability ?: SaveExportDurability.LIMITED).wireValue))
                             },
                         ),
                     )
@@ -673,6 +690,16 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
     }
 
+    private fun destroyLauncherWebView() {
+        if (!::webView.isInitialized || webViewDestroyed) {
+            return
+        }
+        webViewDestroyed = true
+        replyProxy = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+    }
+
     /**
      * The page follows prefers-color-scheme, which the WebView takes from this Activity's
      * configuration: [attachBaseContext] supplies a fixed light/dark mode, while `system` uses the
@@ -695,7 +722,9 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
         val color = getColor(if (dark) R.color.surface_dark else R.color.surface_light)
         root.setBackgroundColor(color)
-        webView.setBackgroundColor(color)
+        if (::webView.isInitialized && !webViewDestroyed) {
+            webView.setBackgroundColor(color)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
@@ -769,7 +798,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     }
 
     private fun pushInsets() {
-        if (!::webView.isInitialized) {
+        if (!::webView.isInitialized || webViewDestroyed) {
             return
         }
         val (top, bottom) = pageInsets

@@ -3,6 +3,7 @@ package cn.mewbaka.narraleaf.player
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import cn.mewbaka.narraleaf.player.core.CatalogTranslator
 import cn.mewbaka.narraleaf.player.core.GameLibrary
@@ -12,6 +13,7 @@ import cn.mewbaka.narraleaf.player.core.LauncherService
 import cn.mewbaka.narraleaf.player.core.LibraryStateStore
 import cn.mewbaka.narraleaf.player.core.SaveStoreRegistry
 import cn.mewbaka.narraleaf.player.core.SettingsStore
+import cn.mewbaka.narraleaf.player.core.saveMessages
 import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
@@ -23,8 +25,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * Owns the stores both activities share. Everything that touches the library or a save file runs on
- * [io], one thread, so the stores never see two writers; activities post results back to [main].
+ * Owns the shared stores. Save operations also take the private storage lock.
+ * Activities dispatch work to [io] and post results back to [main].
  *
  * Layout under `filesDir`, matching the desktop data directory:
  *
@@ -35,6 +37,14 @@ import kotlinx.serialization.json.JsonObject
  */
 class PlayerApp : Application() {
     val io: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "player-io") }
+    private val exports = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "player-export") }
+
+    // Drain previously queued game requests before dispatching the export. Only the snapshot
+    // and short publication transitions need the store owner lock on the export worker.
+    fun executeExport(task: Runnable) {
+        io.execute { exports.execute(task) }
+    }
+
     val main = Handler(Looper.getMainLooper())
 
     lateinit var messages: CatalogTranslator
@@ -50,7 +60,9 @@ class PlayerApp : Application() {
     lateinit var hostApi: HostApi
         private set
 
-    /** The game a [GameActivity] is showing, or null. Main thread only. */
+    val launching = CopyOnWriteArraySet<String>()
+
+    @Volatile
     var runningGameId: String? = null
         private set
 
@@ -62,8 +74,11 @@ class PlayerApp : Application() {
         val data = filesDir.canonicalFile
         val paths = LauncherPaths(data, File(data, "games"), File(data, "saves"))
         messages = CatalogTranslator(loadCatalogs(), Locale.getDefault().toLanguageTag())
-        library = GameLibrary(paths.gamesDir, messages)
-        saves = SaveStoreRegistry(paths.savesDir, BuildConfig.VERSION_NAME, BundledSQLiteDriver(), messages)
+        saves = SaveStoreRegistry(
+            paths.savesDir, BuildConfig.VERSION_NAME, BundledSQLiteDriver(),
+            saveMessages(messages), AndroidSavePlatform(this),
+        )
+        library = GameLibrary(paths.gamesDir, messages, saves)
         settings = SettingsStore(File(data, "launcher-settings.json"))
         service = LauncherService(
             library = library,
@@ -74,12 +89,26 @@ class PlayerApp : Application() {
             messages = messages,
             playerVersion = BuildConfig.VERSION_NAME,
             iconUrl = { gameId, variant, version -> "${LauncherAssets.ORIGIN}/icons/${encode(gameId)}/$variant?v=$version" },
-            // Read from the io thread; a stale answer only delays a conflict error by one call.
-            runningGameIds = { runningGameId?.let(::setOf) ?: emptySet() },
+            runningGameIds = { launching.toSet() + listOfNotNull(runningGameId) },
         )
-        hostApi = HostApi(saves, File(data, "logs"), BuildConfig.VERSION_NAME)
+        hostApi = HostApi(saves, File(data, "logs"), BuildConfig.VERSION_NAME, library::currentInstallation)
         // No game can be running yet, so versions an update replaced can go now.
-        io.execute { runCatching { library.cleanupOldVersions() } }
+        io.execute {
+            service.recoverSavesAtStartup()
+            runCatching { library.cleanupOldVersions() }
+        }
+    }
+
+    private var lastSaveNotice: String? = null
+
+    fun showSaveNotice(message: String?) {
+        main.post {
+            if (message != null && message != lastSaveNotice) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                notifyLibraryChanged()
+            }
+            lastSaveNotice = message
+        }
     }
 
     fun addListener(listener: LauncherEvents) {
@@ -94,6 +123,7 @@ class PlayerApp : Application() {
     fun setRunningGame(gameId: String?) {
         val previous = runningGameId
         runningGameId = gameId
+        if (gameId != null) launching.remove(gameId)
         previous?.takeIf { it != gameId }?.let { stopped -> listeners.forEach { it.onGameStateChanged(stopped, false) } }
         gameId?.let { started -> listeners.forEach { it.onGameStateChanged(started, true) } }
         listeners.forEach { it.onLibraryChanged() }

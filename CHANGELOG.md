@@ -2,7 +2,7 @@
 
 All notable changes to NarraLeaf Player are recorded here. Version numbers follow the release tag and every packaged target must match the root package version.
 
-## [1.0.0] - 2026-12-20
+## [1.0.0]
 
 ### Added
 

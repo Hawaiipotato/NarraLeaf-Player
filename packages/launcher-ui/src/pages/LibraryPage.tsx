@@ -52,6 +52,7 @@ export function LibraryPage(props: {
     /** Whether the host installs packages dropped on the window, so the empty state can say so. */
     dragAndDrop: boolean;
     liveTiles: boolean;
+    reviewHint: (game: LibraryGame) => string | undefined;
     launchLabel: (game: LibraryGame) => string;
     renamingGroupId: string | null;
     onRenamingGroupChange: (groupId: string | null) => void;
@@ -174,6 +175,7 @@ export function LibraryPage(props: {
                 size={size}
                 running={props.running.has(gameId)}
                 launchLabel={props.launchLabel(game)}
+                review={props.reviewHint(game)}
                 liveTiles={props.liveTiles}
                 draggable={arrangeable}
                 dragging={draggingId === gameId}

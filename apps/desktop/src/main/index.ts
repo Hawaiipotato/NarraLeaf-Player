@@ -56,7 +56,6 @@ let controller: AppController | null = null;
 let launcherLoaded = false;
 const pendingPackageFiles: string[] = [];
 let packageFlush: Promise<void> | null = null;
-const packageFlushWaiters: (() => void)[] = [];
 
 if (!hasSingleInstanceLock) {
     app.quit();
@@ -154,10 +153,7 @@ function flushPendingPackages(): Promise<void> {
     if (packageFlush) return packageFlush;
     const active = controller;
     if (!active) return Promise.resolve();
-    if (pendingPackageFiles.length === 0) {
-        for (const resolve of packageFlushWaiters.splice(0)) resolve();
-        return Promise.resolve();
-    }
+    if (pendingPackageFiles.length === 0) return Promise.resolve();
     // A booth owns the screen; the import waits until the operator leaves the session.
     if (active.isBoothActive()) return Promise.resolve();
     if (!active.hasLauncherWindow()) {
@@ -187,7 +183,6 @@ function flushPendingPackages(): Promise<void> {
 
 /** Run queued file-open requests after a booth releases the launcher. */
 function releasePendingPackages(): void {
-    for (const resolve of packageFlushWaiters.splice(0)) resolve();
     if (pendingPackageFiles.length > 0) void flushPendingPackages();
 }
 
@@ -275,7 +270,7 @@ function registerPlayerIconProtocol(active: AppController): void {
     });
 }
 
-function registerIpc(active: AppController): void {
+export function registerIpc(active: AppController): void {
     ipcMain.on(GAME_CHANNEL.boot, (event: IpcMainEvent) => {
         event.returnValue = active.bootConfigForWebContents(event.sender.id);
     });
@@ -334,6 +329,12 @@ function registerIpc(active: AppController): void {
         resultHandler(active, () => active.resetSaveLocation()));
     ipcMain.handle(LAUNCHER_CHANNEL.revealSaveLocation,
         resultHandler(active, () => active.revealSaveLocation()));
+    ipcMain.handle(LAUNCHER_CHANNEL.reviewSaveLocation,
+        resultHandler(active, (event, gameId: unknown) => active.reviewSaveLocation(requireString(gameId))));
+    ipcMain.handle(LAUNCHER_CHANNEL.confirmSaveLocation,
+        resultHandler(active, (event, id: unknown) => active.confirmSaveLocation(requireString(id))));
+    ipcMain.handle(LAUNCHER_CHANNEL.cancelSaveLocation,
+        resultHandler(active, (event, id: unknown) => active.cancelSaveLocation(requireString(id))));
     ipcMain.handle(LAUNCHER_CHANNEL.listSaves,
         resultHandler(active, (event, gameId: unknown) => active.listSaves(requireString(gameId))));
     ipcMain.handle(LAUNCHER_CHANNEL.readSavePreview,

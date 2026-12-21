@@ -183,6 +183,9 @@ export function installMockLauncher(): void {
         })),
         layout: normalizeLayout(layout, hints()),
         runningGameIds: running,
+        ...(params.has("settings-recovered") ? {
+            notices: [{ kind: "warning" as const, message: "A damaged settings file was preserved. The launcher settings were reset." }],
+        } : {}),
         features: { revealInFileManager: desktop, dragAndDrop: desktop, boothMode: desktop, versionRollback: desktop },
     });
     const ok = <T>(value: T) => Promise.resolve({ ok: true as const, value });
@@ -243,7 +246,7 @@ export function installMockLauncher(): void {
             return ok({ path: savesDir, moved: 4, conflicts: 0 });
         },
         revealSaveLocation: () => ok(null),
-        listSaves: () => ok(slots),
+        listSaves: async () => ({ ok: true, value: slots, fileState: slots.length ? "slots" : "empty" }),
         listGameVersions: () => ok([
             { installId: "1.2.0-mock", version: "1.2.0", installedAt: hoursAgo(2), active: true, signer: null },
             { installId: "1.1.0-mock", version: "1.1.0", installedAt: hoursAgo(50), active: false, signer: null },

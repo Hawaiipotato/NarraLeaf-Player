@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LauncherApi, LibraryGame } from "@narraleaf/player-launcher-protocol";
 import { t } from "../i18n";
+import { TouchLayoutContext } from "../layout/touch";
 import { GameInfo } from "./GameInfo";
 
 afterEach(() => {
@@ -54,6 +55,29 @@ function renderInfo(notify: (kind: "info" | "success" | "error", message: string
         />,
     );
 }
+
+describe("GameInfo layout", () => {
+    it("uses one column on touch hosts even when Android WebView reports a wide viewport", () => {
+        installLauncher({});
+        render(
+            <TouchLayoutContext.Provider value>
+                <GameInfo
+                    game={game}
+                    running={false}
+                    canReveal
+                    notify={vi.fn()}
+                    onClose={vi.fn()}
+                    onChanged={vi.fn()}
+                />
+            </TouchLayoutContext.Provider>,
+        );
+
+        const grid = screen.getByText(t("info.fields.installedAt")).closest("div.grid");
+        expect(grid?.className).toContain("grid-cols-1");
+        expect([...grid!.children].some(child => child.classList.contains("col-span-1"))).toBe(true);
+        expect([...grid!.children].some(child => child.classList.contains("col-span-2"))).toBe(false);
+    });
+});
 
 describe("GameInfo reveal feedback", () => {
     it("reports a failed game-folder reveal", async () => {

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 报告安全漏洞 / Security vulnerability
+    url: https://github.com/NarraLeaf/NarraLeaf-Player/security/advisories/new
+    about: 请私密报告，不要公开提交 Issue / Report privately. Do not open a public issue
+  - name: Studio 编辑器与导出问题 / Studio editor and export issues
+    url: https://github.com/NarraLeaf/NarraLeaf-Studio/issues/new/choose
+    about: 编辑器本身的问题，或导出 .nlgame 时的问题 / Problems in the editor, or when exporting a .nlgame

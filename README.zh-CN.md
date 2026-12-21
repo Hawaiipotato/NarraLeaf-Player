@@ -14,6 +14,18 @@
 
 Player 只运行编译后的游戏包（`.nlgame`），不读取 Studio 的可编辑工程包。iOS 端尚未开始。
 
+## 下载、安装与反馈
+
+1.0.0 的正式下载发布在 [NarraLeaf Player 仓库](https://github.com/NarraLeaf/NarraLeaf-Player)的 Releases 中：
+
+- Windows x64：NSIS 安装包或便携 exe。
+- macOS Apple Silicon：DMG 或 ZIP。
+- Android 8.0 / API 26 及以上：通用 APK；AAB 用于应用商店分发。
+- 下载后请用 `SHA256SUMS` 校验。下载、兼容范围与已知限制见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+- 1.0 使用手动更新，不包含 Linux、iOS、Windows ARM64 或 macOS Intel 产物。
+- Player 的问题与使用反馈请到 [GitHub Issues](https://github.com/NarraLeaf/NarraLeaf-Player/issues)；Studio 编辑器或 `.nlgame` 导出问题请到 [NarraLeaf Studio Issues](https://github.com/NarraLeaf/NarraLeaf-Studio/issues/new/choose)。安全漏洞请通过 [GitHub 私密漏洞报告](https://github.com/NarraLeaf/NarraLeaf-Player/security/advisories/new) 提交。
+- 支持、安全、隐私与版本历史分别见 [SUPPORT.md](SUPPORT.md)、[SECURITY.md](SECURITY.md)、[PRIVACY.md](PRIVACY.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
 当前进度：P0 契约、P1 Studio 导出管线已完成；P2 桌面 MVP 的启动器、游戏库、游戏窗口、SQLite 存档与存档管理已落地。macOS 打包与 `.nlgame` 文件关联已在发布构建中验证；Windows 的 NSIS 安装包、便携 exe 与文件关联尚未在真实 Windows 上验证。桌面端另有面向漫展与社团活动的展台模式：全屏展台运行，退出需要密码；无操作时提前 30 秒预告并清除数据重开，可配置清理范围与声音策略，也可按队列在多款游戏之间轮播。游戏信息里保留最近几个已安装版本，可切回旧版本做快速测试；安装包与解包目录的体积由 `yarn measure:release` 按预算核对。P3 Android 端（Android 8.0 / API 26 起）已有同一套启动器、每个游戏独立的 WebView origin、存档与导入导出；在 API 35 模拟器上验证过桌面导出的 `.nlsave` 导入后槽位与截图一致，Android 导出的文件桌面也能读回。
 
 ## 目录结构

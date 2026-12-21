@@ -71,12 +71,13 @@ class GameActivity : Activity() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
+            gameId?.let { app.launching.remove(it) }
             showGameFailure(app.messages.t("errors.requestFailed"))
             return
         }
         val mode = intent.getStringExtra(EXTRA_MODE)?.takeIf { it in LaunchOptions.MODES } ?: "start"
         val options = LaunchOptions(mode, intent.getStringExtra(EXTRA_SAVE_ID)?.takeIf { mode == "continue" })
-        session = Session(game.gameId, game.manifest, options)
+        session = Session(game.gameId, game.current.installId, game.manifest, options)
         val hostname = GameId.hostname(game.gameId)
         origin = "https://$hostname"
         entryUrl = "$origin/" + game.manifest.entry.split('/').joinToString("/") { PlayerApp.encode(it) }
@@ -119,7 +120,11 @@ class GameActivity : Activity() {
                     if (::session.isInitialized && app.runningGameId == session.gameId) {
                         app.setRunningGame(null)
                     }
-                    showGameFailure(app.messages.t("errors.requestFailed"))
+                    showGameFailure(
+                        app.messages.t("game.crashed.detail"),
+                        retryable = true,
+                        title = app.messages.t("game.crashed.title"),
+                    )
                     return true
                 }
             }
@@ -137,7 +142,7 @@ class GameActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::webView.isInitialized) {
+        if (::webView.isInitialized && !webViewDestroyed) {
             webView.settings.textZoom = WebAccessibility.textZoomPercent(newConfig.fontScale)
         }
     }
@@ -184,17 +189,30 @@ class GameActivity : Activity() {
         webView.destroy()
     }
 
-    /** Show why the game could not start, with one explicit action back to the launcher. */
-    private fun showGameFailure(message: String) {
+    /**
+     * A dead renderer cannot draw the game itself. Retry recreates this Activity with the same
+     * Intent, which keeps the original launch mode and saveId; Back leaves the game.
+     */
+    private fun showGameFailure(message: String, retryable: Boolean = false, title: String? = null) {
         if (failureShown || isFinishing || isDestroyed) {
             return
         }
         failureShown = true
         unregisterBack()
         val t = app.messages
-        dialogs.choose(t.t("launcher.errors.launchFailed"), message, listOf(t.t("common.back"))) {
-            if (!isFinishing) {
-                finish()
+        val heading = title ?: t.t("launcher.errors.launchFailed")
+        val buttons = if (retryable) {
+            listOf(t.t("common.retry"), t.t("common.back"))
+        } else {
+            listOf(t.t("common.back"))
+        }
+        dialogs.choose(heading, message, buttons) { choice ->
+            when {
+                retryable && choice == 0 -> {
+                    failureShown = false
+                    recreate()
+                }
+                else -> if (!isFinishing) finish()
             }
         }
     }
@@ -210,6 +228,10 @@ class GameActivity : Activity() {
         val params = request["params"]
         app.io.execute {
             val response = app.hostApi.dispatch(session, method, params)
+            if (method in setOf("saves.write", "saves.delete", "persistence.setValue", "persistence.removeValue")) {
+                val error = response["error"] as? JsonObject
+                app.showSaveNotice(error?.get("message").stringOrNull())
+            }
             app.main.post {
                 if (!isDestroyed) {
                     proxy.postMessage(buildJsonObject { put("id", JsonPrimitive(id)); put("response", response) }.toString())
@@ -283,6 +305,7 @@ class GameActivity : Activity() {
 
     private inner class Session(
         override val gameId: String,
+        override val installId: String,
         override val manifest: GameManifest,
         override val launchOptions: LaunchOptions,
     ) : GameSession {

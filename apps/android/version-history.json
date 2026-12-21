@@ -1,0 +1,9 @@
+{
+  "applicationId": "cn.mewbaka.narraleaf.player",
+  "releases": [
+    {
+      "versionName": "1.0.0",
+      "versionCode": 2
+    }
+  ]
+}

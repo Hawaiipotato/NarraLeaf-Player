@@ -28,6 +28,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      # Tags can point at any commit, including one that never passed the normal
+      # main-branch gate. A stable release must be a commit reachable from
+      # origin/main. Pull the actual default branch first so a tag on a detached
+      # commit cannot pass merely because the checkout already contains it.
+      - name: Verify the tag is from main
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || {
+            echo "::error::release tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main"
+            exit 1
+          }
 
       - uses: actions/setup-node@v4
         with:
@@ -72,6 +90,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -121,6 +141,8 @@ jobs:
               APPLE_API_KEY_BASE64="$APPLE_API_KEY_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.APPLE_API_KEY_BASE64, "base64"))' "$key_path"
               chmod 600 "$key_path"
               printf 'APPLE_API_KEY=%s\n' "$key_path" >> "$GITHUB_ENV"
+              printf 'APPLE_API_KEY_ID=%s\n' "$APPLE_API_KEY_ID" >> "$GITHUB_ENV"
+              printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER" >> "$GITHUB_ENV"
             elif [[ -n "$APPLE_ID" || -n "$APPLE_APP_SPECIFIC_PASSWORD" || -n "$APPLE_TEAM_ID" ]]; then
               test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || {
                 echo "::error::APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set together"
@@ -158,6 +180,108 @@ jobs:
       - name: Smoke test the packaged app
         run: yarn workspace @narraleaf/player-desktop smoke:packaged
 
+      # electron-builder can report success while producing an ad-hoc or
+      # unsigned artifact when a certificate is missing or malformed. On a tag,
+      # inspect the finished binaries instead of trusting the build log.
+      - name: Verify desktop signatures
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.name }}" == macos-* ]]; then
+            # Verify what users actually download, not only the intermediate
+            # unpacked directory. The .app inside each archive carries the
+            # Developer ID signature and the stapled notarization ticket.
+            dmg=$(find apps/desktop/release -maxdepth 1 -type f -name '*.dmg' | head -n 1)
+            zip=$(find apps/desktop/release -maxdepth 1 -type f -name '*.zip' | head -n 1)
+            test -n "$dmg" && test -f "$dmg" || { echo "::error::macOS DMG was not produced"; exit 1; }
+            test -n "$zip" && test -f "$zip" || { echo "::error::macOS ZIP was not produced"; exit 1; }
+            dmg_mount="$RUNNER_TEMP/narraleaf-player-dmg"
+            zip_dir="$RUNNER_TEMP/narraleaf-player-zip"
+            cleanup_mount() {
+              if [[ -d "$dmg_mount" ]]; then
+                hdiutil detach "$dmg_mount" -quiet || true
+              fi
+            }
+            trap cleanup_mount EXIT
+
+            verify_app() {
+              local app="$1"
+              codesign --verify --deep --strict --verbose=2 "$app"
+              codesign -dv --verbose=4 "$app" 2>&1 | tee /tmp/narraleaf-player-codesign.txt
+              grep -q 'Authority=Developer ID Application:' /tmp/narraleaf-player-codesign.txt || {
+                echo "::error::macOS app is not signed by a Developer ID Application certificate"
+                exit 1
+              }
+              xcrun stapler validate "$app"
+              spctl --assess --type execute --verbose=4 "$app"
+              for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+                test -f "$app/Contents/Resources/$document" || {
+                  echo "::error::macOS app is missing release document $document"
+                  exit 1
+                }
+              done
+            }
+
+            # A DMG is a disk image, and electron-builder leaves dmg.sign off
+            # by default. Verify the image itself, then mount it read-only and
+            # verify the signed/notarized app that users will actually run.
+            hdiutil verify "$dmg"
+            rm -rf "$dmg_mount"
+            mkdir -p "$dmg_mount"
+            hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$dmg_mount" -quiet
+            app=$(find "$dmg_mount" -maxdepth 2 -type d -name 'NarraLeaf Player.app' | head -n 1)
+            test -n "$app" || { echo "::error::DMG does not contain NarraLeaf Player.app"; exit 1; }
+            verify_app "$app"
+            hdiutil detach "$dmg_mount" -quiet
+            rmdir "$dmg_mount"
+
+            rm -rf "$zip_dir"
+            mkdir -p "$zip_dir"
+            ditto -x -k "$zip" "$zip_dir"
+            app=$(find "$zip_dir" -maxdepth 2 -type d -name 'NarraLeaf Player.app' | head -n 1)
+            test -n "$app" || { echo "::error::ZIP does not contain NarraLeaf Player.app"; exit 1; }
+            verify_app "$app"
+          else
+            mapfile -t executables < <(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort)
+            installers=()
+            portables=()
+            for executable in "${executables[@]}"; do
+              case "$(basename "$executable")" in
+                *portable*.exe) portables+=("$executable") ;;
+                *) installers+=("$executable") ;;
+              esac
+            done
+            if [[ "${#installers[@]}" -ne 1 ]]; then
+              echo "::error::expected exactly one Windows NSIS installer, found ${#installers[@]}"
+              exit 1
+            fi
+            if [[ "${#portables[@]}" -ne 1 ]]; then
+              echo "::error::expected exactly one Windows portable executable, found ${#portables[@]}"
+              exit 1
+            fi
+            for artifact in "${installers[@]}" "${portables[@]}"; do
+              echo "verifying $artifact"
+              INSTALLER="$artifact" powershell -NoProfile -Command '
+                $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
+                $signature | Format-List Status, StatusMessage, SignerCertificate
+                if ($signature.Status -ne "Valid") {
+                  throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
+                }
+                if ($null -eq $signature.SignerCertificate) {
+                  throw "Windows artifact has no signer certificate"
+                }
+              '
+            done
+            unpacked="apps/desktop/release/win-unpacked/resources"
+            for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+              test -f "$unpacked/$document" || {
+                echo "::error::Windows app is missing release document $document"
+                exit 1
+              }
+            done
+          fi
+
       - name: Enforce release size budgets
         run: yarn measure:release
 
@@ -178,6 +302,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -231,16 +357,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
-          test -n "$apk" || { echo "::error::no Android release APK was produced"; exit 1; }
-          [[ "$apk" != *unsigned* ]] || { echo "::error::tagged Android APK is unsigned"; exit 1; }
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk" || { echo "::error::tagged Android release APK was not produced as app-release.apk"; exit 1; }
           bundle="app/build/outputs/bundle/release/app-release.aab"
           test -f "$bundle" || { echo "::error::no signed Android App Bundle was produced"; exit 1; }
           unzip -Z1 "$bundle" | grep -Eiq '^META-INF/[^/]+\.(RSA|EC|DSA)$' || { echo "::error::tagged Android App Bundle is unsigned"; exit 1; }
+          bundle_verification=$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$bundle" 2>&1)
+          printf '%s\n' "$bundle_verification"
+          grep -q '^jar verified\.$' <<<"$bundle_verification" || { echo "::error::tagged Android App Bundle signature is invalid"; exit 1; }
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           apksigner=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -x "$apksigner" || { echo "::error::apksigner was not found"; exit 1; }
           "$apksigner" verify --verbose "$apk"
+
+      - name: Verify Android release documents
+        working-directory: apps/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          if [[ ! -f "$apk" ]]; then
+            apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | sort | head -n 1)
+          fi
+          test -f "$apk" || { echo "::error::no Android release APK was produced"; exit 1; }
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          test -f "$bundle" || { echo "::error::no Android App Bundle was produced"; exit 1; }
+          for file in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
+            unzip -Z1 "$apk" | grep -Fx "assets/licenses/$file" >/dev/null || {
+              echo "::error::release APK is missing assets/licenses/$file"
+              exit 1
+            }
+            unzip -Z1 "$bundle" | grep -Fx "base/assets/licenses/$file" >/dev/null || {
+              echo "::error::release AAB is missing base/assets/licenses/$file"
+              exit 1
+            }
+          done
 
       - name: Upload Android release artifacts
         uses: actions/upload-artifact@v4
@@ -260,10 +411,37 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download all installers
         uses: actions/download-artifact@v4
         with:
           path: dist-artifacts
+
+      - name: Stage release assets and generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist-release
+          mkdir -p dist-release
+          mapfile -t downloaded < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
+          test "${#downloaded[@]}" -gt 0 || { echo "::error::no release files found"; exit 1; }
+          for file in "${downloaded[@]}"; do
+            name=$(basename "$file")
+            test ! -e "dist-release/$name" || { echo "::error::two platforms produced the same asset name: $name"; exit 1; }
+            cp "$file" "dist-release/$name"
+          done
+          (
+            cd dist-release
+            for file in *; do
+              if [[ -f "$file" && "$file" != "SHA256SUMS" ]]; then
+                sha256sum "$file"
+              fi
+            done > SHA256SUMS
+          )
+          cat dist-release/SHA256SUMS
 
       # gh is preinstalled on the runner, so no third-party action is pulled in
       # to touch the release. Re-running against an existing tag refreshes its
@@ -276,7 +454,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) | sort)
+          mapfile -t files < <(find dist-release -maxdepth 1 -type f | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms
@@ -293,11 +471,12 @@ jobs:
           fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --notes-file RELEASE_NOTES.md "${prerelease[@]}"
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
               --title "$TAG" \
-              --generate-notes \
+              --notes-file RELEASE_NOTES.md \
               "${prerelease[@]}" \
               --verify-tag
           fi

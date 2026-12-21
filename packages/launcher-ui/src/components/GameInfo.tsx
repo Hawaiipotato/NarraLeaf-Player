@@ -20,6 +20,7 @@ export function GameInfo(props: {
     onChanged: () => void;
 }) {
     const api = getLauncher();
+    const touch = useTouchLayout();
     const { game } = props;
 
     const copy = async (text: string): Promise<void> => {
@@ -78,12 +79,13 @@ export function GameInfo(props: {
                 </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+            <div className={cn("grid gap-x-6 gap-y-4", touch ? "grid-cols-1" : "grid-cols-2")}>
                 <InfoField label={t("info.fields.installedAt")}>{formatDate(game.installedAt)}</InfoField>
                 <InfoField label={t("info.fields.lastPlayed")}>{formatRelative(game.lastPlayedAt)}</InfoField>
                 <InfoField label={t("info.fields.launchCount")}>{tn("info.launches", game.launchCount)}</InfoField>
                 <InfoField label={t("info.fields.status")}>{props.running ? t("info.running") : t("info.notRunning")}</InfoField>
                 <PathField
+                    touch={touch}
                     label={t("info.fields.gameId")}
                     value={game.gameId}
                     action={
@@ -92,9 +94,10 @@ export function GameInfo(props: {
                         </IconButton>
                     }
                 />
-                <SignatureField game={game} onCopy={text => void copy(text)} />
-                <PathField label={t("info.fields.installDir")} value={game.installDir} />
+                <SignatureField touch={touch} game={game} onCopy={text => void copy(text)} />
+                <PathField touch={touch} label={t("info.fields.installDir")} value={game.installDir} />
                 <PathField
+                    touch={touch}
                     label={t("info.fields.saveFile")}
                     value={game.saveFilePath}
                     action={props.canReveal ? (
@@ -210,11 +213,11 @@ function VersionsSection(props: {
  * publisher lists, so it is shown in full and copyable; an unsigned package says plainly that its
  * origin cannot be checked rather than looking like an error.
  */
-function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => void }) {
+function SignatureField(props: { touch: boolean; game: LibraryGame; onCopy: (text: string) => void }) {
     const signer = props.game.signer;
     if (!signer) {
         return (
-            <div className="col-span-2 min-w-0">
+            <div className={cn("min-w-0", props.touch ? "col-span-1" : "col-span-2")}>
                 <div className={cn("mb-1", TEXT.label)}>{t("info.fields.signature")}</div>
                 <div className={cn("flex items-center gap-1.5", TEXT.item)}>
                     <ShieldQuestion className="h-4 w-4 shrink-0 text-fg-subtle" />
@@ -225,7 +228,7 @@ function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => vo
         );
     }
     return (
-        <div className="col-span-2 min-w-0">
+        <div className={cn("min-w-0", props.touch ? "col-span-1" : "col-span-2")}>
             <div className={cn("mb-1 flex items-center gap-1.5", TEXT.label)}>
                 {t("info.fields.signature")}
                 <span className="inline-flex items-center gap-1 text-success">
@@ -252,9 +255,9 @@ function SignatureField(props: { game: LibraryGame; onCopy: (text: string) => vo
 }
 
 /** A full-width value that is a path or an identifier: monospace, selectable, with one action beside it. */
-function PathField(props: { label: string; value: string; action?: ReactNode }) {
+function PathField(props: { touch: boolean; label: string; value: string; action?: ReactNode }) {
     return (
-        <div className="col-span-2 min-w-0">
+        <div className={cn("min-w-0", props.touch ? "col-span-1" : "col-span-2")}>
             <div className={cn("mb-1", TEXT.label)}>{props.label}</div>
             <div className="flex items-start gap-2">
                 {/* Padding lives on the wrapper: a clamped box paints the next line into its own

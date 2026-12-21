@@ -129,3 +129,33 @@ describe("App load failure feedback", () => {
         expect(getSnapshot).toHaveBeenCalledTimes(2);
     });
 });
+
+describe("launcher recovery notices", () => {
+    it("shows a recovered settings notice only once across snapshot refreshes", async () => {
+        const noticeSnapshot: LauncherSnapshot = {
+            ...snapshot(),
+            platform: "android",
+            games: [],
+            layout: { groups: [] },
+            notices: [{ kind: "warning", message: "Damaged settings were preserved at /data/launcher-settings.json.corrupt-test" }],
+            features: { revealInFileManager: false, dragAndDrop: false },
+        };
+        let libraryChanged: (() => void) | undefined;
+        const getSnapshot = vi.fn().mockResolvedValue(noticeSnapshot);
+        installLauncher({
+            getSnapshot,
+            onLibraryChanged: listener => {
+                libraryChanged = listener;
+                return () => undefined;
+            },
+        });
+
+        render(<App />);
+        const notice = await screen.findByText(noticeSnapshot.notices![0]!.message);
+        expect(notice).toBeTruthy();
+
+        libraryChanged?.();
+        await waitFor(() => expect(getSnapshot).toHaveBeenCalledTimes(2));
+        expect(screen.getAllByText(noticeSnapshot.notices![0]!.message)).toHaveLength(1);
+    });
+});

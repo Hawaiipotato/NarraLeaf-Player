@@ -18,7 +18,8 @@ export const SAVE_SCHEMA_VERSION = 1;
 export const SAVE_FILE_EXTENSION = ".nlsave";
 
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
-const MAX_SAVED_GAME_JSON_BYTES = 32 * 1024 * 1024;
+export const MAX_PERSISTENCE_VALUE_BYTES = 5 * 1024 * 1024;
+export const MAX_SAVED_GAME_JSON_BYTES = 32 * 1024 * 1024;
 const MAX_USER_METADATA_BYTES = 1024 * 1024;
 const CAPTURE_PATTERN = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i;
 

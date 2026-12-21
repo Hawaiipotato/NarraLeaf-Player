@@ -50,7 +50,11 @@ export function GameSheet(props: {
                     >
                         {entry.icon}
                         <span className="line-clamp-2 min-h-9 w-full break-words text-center text-sm font-medium leading-tight">{entry.label}</span>
-                        <span className={cn("line-clamp-2 min-h-8 w-full break-words text-center text-2xs leading-4", entry.emphasis ? "text-on-primary/80" : "text-fg-muted")}>
+                        <span className={cn(
+                            "line-clamp-2 min-h-8 w-full break-words text-center text-2xs leading-4",
+                            entry.hint === undefined && entry.detail === t("saves.fileSlots") && "whitespace-normal",
+                            entry.emphasis ? "text-on-primary/80" : "text-fg-muted",
+                        )}>
                             {entry.hint ?? entry.detail ?? ""}
                         </span>
                     </button>
