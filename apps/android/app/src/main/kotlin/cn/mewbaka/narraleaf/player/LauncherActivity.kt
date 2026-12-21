@@ -14,6 +14,7 @@ import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.RenderProcessGoneDetail
@@ -64,6 +65,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     private var backCallback: Any? = null
     /** The status bar and gesture bar heights in CSS pixels, handed to the page as `--nl-inset-*`. */
     private var pageInsets = 0f to 0f
+    private var webViewDestroyed = false
 
     @SuppressLint("RequiresFeature")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,9 +119,10 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 override fun onPageFinished(view: WebView, url: String?) = pushInsets()
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    // The page cannot be revived in this WebView; everything it shows comes from the
-                    // stores, so start the activity over rather than letting the app go down.
+                    // The page cannot be revived in this WebView; destroy it before recreating so no
+                    // dead renderer stays attached while the Activity lifecycle replaces it.
                     Log.w(TAG, "Launcher renderer gone (crashed=${detail.didCrash()})")
+                    destroyLauncherWebView()
                     recreate()
                     return true
                 }
@@ -188,15 +191,13 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         pendingPick?.second?.invoke(emptyList())
         pendingPick = null
         pendingPickRequest = null
-        if (::webView.isInitialized) {
-            webView.destroy()
-        }
+        destroyLauncherWebView()
         super.onDestroy()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::webView.isInitialized) {
+        if (::webView.isInitialized && !webViewDestroyed) {
             applyTheme(app.settings.get().theme)
         }
     }
@@ -563,6 +564,16 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         }
     }
 
+    private fun destroyLauncherWebView() {
+        if (!::webView.isInitialized || webViewDestroyed) {
+            return
+        }
+        webViewDestroyed = true
+        replyProxy = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+    }
+
     /**
      * Theme the window and the page. The page follows prefers-color-scheme, which the WebView takes
      * from the app's night mode; on Android 12 and later that can be set for this app alone.
@@ -579,7 +590,9 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val color = getColor(if (dark) R.color.surface_dark else R.color.surface_light)
         root.setBackgroundColor(color)
-        webView.setBackgroundColor(color)
+        if (::webView.isInitialized && !webViewDestroyed) {
+            webView.setBackgroundColor(color)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
@@ -653,7 +666,7 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
     }
 
     private fun pushInsets() {
-        if (!::webView.isInitialized) {
+        if (!::webView.isInitialized || webViewDestroyed) {
             return
         }
         val (top, bottom) = pageInsets
