@@ -228,6 +228,36 @@ describe("save import validation", () => {
         }
     });
 
+    it("removes the temporary copy when copying the selected save fails", () => {
+        const file = path.join(root, SaveStore.fileNameFor(gameId));
+        const store = new SaveStore(gameId, file, backupsDir, "0.0.0-test").open();
+        try {
+            store.write({
+                id: "slot-1",
+                savedGame: { meta: { lastSentence: "Existing progress" } },
+                capture: null,
+                metadata: null,
+                compatibility: undefined,
+                playtimeSeconds: undefined,
+            });
+            const candidate = createSave();
+            const realCopy = fs.copyFileSync;
+            vi.spyOn(fs, "copyFileSync").mockImplementation((...args: Parameters<typeof fs.copyFileSync>) => {
+                if (String(args[1]).includes(".import-")) {
+                    fs.writeFileSync(args[1], "partial import");
+                    throw new Error("copy interrupted");
+                }
+                return realCopy(...args);
+            });
+
+            expect(() => store.importFrom(candidate)).toThrow("copy interrupted");
+            expect(fs.readdirSync(path.dirname(file)).filter(name => name.startsWith(".import-"))).toEqual([]);
+            expect(store.read("slot-1")?.savedGame).toEqual({ meta: { lastSentence: "Existing progress" } });
+        } finally {
+            store.close();
+        }
+    });
+
     it("imports an older save and creates its missing persistence table", () => {
         const candidate = createSave({
             version: 0,
