@@ -668,7 +668,7 @@ export class AppController {
         }
     }
 
-    async exportSave(gameId: string): Promise<Result<{ path: string } | null>> {
+    async exportSave(gameId: string): Promise<Result<{ path: string; durability: "confirmed" } | null>> {
         const game = this.library.get(gameId);
         if (!game) {
             return failure("not_found", t("errors.notInstalled"));
@@ -687,7 +687,7 @@ export class AppController {
         }
         try {
             this.saves.get(gameId).exportTo(result.filePath);
-            return { ok: true, value: { path: result.filePath } };
+            return { ok: true, value: { path: result.filePath, durability: "confirmed" } };
         } catch (error) {
             return { ok: false, error: saveError(error) };
         }

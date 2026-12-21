@@ -186,6 +186,7 @@ export const ja = {
             player: "セーブ {id}",
         },
         exported: "セーブファイルをエクスポートした",
+        exportedLimited: "セーブファイルをエクスポートしたが、ファイル提供元が保存を確認できなかった。しばらく待ってからファイルを確認すること",
         imported: {
             other: "{count} 件のセーブをインポートした",
         },

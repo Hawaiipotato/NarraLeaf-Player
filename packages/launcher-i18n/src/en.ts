@@ -202,6 +202,7 @@ export const en = {
             player: "Save {id}",
         },
         exported: "Save file exported.",
+        exportedLimited: "Save file exported, but the file provider could not confirm it reached storage. Keep the app open briefly and verify the file.",
         imported: {
             one: "Imported {count} save.",
             other: "Imported {count} saves.",

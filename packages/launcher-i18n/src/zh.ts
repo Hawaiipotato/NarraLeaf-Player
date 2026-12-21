@@ -186,6 +186,7 @@ export const zh = {
             player: "存档 {id}",
         },
         exported: "存档已导出",
+        exportedLimited: "存档已导出，但文件提供方无法确认已写入存储。请稍等片刻并检查导出文件",
         imported: {
             other: "{count} 个存档已导入",
         },
