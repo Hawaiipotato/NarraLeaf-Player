@@ -178,6 +178,40 @@ jobs:
       - name: Smoke test the packaged app
         run: yarn workspace @narraleaf/player-desktop smoke:packaged
 
+      # electron-builder can report success while producing an ad-hoc or
+      # unsigned artifact when a certificate is missing or malformed. On a tag,
+      # inspect the finished binaries instead of trusting the build log.
+      - name: Verify desktop signatures
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.name }}" == macos-* ]]; then
+            app=$(find apps/desktop/release -maxdepth 3 -type d -name 'NarraLeaf Player.app' | head -n 1)
+            test -n "$app" || { echo "::error::packaged macOS app was not found"; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv --verbose=4 "$app" 2>&1 | tee /tmp/narraleaf-player-codesign.txt
+            grep -q 'Authority=Developer ID Application:' /tmp/narraleaf-player-codesign.txt || {
+              echo "::error::macOS app is not signed by a Developer ID Application certificate"
+              exit 1
+            }
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+          else
+            installer=$(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort | head -n 1)
+            test -n "$installer" || { echo "::error::packaged Windows installer was not found"; exit 1; }
+            INSTALLER="$installer" powershell -NoProfile -Command '
+              $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
+              $signature | Format-List Status, StatusMessage, SignerCertificate
+              if ($signature.Status -ne "Valid") {
+                throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
+              }
+              if ($null -eq $signature.SignerCertificate) {
+                throw "Windows artifact has no signer certificate"
+              }
+            '
+          fi
+
       - name: Enforce release size budgets
         run: yarn measure:release
 
