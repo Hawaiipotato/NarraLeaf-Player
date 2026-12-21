@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Copy, FolderOpen, ShieldCheck, ShieldQuestion } from "lucide-react";
-import type { LibraryGame, Result } from "@narraleaf/player-launcher-protocol";
+import type { GameVersion, LibraryGame, Result } from "@narraleaf/player-launcher-protocol";
 import { getLauncher } from "../api";
 import { t, tn } from "../i18n";
 import { formatDate, formatRelative } from "../format";
 import { Modal } from "../ui/Modal";
-import { Badge, IconButton, InfoField, TEXT, dialogFooterButtonClass } from "../ui/controls";
+import { Badge, Button, IconButton, InfoField, TEXT, dialogFooterButtonClass } from "../ui/controls";
 import { cn } from "../ui/cn";
 import { GameArt } from "./GameArt";
 
@@ -16,6 +16,7 @@ export function GameInfo(props: {
     canReveal: boolean;
     notify: (kind: "info" | "success" | "error", message: string) => void;
     onClose: () => void;
+    onChanged: () => void;
 }) {
     const api = getLauncher();
     const { game } = props;
@@ -107,7 +108,97 @@ export function GameInfo(props: {
                     ) : undefined}
                 />
             </div>
+
+            <VersionsSection game={game} running={props.running} notify={props.notify} onChanged={props.onChanged} />
         </Modal>
+    );
+}
+
+/**
+ * Earlier builds kept on disk. Switching is a host flow (it rewrites the live pointer), so this
+ * only asks and reports; a running game cannot switch under itself.
+ */
+function VersionsSection(props: {
+    game: LibraryGame;
+    running: boolean;
+    notify: (kind: "info" | "success" | "error", message: string) => void;
+    onChanged: () => void;
+}) {
+    const api = getLauncher();
+    const [versions, setVersions] = useState<GameVersion[] | null>(null);
+    const [busy, setBusy] = useState<string | null>(null);
+    const supported = typeof api.listGameVersions === "function";
+
+    const load = async (): Promise<void> => {
+        if (!supported) {
+            return;
+        }
+        try {
+            const result = await api.listGameVersions!(props.game.gameId);
+            setVersions(result.ok ? result.value : []);
+        } catch {
+            setVersions([]);
+        }
+    };
+
+    useEffect(() => {
+        void load();
+        // Reloaded when the dialog reopens for another game.
+    }, [props.game.gameId]);
+
+    if (!supported || versions === null || versions.length <= 1) {
+        return null;
+    }
+
+    const activate = async (version: GameVersion): Promise<void> => {
+        if (!api.activateGameVersion) {
+            return;
+        }
+        setBusy(version.installId);
+        try {
+            const result = await api.activateGameVersion(props.game.gameId, version.installId);
+            if (result.ok) {
+                props.notify("success", t("info.versionSwitched", { version: result.value.version }));
+                props.onChanged();
+                await load();
+            } else {
+                props.notify("error", result.error.message);
+            }
+        } catch {
+            props.notify("error", t("errors.requestFailed"));
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    return (
+        <div className="mt-5 border-t border-edge pt-4">
+            <div className={cn("mb-1", TEXT.label)}>{t("info.versions")}</div>
+            <div className={cn("mb-2", TEXT.meta)}>{t("info.versionsHelp")}</div>
+            <div className="flex flex-col gap-1">
+                {versions.map(version => (
+                    <div
+                        key={version.installId}
+                        className="flex items-center gap-2 rounded-md border border-edge-subtle bg-fill-subtle px-2 py-1.5"
+                    >
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{version.version}</span>
+                        <span className={cn("shrink-0", TEXT.meta)}>{formatDate(version.installedAt)}</span>
+                        {version.active ? (
+                            <Badge tone="success">{t("info.versionActive")}</Badge>
+                        ) : (
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={props.running || busy !== null}
+                                onClick={() => void activate(version)}
+                            >
+                                {t("info.versionSwitch")}
+                            </Button>
+                        )}
+                    </div>
+                ))}
+            </div>
+        </div>
     );
 }
 

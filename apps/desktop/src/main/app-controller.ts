@@ -19,6 +19,7 @@ import {
     type BoothSettings,
     type DefaultLaunchMode,
     type GameRuntimeState,
+    type GameVersion,
     type InstallReport,
     type LauncherSettings,
     type LauncherSnapshot,
@@ -305,7 +306,12 @@ export class AppController {
             games,
             layout: this.currentLayout(),
             runningGameIds: [...this.running.keys()],
-            features: { revealInFileManager: true, dragAndDrop: true, boothMode: true },
+            features: {
+                revealInFileManager: true,
+                dragAndDrop: true,
+                boothMode: true,
+                versionRollback: true,
+            },
         };
     }
 
@@ -606,9 +612,9 @@ export class AppController {
             verifyPin: pin => this.settingsStore.verifyBoothPin(pin),
             publish: overlay => this.sendBoothOverlay(overlay),
             setMuted: muted => this.setBoothAudioMuted(muted),
-            resetGame: () => this.resetBoothGame(),
+            resetGame: nextGameId => this.resetBoothGame(nextGameId),
             exit: () => this.exitBooth(),
-            log: message => this.appendGameLog(gameId, message),
+            log: message => this.appendGameLog(this.booth?.gameId ?? gameId, message),
         });
         this.booth = session;
         try {
@@ -829,6 +835,25 @@ export class AppController {
     revealDataFolder(): Result<null> {
         void shell.openPath(this.paths.dataDir);
         return { ok: true, value: null };
+    }
+
+    listGameVersions(gameId: string): Result<GameVersion[]> {
+        if (!this.library.get(gameId)) {
+            return failure("not_found", t("errors.notInstalled"));
+        }
+        return { ok: true, value: this.library.versions(gameId) };
+    }
+
+    activateGameVersion(gameId: string, installId: string): Result<{ version: string }> {
+        if (this.running.has(gameId)) {
+            return failure("conflict", t("errors.gameRunningDelete"));
+        }
+        const activated = this.library.activateVersion(gameId, installId);
+        if (!activated) {
+            return failure("not_found", t("errors.versionMissing"));
+        }
+        this.notifyLibraryChanged(true);
+        return { ok: true, value: activated };
     }
 
     async openExternal(url: string): Promise<Result<null>> {
@@ -1211,6 +1236,25 @@ export class AppController {
             }
         });
         window.webContents.on("will-attach-webview", event => event.preventDefault());
+        if (!boothActive) {
+            // A test session can open the console and reload the page without restarting the app.
+            window.webContents.on("before-input-event", (event, input) => {
+                if (input.type !== "keyDown") {
+                    return;
+                }
+                const key = input.key.toLowerCase();
+                const modified = input.control || input.meta;
+                if (input.key === "F12" || (modified && input.shift && (key === "i" || input.code === "KeyI"))) {
+                    event.preventDefault();
+                    window.webContents.toggleDevTools();
+                    return;
+                }
+                if (input.key === "F5" || (modified && key === "r")) {
+                    event.preventDefault();
+                    window.webContents.reloadIgnoringCache();
+                }
+            });
+        }
         if (boothActive) {
             window.webContents.on("before-input-event", (event, input) => {
                 if (input.type !== "keyDown") {
@@ -1311,58 +1355,75 @@ export class AppController {
      * Replaces the booth game window. `clearData` is what an idle reset uses: the window is
      * destroyed first so the game cannot write a last save after the wipe, then the configured
      * data is removed and a fresh window opens against the same session.
+     *
+     * `nextGameId` is what a rotating booth shows after the reset. Returns the game actually
+     * opened, or null when the window could not be replaced.
      */
-    private replaceBoothWindow(options: { clearData: boolean }): void {
+    private replaceBoothWindow(options: { clearData: boolean; nextGameId?: string }): string | null {
         const booth = this.booth;
         if (!booth) {
-            return;
+            return null;
         }
-        const entry = this.running.get(booth.gameId);
-        if (!entry) {
+        const currentEntry = this.running.get(booth.gameId);
+        if (!currentEntry) {
             this.handleBoothWindowClosed();
-            return;
+            return null;
         }
-        const game = entry.game;
+        const next = options.nextGameId && options.nextGameId !== booth.gameId
+            ? this.library.get(options.nextGameId)
+            : null;
+        if (options.nextGameId && options.nextGameId !== booth.gameId && !next) {
+            this.appendGameLog(booth.gameId, `Booth queue named an uninstalled game: ${options.nextGameId}`);
+        }
+        const game = next ?? currentEntry.game;
         this.boothRestarting = true;
         try {
             this.clearBoothCrashTimer();
             this.clearBoothHangTimer();
-            this.finalizeRunning(entry);
-            entry.window.destroy();
+            this.finalizeRunning(currentEntry);
+            currentEntry.window.destroy();
             if (options.clearData) {
-                this.clearBoothData(booth);
+                // Both the game being left and the one being opened start clean: a visitor's
+                // progress must not survive the reset, on either title.
+                this.clearBoothData(booth, next ? [currentEntry.gameId, next.gameId] : [currentEntry.gameId]);
             }
             this.openGameWindow(game, "start", undefined, booth);
         } catch (error) {
             this.appendGameLog(booth.gameId, `Booth restart failed: ${describeError(error)}`);
             this.boothRestarting = false;
             this.exitBooth();
-            return;
+            return null;
         }
         this.boothRestarting = false;
+        if (next) {
+            this.libraryState.recordLaunch(next.gameId, new Date().toISOString());
+        }
         this.notifyLibraryChanged(true);
+        return game.gameId;
     }
 
-    private resetBoothGame(): void {
-        this.replaceBoothWindow({ clearData: true });
+    private resetBoothGame(nextGameId?: string): string | null {
+        return this.replaceBoothWindow({ clearData: true, ...(nextGameId ? { nextGameId } : {}) });
     }
 
     private restartBoothWindow(): void {
         this.replaceBoothWindow({ clearData: false });
     }
 
-    private clearBoothData(booth: BoothSession): void {
-        if (booth.settings.clearSaves) {
-            try {
-                this.saves.get(booth.gameId).clearAll();
-            } catch (error) {
-                this.appendGameLog(booth.gameId, `Clearing saves failed: ${describeError(error)}`);
+    private clearBoothData(booth: BoothSession, gameIds: string[]): void {
+        for (const gameId of gameIds) {
+            if (booth.settings.clearSaves) {
+                try {
+                    this.saves.get(gameId).clearAll();
+                } catch (error) {
+                    this.appendGameLog(gameId, `Clearing saves failed: ${describeError(error)}`);
+                }
             }
-        }
-        if (booth.settings.clearProgress) {
-            const game = this.library.get(booth.gameId);
-            if (game) {
-                this.progress.clear(game.installDir);
+            if (booth.settings.clearProgress) {
+                const game = this.library.get(gameId);
+                if (game) {
+                    this.progress.clear(game.installDir);
+                }
             }
         }
     }

@@ -50,6 +50,7 @@ function renderInfo(notify: (kind: "info" | "success" | "error", message: string
             canReveal
             notify={notify}
             onClose={vi.fn()}
+            onChanged={vi.fn()}
         />,
     );
 }

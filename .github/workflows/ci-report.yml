@@ -1,13 +1,18 @@
+# Reports a failed CI run where people will see it: which checks failed, the file and line of each
+# error, and a likely cause inferred by GitHub Models from the log and the change. A pull request
+# run reports on the pull request; a push run, such as a merge into develop, reports on the merged
+# pull request, or on the commit when there is none. The logic and every comment it writes are in
+# .github/scripts/ci-report.mjs.
+#
+# workflow_run workflows run from the default branch only, so changes here take effect once they
+# reach main. It never checks out or runs the tested code: it reads logs and annotations through
+# the API, so a pull request from a fork cannot reach the write token.
+#
+# It comments as the NarraLeaf bot app when the ISSUE_BOT_APP_ID variable and ISSUE_BOT_PRIVATE_KEY
+# secret are set (the app needs Issues, Pull requests and Contents: read and write), and as
+# github-actions[bot] otherwise.
 name: CI report
 
-# Reports a failed CI run on the pull request it belongs to: the failed job names
-# with links to their logs, and the run itself. The comment is updated in place
-# on later failures, so one pull request keeps one report.
-#
-# workflow_run workflows run from the default branch only, so this takes effect
-# once this file reaches main. It never checks out or runs the tested code: it
-# reads job results through the API, so a pull request from a fork cannot reach
-# the write token.
 on:
   workflow_run:
     workflows: [CI]
@@ -15,8 +20,11 @@ on:
 
 permissions:
   actions: read
-  contents: read
+  checks: read
+  contents: write # commit comments, for a push no pull request led to
+  issues: write
   pull-requests: write
+  models: read
 
 concurrency:
   group: ci-report-${{ github.event.workflow_run.head_sha }}
@@ -24,38 +32,29 @@ concurrency:
 
 jobs:
   report:
-    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' }}
+    if: ${{ contains(fromJSON('["push","pull_request"]'), github.event.workflow_run.event) && contains(fromJSON('["failure","success"]'), github.event.workflow_run.conclusion) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Comment the failed jobs on the pull request
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - id: app
+        if: ${{ vars.ISSUE_BOT_APP_ID != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ISSUE_BOT_APP_ID }}
+          private-key: ${{ secrets.ISSUE_BOT_PRIVATE_KEY }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: node .github/scripts/ci-report.mjs
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_URL: ${{ github.event.workflow_run.html_url }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[0].number // empty')
-          if [ -z "$pr" ]; then
-            echo "No pull request found for $HEAD_SHA; nothing to comment on."
-            exit 0
-          fi
-          failed=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --paginate \
-            --jq '.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.html_url))"')
-          if [ -z "$failed" ]; then
-            failed="- The workflow failed before any job reported a name."
-          fi
-          body=$(printf '<!-- narraleaf-player-ci-report -->\n\nCI failed on `%s`.\n\n%s\n\n[Open the run](%s)\n' \
-            "$HEAD_SHA" "$failed" "$RUN_URL")
-          existing=$(gh api "repos/$REPO/issues/$pr/comments" --paginate \
-            --jq '.[] | select(.body | contains("<!-- narraleaf-player-ci-report -->")) | .id' | head -n 1)
-          if [ -n "$existing" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -f body="$body" >/dev/null
-            echo "Updated comment $existing on PR #$pr."
-          else
-            gh api -X POST "repos/$REPO/issues/$pr/comments" -f body="$body" >/dev/null
-            echo "Commented on PR #$pr."
-          fi
+          GITHUB_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          READ_TOKEN: ${{ github.token }}
+          MODELS_TOKEN: ${{ github.token }}
+          CI_REPORT_LANG: zh

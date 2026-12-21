@@ -12,6 +12,9 @@ import {
  * `mergeBoothSettings` is the launcher's write path and is strict instead, because a patch that
  * names a field with a wrong type is a caller bug rather than a stale file.
  */
+
+const GAME_ID = /^@[a-z0-9-]+\/[a-z0-9-]+$/;
+
 export function normalizeBoothSettings(value: unknown): BoothSettings {
     const record = isRecord(value) ? value : {};
     const audio = isRecord(record.audio) ? record.audio : {};
@@ -25,6 +28,7 @@ export function normalizeBoothSettings(value: unknown): BoothSettings {
             : defaults.warningSeconds,
         clearSaves: typeof record.clearSaves === "boolean" ? record.clearSaves : defaults.clearSaves,
         clearProgress: typeof record.clearProgress === "boolean" ? record.clearProgress : defaults.clearProgress,
+        queue: normalizeQueue(record.queue),
         keepScreenAwake: typeof record.keepScreenAwake === "boolean"
             ? record.keepScreenAwake
             : defaults.keepScreenAwake,
@@ -87,7 +91,41 @@ export function mergeBoothSettings(current: BoothSettings, patch: unknown): Boot
             next.audio[key] = audio[key];
         }
     }
+    if ("queue" in patch) {
+        const queue = normalizeQueueStrict(patch.queue);
+        if (queue === null) {
+            return null;
+        }
+        next.queue = queue;
+    }
     return next;
+}
+
+/** A stored list is repaired silently: duplicates go, and anything that is not a game id is dropped. */
+function normalizeQueue(value: unknown): string[] {
+    return normalizeQueueStrict(value) ?? [];
+}
+
+function normalizeQueueStrict(value: unknown): string[] | null {
+    if (value === undefined) {
+        return [];
+    }
+    if (!Array.isArray(value) || value.length > BOOTH_LIMITS.queueLength.max) {
+        return null;
+    }
+    const seen = new Set<string>();
+    const queue: string[] = [];
+    for (const entry of value) {
+        if (typeof entry !== "string" || !GAME_ID.test(entry)) {
+            return null;
+        }
+        if (seen.has(entry)) {
+            continue;
+        }
+        seen.add(entry);
+        queue.push(entry);
+    }
+    return queue;
 }
 
 function isValidIdleTimeout(value: unknown): value is number {

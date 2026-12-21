@@ -35,6 +35,13 @@ electronLanguages:
   - zh_TW
   - ja
 
+# The launcher and every shipped game speak en/zh/ja; Electron's other locale packs are dead weight.
+electronLanguages:
+  - en
+  - zh_CN
+  - zh_TW
+  - ja
+
 asarUnpack:
   - node_modules/better-sqlite3/build/Release/better_sqlite3.node
   - node_modules/bindings/**

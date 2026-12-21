@@ -24,15 +24,19 @@ export type BoothSessionOptions = {
     /** Sends a state to the game page. States sent before its preload is ready are replayed on ready. */
     publish(state: BoothOverlayState): void;
     setMuted(muted: boolean): void;
-    /** Destroys the game window, clears the configured data, then opens a fresh window. */
-    resetGame(): void;
+    /**
+     * Destroys the game window, clears the configured data, then opens a fresh window. A rotating
+     * booth passes the game the session should show next; the host returns the id it actually
+     * opened, or null when that game could not start.
+     */
+    resetGame(nextGameId?: string): string | null;
     /** Leaves booth mode after the exit password is accepted. */
     exit(): void;
     log?(message: string): void;
 };
 
 export class BoothSession {
-    readonly gameId: string;
+    private currentGameId: string;
     readonly settings: BoothSettings;
     private readonly clock: BoothClock;
     private readonly options: BoothSessionOptions;
@@ -51,12 +55,17 @@ export class BoothSession {
 
     constructor(options: BoothSessionOptions) {
         this.options = options;
-        this.gameId = options.gameId;
+        this.currentGameId = options.gameId;
         this.settings = options.settings;
         this.clock = new BoothClock({
             idleTimeoutSeconds: options.settings.idleTimeoutSeconds,
             warningSeconds: options.settings.warningSeconds,
         });
+    }
+
+    /** The game the session is showing now; a rotating booth changes it on every idle reset. */
+    get gameId(): string {
+        return this.currentGameId;
     }
 
     start(): void {
@@ -181,15 +190,21 @@ export class BoothSession {
         this.resetting = true;
         this.exitOpen = false;
         this.lastCountdown = null;
+        const nextGameId = this.nextGameId();
         this.setOverlay({
             kind: "cleaning",
             title: t("booth.cleaning.title"),
-            description: t(this.clearsData()
-                ? "booth.cleaning.descriptionClear"
-                : "booth.cleaning.descriptionRestart"),
+            description: t(nextGameId !== this.currentGameId
+                ? "booth.cleaning.descriptionNext"
+                : this.clearsData()
+                    ? "booth.cleaning.descriptionClear"
+                    : "booth.cleaning.descriptionRestart"),
         });
         try {
-            this.options.resetGame();
+            const opened = this.options.resetGame(nextGameId ?? undefined);
+            if (opened !== null) {
+                this.currentGameId = opened;
+            }
         } catch (error) {
             this.options.log?.(`Idle reset failed: ${describe(error)}`);
         } finally {
@@ -198,6 +213,19 @@ export class BoothSession {
         this.clock.suspend();
         this.applyAudio(true);
         this.showIdleOrMutedOverlay();
+    }
+
+    /**
+     * The game after the current one in the queue. An empty queue, a single entry, or a current
+     * game that is not in the queue keeps the session on the game it already shows.
+     */
+    private nextGameId(): string | null {
+        const queue = this.settings.queue;
+        if (queue.length < 2) {
+            return null;
+        }
+        const index = queue.indexOf(this.currentGameId);
+        return index === -1 ? null : queue[(index + 1) % queue.length] ?? null;
     }
 
     private submitPin(pin: string): void {

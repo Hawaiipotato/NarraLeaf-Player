@@ -6,7 +6,7 @@ import { BoothSession } from "./booth-session";
 function makeSession(overrides: Partial<BoothSettings> = {}) {
     const published: BoothOverlayState[] = [];
     const muted: boolean[] = [];
-    const counters = { resets: 0, exits: 0 };
+    const counters = { resets: 0, exits: 0, nextGameIds: [] as (string | undefined)[] };
     const session = new BoothSession({
         gameId: "@a/b",
         settings: {
@@ -19,8 +19,10 @@ function makeSession(overrides: Partial<BoothSettings> = {}) {
         verifyPin: pin => pin === "1234",
         publish: state => published.push(state),
         setMuted: value => muted.push(value),
-        resetGame: () => {
+        resetGame: nextGameId => {
             counters.resets += 1;
+            counters.nextGameIds.push(nextGameId);
+            return nextGameId ?? null;
         },
         exit: () => {
             counters.exits += 1;
@@ -145,5 +147,30 @@ describe("BoothSession", () => {
         expect(lastOverlay(published)?.kind).toBe("none");
         session.handleActivity();
         expect(muted).toEqual([true]);
+    });
+
+    it("moves to the next game in the queue after an idle reset", () => {
+        const { session, published, counters } = makeSession({
+            queue: ["@a/b", "@c/d", "@e/f"],
+        });
+        session.start();
+        vi.advanceTimersByTime(70_000);
+        expect(counters.nextGameIds).toEqual(["@c/d"]);
+        expect(session.gameId).toBe("@c/d");
+        const cleaning = published.find(state => state.kind === "cleaning");
+        expect(cleaning).toMatchObject({ description: expect.stringContaining("next") });
+
+        // A second reset wraps back to the first game.
+        session.handleActivity();
+        vi.advanceTimersByTime(70_000);
+        expect(session.gameId).toBe("@e/f");
+    });
+
+    it("keeps the started game when it is not in the queue", () => {
+        const { session, counters } = makeSession({ queue: ["@c/d", "@e/f"] });
+        session.start();
+        vi.advanceTimersByTime(70_000);
+        expect(counters.nextGameIds).toEqual([undefined]);
+        expect(session.gameId).toBe("@a/b");
     });
 });

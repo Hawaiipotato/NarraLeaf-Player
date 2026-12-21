@@ -1,0 +1,58 @@
+name: 💡 Feature Request
+description: Suggest a new feature or an improvement for NarraLeaf Player
+title: "[Feature] "
+labels: ["enhancement"]
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search the [existing issues](https://github.com/NarraLeaf/NarraLeaf-Player/issues) first. Describing the problem before the solution helps us find the best fit.
+
+        A feature of the Studio editor or the export itself belongs in [NarraLeaf Studio](https://github.com/NarraLeaf/NarraLeaf-Studio/issues/new/choose).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: The situation you are in and what gets in the way
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround
+      description: How you get around it today
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Game library and launcher
+        - Game window and runtime
+        - Saves and progress
+        - Package installation and signatures
+        - Booth mode
+        - Settings and appearance
+        - Android app
+        - Build and release
+        - Other
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Similar features in other launchers or tools, screenshots, sketches
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I have searched the existing issues
+          required: true
+        - label: I am willing to help implement it
