@@ -74,7 +74,8 @@ describe("GameInfo layout", () => {
 
         const grid = screen.getByText(t("info.fields.installedAt")).closest("div.grid");
         expect(grid?.className).toContain("grid-cols-1");
-        expect(grid?.className).not.toContain("sm:grid-cols-2");
+        expect([...grid!.children].some(child => child.classList.contains("col-span-1"))).toBe(true);
+        expect([...grid!.children].some(child => child.classList.contains("col-span-2"))).toBe(false);
     });
 });
 
