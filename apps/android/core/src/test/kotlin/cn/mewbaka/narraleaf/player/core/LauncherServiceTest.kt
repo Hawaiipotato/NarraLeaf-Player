@@ -158,6 +158,17 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `plans an external launch with the effective default mode`() {
+        install(TestPackages.manifest(quickStart = true))
+        assertTrue(service.setSettings(Json.parseToJsonElement("""{"defaultLaunchMode":"quickStart"}""")).isOk())
+        assertEquals("quickStart", service.planExternalLaunch("@mewbaka/game").first!!.options.mode)
+
+        assertTrue(service.setGameLaunchMode("@mewbaka/game", JsonPrimitive("start")).isOk())
+        assertEquals("start", service.planExternalLaunch("@mewbaka/game").first!!.options.mode)
+        assertEquals("not_found", service.planExternalLaunch("@missing/game").second!!.errorCode())
+    }
+
+    @Test
     fun `lists, previews and deletes saves, refusing deletes while the game runs`() {
         install(TestPackages.manifest())
         writeSave("@mewbaka/game", "slot-1", "hello")

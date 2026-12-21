@@ -32,7 +32,9 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import cn.mewbaka.narraleaf.player.core.BoundedCopy
+import cn.mewbaka.narraleaf.player.core.GameLibrary
 import cn.mewbaka.narraleaf.player.core.InstallReport
+import cn.mewbaka.narraleaf.player.core.LaunchPlan
 import cn.mewbaka.narraleaf.player.core.LauncherError
 import cn.mewbaka.narraleaf.player.core.LauncherService
 import cn.mewbaka.narraleaf.player.core.SafeSaveExport
@@ -372,18 +374,27 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
                 reply(failure ?: LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
                 return@execute
             }
-            app.main.post {
-                try {
-                    startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
-                } catch (error: Exception) {
+            startPlannedGame(plan, reply)
+        }
+    }
+
+    /** Start [plan] on the main thread, record the launch and optionally answer a bridge request. */
+    private fun startPlannedGame(plan: LaunchPlan, reply: ((JsonElement) -> Unit)? = null) {
+        app.main.post {
+            try {
+                startActivity(GameActivity.intent(this, plan.game.gameId, plan.options))
+            } catch (error: Exception) {
+                if (reply != null) {
                     reply(LauncherService.fail("internal", app.messages.t("launcher.errors.launchFailed")))
-                    return@post
+                } else {
+                    toast("error", app.messages.t("launcher.errors.launchFailed"))
                 }
-                app.io.execute {
-                    app.service.recordLaunch(plan.game.gameId)
-                    app.notifyLibraryChanged()
-                    reply(LauncherService.ok(JsonNull))
-                }
+                return@post
+            }
+            app.io.execute {
+                app.service.recordLaunch(plan.game.gameId)
+                app.notifyLibraryChanged()
+                reply?.invoke(LauncherService.ok(JsonNull))
             }
         }
     }
@@ -417,7 +428,17 @@ class LauncherActivity : Activity(), PlayerApp.LauncherEvents {
         if (uris.isEmpty()) {
             return
         }
-        app.io.execute { reportInstallResults(install(uris)) }
+        app.io.execute {
+            val reports = install(uris)
+            reportInstallResults(reports)
+            val gameId = GameLibrary.autoLaunchTarget(reports) ?: return@execute
+            val (plan, _) = app.service.planExternalLaunch(gameId)
+            if (plan == null) {
+                toast("error", app.messages.t("launcher.errors.launchFailed"))
+                return@execute
+            }
+            startPlannedGame(plan)
+        }
     }
 
     /** Copy each document to the cache and install it, asking the library's questions as dialogs. */
