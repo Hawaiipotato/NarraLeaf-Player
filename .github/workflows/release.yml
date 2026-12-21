@@ -243,11 +243,26 @@ jobs:
             test -n "$app" || { echo "::error::ZIP does not contain NarraLeaf Player.app"; exit 1; }
             verify_app "$app"
           else
-            mapfile -t installers < <(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort)
-            test "${#installers[@]}" -gt 0 || { echo "::error::packaged Windows installer was not found"; exit 1; }
-            for installer in "${installers[@]}"; do
-              echo "verifying $installer"
-              INSTALLER="$installer" powershell -NoProfile -Command '
+            mapfile -t executables < <(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' | sort)
+            installers=()
+            portables=()
+            for executable in "${executables[@]}"; do
+              case "$(basename "$executable")" in
+                *portable*.exe) portables+=("$executable") ;;
+                *) installers+=("$executable") ;;
+              esac
+            done
+            if [[ "${#installers[@]}" -ne 1 ]]; then
+              echo "::error::expected exactly one Windows NSIS installer, found ${#installers[@]}"
+              exit 1
+            fi
+            if [[ "${#portables[@]}" -ne 1 ]]; then
+              echo "::error::expected exactly one Windows portable executable, found ${#portables[@]}"
+              exit 1
+            fi
+            for artifact in "${installers[@]}" "${portables[@]}"; do
+              echo "verifying $artifact"
+              INSTALLER="$artifact" powershell -NoProfile -Command '
                 $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
                 $signature | Format-List Status, StatusMessage, SignerCertificate
                 if ($signature.Status -ne "Valid") {
