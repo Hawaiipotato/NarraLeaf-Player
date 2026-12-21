@@ -20,6 +20,9 @@ NarraLeaf Player runs compiled `.nlgame` games on Windows, macOS and Android.
 ## Compatibility and limitations
 
 - This release uses manual updates from GitHub Releases. It has no in-app updater or telemetry.
+- Windows builds are not Authenticode-signed; SmartScreen may warn about an unknown publisher. Choose More info → Run anyway to continue.
+- macOS builds are signed with NarraLeaf's self-signed certificate and are not notarized by Apple. On first launch, right-click the app and choose Open, or allow it in System Settings → Privacy & Security.
+- The Android APK and AAB are signed with NarraLeaf's release key.
 - Android does not support booth mode, version rollback, moving the save directory or cross-version progress transfer.
 - Android cannot roll back to an older installed version. Export saves before replacing or uninstalling the app.
 - Some Android document providers cannot confirm durable writes. A limited-durability warning means the exported file should be checked before removing the source data.

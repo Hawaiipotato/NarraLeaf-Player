@@ -108,13 +108,24 @@ jobs:
 
       - run: yarn build:packages
 
-      - name: Prepare release signing
+      # 1.0 ships macOS builds signed with the project's own self-signed
+      # certificate ("NarraLeaf Player Self-Signed", repository secrets
+      # MAC_SIGNING_P12 / MAC_SIGNING_P12_PASSWORD) and Windows builds without a
+      # certificate. electron-builder is never handed the .p12 directly: a
+      # self-signed leaf only becomes a valid code-signing identity once its
+      # certificate is trusted for code signing, and `security find-identity -v`
+      # omits it until then. Import it into a throwaway keychain, trust it for
+      # code signing in the admin domain, then name it explicitly in the build.
+      # A dry run imports the certificate when it is available and otherwise
+      # falls back to an unsigned build; a tagged release refuses to continue
+      # without it.
+      - name: Import the macOS signing certificate
+        if: runner.os == 'macOS'
         shell: bash
         env:
-          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          MAC_SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
+          MAC_SIGNING_P12_PASSWORD: ${{ secrets.MAC_SIGNING_P12_PASSWORD }}
+          IDENTITY: NarraLeaf Player Self-Signed
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -123,54 +134,115 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
-            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
-            echo "Workflow dispatch dry run: signing credentials are optional."
-            exit 0
-          fi
-
-          if [[ "${{ matrix.name }}" == macos-* ]]; then
-            test -n "$MAC_CSC_LINK" || { echo "::error::MAC_CSC_LINK is required for a tagged macOS release"; exit 1; }
-            test -n "$MAC_CSC_KEY_PASSWORD" || { echo "::error::MAC_CSC_KEY_PASSWORD is required for a tagged macOS release"; exit 1; }
-            if [[ -n "$APPLE_API_KEY_BASE64" || -n "$APPLE_API_KEY_ID" || -n "$APPLE_API_ISSUER" ]]; then
-              test -n "$APPLE_API_KEY_BASE64" && test -n "$APPLE_API_KEY_ID" && test -n "$APPLE_API_ISSUER" || {
-                echo "::error::APPLE_API_KEY_BASE64, APPLE_API_KEY_ID and APPLE_API_ISSUER must be set together"
-                exit 1
-              }
-              key_path="$RUNNER_TEMP/AuthKey.p8"
-              APPLE_API_KEY_BASE64="$APPLE_API_KEY_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.APPLE_API_KEY_BASE64, "base64"))' "$key_path"
-              chmod 600 "$key_path"
-              printf 'APPLE_API_KEY=%s\n' "$key_path" >> "$GITHUB_ENV"
-              printf 'APPLE_API_KEY_ID=%s\n' "$APPLE_API_KEY_ID" >> "$GITHUB_ENV"
-              printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER" >> "$GITHUB_ENV"
-            elif [[ -n "$APPLE_ID" || -n "$APPLE_APP_SPECIFIC_PASSWORD" || -n "$APPLE_TEAM_ID" ]]; then
-              test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || {
-                echo "::error::APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set together"
-                exit 1
-              }
-              printf 'APPLE_ID=%s\n' "$APPLE_ID" >> "$GITHUB_ENV"
-              printf 'APPLE_APP_SPECIFIC_PASSWORD=%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
-              printf 'APPLE_TEAM_ID=%s\n' "$APPLE_TEAM_ID" >> "$GITHUB_ENV"
-            else
-              echo "::error::macOS notarization credentials are required for a tagged release"
+          if [ -z "${MAC_SIGNING_P12}" ] || [ -z "${MAC_SIGNING_P12_PASSWORD}" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::MAC_SIGNING_P12 and MAC_SIGNING_P12_PASSWORD are required for a tagged macOS release; refusing to publish an unsigned app."
               exit 1
             fi
-            printf 'CSC_LINK=%s\n' "$MAC_CSC_LINK" >> "$GITHUB_ENV"
-            printf 'CSC_KEY_PASSWORD=%s\n' "$MAC_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "::warning::MAC_SIGNING_P12 / MAC_SIGNING_P12_PASSWORD are not set; this dry run packages an unsigned macOS app."
+            exit 0
+          fi
+          keychain="${RUNNER_TEMP}/nls-player-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          p12="${RUNNER_TEMP}/nls-player-signing.p12"
+          pem="${RUNNER_TEMP}/nls-player-signing.pem"
+          printf '%s' "${MAC_SIGNING_P12}" | base64 --decode > "${p12}"
+          security create-keychain -p "${keychain_password}" "${keychain}"
+          security set-keychain-settings -lut 21600 "${keychain}"
+          security unlock-keychain -p "${keychain_password}" "${keychain}"
+          security import "${p12}" -k "${keychain}" -P "${MAC_SIGNING_P12_PASSWORD}" -f pkcs12 -T /usr/bin/codesign
+          rm -f "${p12}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${keychain_password}" "${keychain}" > /dev/null
+          # Put our keychain first in the search list, keeping the runner's own
+          # keychains after it. (Their paths have no spaces, so word splitting is safe.)
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "${keychain}" $(security list-keychains -d user | tr -d '"')
+          # A .p12 exported from Keychain Access's "Keys" list holds the private key alone;
+          # export it from "My Certificates" so it carries the certificate and key together.
+          if ! security find-certificate -c "${IDENTITY}" -p "${keychain}" > "${pem}"; then
+            echo "::error::MAC_SIGNING_P12 has no certificate named \"${IDENTITY}\". Export it again from Keychain Access > My Certificates (certificate and private key together)."
+            exit 1
+          fi
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "${pem}"
+          rm -f "${pem}"
+          if ! security find-identity -v -p codesigning "${keychain}" | grep -q "\"${IDENTITY}\""; then
+            security find-identity -p codesigning "${keychain}"
+            echo "::error::The certificate was imported but is not a valid code-signing identity."
+            exit 1
+          fi
+          echo "NLS_MAC_IDENTITY=${IDENTITY}" >> "${GITHUB_ENV}"
+
+          # Notarization needs an Apple Developer ID identity. Passing Apple
+          # credentials opts into it; without them the app stays signed with the
+          # self-signed certificate and is not notarized.
+          if [[ -n "$APPLE_API_KEY_BASE64" || -n "$APPLE_API_KEY_ID" || -n "$APPLE_API_ISSUER" ]]; then
+            test -n "$APPLE_API_KEY_BASE64" && test -n "$APPLE_API_KEY_ID" && test -n "$APPLE_API_ISSUER" || {
+              echo "::error::APPLE_API_KEY_BASE64, APPLE_API_KEY_ID and APPLE_API_ISSUER must be set together"
+              exit 1
+            }
+            key_path="$RUNNER_TEMP/AuthKey.p8"
+            APPLE_API_KEY_BASE64="$APPLE_API_KEY_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.APPLE_API_KEY_BASE64, "base64"))' "$key_path"
+            chmod 600 "$key_path"
+            printf 'APPLE_API_KEY=%s\n' "$key_path" >> "$GITHUB_ENV"
+            printf 'APPLE_API_KEY_ID=%s\n' "$APPLE_API_KEY_ID" >> "$GITHUB_ENV"
+            printf 'APPLE_API_ISSUER=%s\n' "$APPLE_API_ISSUER" >> "$GITHUB_ENV"
+            echo "NLS_MAC_NOTARIZED=true" >> "$GITHUB_ENV"
+          elif [[ -n "$APPLE_ID" || -n "$APPLE_APP_SPECIFIC_PASSWORD" || -n "$APPLE_TEAM_ID" ]]; then
+            test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || {
+              echo "::error::APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID must be set together"
+              exit 1
+            }
+            printf 'APPLE_ID=%s\n' "$APPLE_ID" >> "$GITHUB_ENV"
+            printf 'APPLE_APP_SPECIFIC_PASSWORD=%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
+            printf 'APPLE_TEAM_ID=%s\n' "$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+            echo "NLS_MAC_NOTARIZED=true" >> "$GITHUB_ENV"
           else
-            test -n "$WIN_CSC_LINK" || { echo "::error::WIN_CSC_LINK is required for a tagged Windows release"; exit 1; }
-            test -n "$WIN_CSC_KEY_PASSWORD" || { echo "::error::WIN_CSC_KEY_PASSWORD is required for a tagged Windows release"; exit 1; }
-            printf 'WIN_CSC_LINK=%s\n' "$WIN_CSC_LINK" >> "$GITHUB_ENV"
-            printf 'WIN_CSC_KEY_PASSWORD=%s\n' "$WIN_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "::notice::No Apple notarization credentials configured; the macOS app will be self-signed and not notarized."
           fi
 
+      # Windows 1.0 releases are unsigned: there is no certificate. Signing is
+      # opted into when both WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD are set; a
+      # half-configured certificate fails instead of silently going unsigned.
+      - name: Prepare Windows signing
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WIN_CSC_LINK" && -z "$WIN_CSC_KEY_PASSWORD" ]]; then
+            echo "::notice::No Windows signing certificate configured; building unsigned Windows installers."
+            exit 0
+          fi
+          test -n "$WIN_CSC_LINK" && test -n "$WIN_CSC_KEY_PASSWORD" || {
+            echo "::error::WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD must be set together"
+            exit 1
+          }
+          printf 'WIN_CSC_LINK=%s\n' "$WIN_CSC_LINK" >> "$GITHUB_ENV"
+          printf 'CSC_KEY_PASSWORD=%s\n' "$WIN_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "NLS_WIN_SIGNING=true" >> "$GITHUB_ENV"
+
+      # --publish never: the release job attaches the installers.
+      # CSC_IDENTITY_AUTO_DISCOVERY=false stops electron-builder from picking a
+      # signing identity we did not choose; the macOS identity imported above is
+      # named explicitly instead. A tagged macOS build must be signed; Windows
+      # is only forced to sign when a certificate was configured.
       - name: Build and package
         working-directory: apps/desktop
         shell: bash
         run: |
           extra=()
+          export CSC_IDENTITY_AUTO_DISCOVERY=false
+          if [[ -n "${NLS_MAC_IDENTITY:-}" ]]; then
+            extra+=("-c.mac.identity=${NLS_MAC_IDENTITY}")
+          fi
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            extra=(-c.forceCodeSigning=true)
+            if [[ "${{ matrix.name }}" == macos-* ]]; then
+              extra+=(-c.forceCodeSigning=true)
+            elif [[ "${NLS_WIN_SIGNING:-}" == "true" ]]; then
+              extra+=(-c.forceCodeSigning=true)
+            fi
           fi
           yarn electron-vite build
           yarn electron-builder ${{ matrix.args }} --publish never "${extra[@]}"
@@ -182,7 +254,10 @@ jobs:
 
       # electron-builder can report success while producing an ad-hoc or
       # unsigned artifact when a certificate is missing or malformed. On a tag,
-      # inspect the finished binaries instead of trusting the build log.
+      # inspect the finished binaries instead of trusting the build log. macOS
+      # must carry the project's self-signed certificate; Windows is allowed to
+      # be unsigned for 1.0 and is only checked for Authenticode when a signing
+      # certificate was configured.
       - name: Verify desktop signatures
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -190,8 +265,7 @@ jobs:
           set -euo pipefail
           if [[ "${{ matrix.name }}" == macos-* ]]; then
             # Verify what users actually download, not only the intermediate
-            # unpacked directory. The .app inside each archive carries the
-            # Developer ID signature and the stapled notarization ticket.
+            # unpacked directory. DMG and ZIP each carry the signed/notarized app.
             dmg=$(find apps/desktop/release -maxdepth 1 -type f -name '*.dmg' | head -n 1)
             zip=$(find apps/desktop/release -maxdepth 1 -type f -name '*.zip' | head -n 1)
             test -n "$dmg" && test -f "$dmg" || { echo "::error::macOS DMG was not produced"; exit 1; }
@@ -209,12 +283,34 @@ jobs:
               local app="$1"
               codesign --verify --deep --strict --verbose=2 "$app"
               codesign -dv --verbose=4 "$app" 2>&1 | tee /tmp/narraleaf-player-codesign.txt
-              grep -q 'Authority=Developer ID Application:' /tmp/narraleaf-player-codesign.txt || {
-                echo "::error::macOS app is not signed by a Developer ID Application certificate"
+              # 1.0 is signed with the project's self-signed certificate, not a
+              # Developer ID identity. Require a real certificate signature (not
+              # ad-hoc) and a designated requirement that names the certificate.
+              grep -q '^Authority=' /tmp/narraleaf-player-codesign.txt || {
+                echo "::error::macOS app is not signed with a certificate"
                 exit 1
               }
-              xcrun stapler validate "$app"
-              spctl --assess --type execute --verbose=4 "$app"
+              if grep -q 'Signature=adhoc' /tmp/narraleaf-player-codesign.txt; then
+                echo "::error::macOS app is only ad-hoc signed"
+                exit 1
+              fi
+              if [[ -n "${NLS_MAC_IDENTITY:-}" ]] && ! grep -q "Authority=${NLS_MAC_IDENTITY}" /tmp/narraleaf-player-codesign.txt; then
+                echo "::error::macOS app was not signed with ${NLS_MAC_IDENTITY}"
+                exit 1
+              fi
+              local requirement
+              requirement="$(codesign -d -r- "$app" 2>&1)"
+              echo "$requirement"
+              grep -Eq 'certificate (root|leaf)' <<< "$requirement" || {
+                echo "::error::macOS designated requirement does not name the signing certificate"
+                exit 1
+              }
+              if [[ "${NLS_MAC_NOTARIZED:-}" == "true" ]]; then
+                xcrun stapler validate "$app"
+                spctl --assess --type execute --verbose=4 "$app"
+              else
+                echo "::notice::macOS app is signed with a self-signed certificate and not notarized; Gatekeeper will ask on first open."
+              fi
               for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
                 test -f "$app/Contents/Resources/$document" || {
                   echo "::error::macOS app is missing release document $document"
@@ -223,9 +319,9 @@ jobs:
               done
             }
 
-            # A DMG is a disk image, and electron-builder leaves dmg.sign off
-            # by default. Verify the image itself, then mount it read-only and
-            # verify the signed/notarized app that users will actually run.
+            # A DMG is a disk image; mount it read-only and verify the app users
+            # will actually run. electron-builder leaves dmg signing off by
+            # default, so verify the image itself with hdiutil instead.
             hdiutil verify "$dmg"
             rm -rf "$dmg_mount"
             mkdir -p "$dmg_mount"
@@ -260,19 +356,25 @@ jobs:
               echo "::error::expected exactly one Windows portable executable, found ${#portables[@]}"
               exit 1
             fi
-            for artifact in "${installers[@]}" "${portables[@]}"; do
-              echo "verifying $artifact"
-              INSTALLER="$artifact" powershell -NoProfile -Command '
-                $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
-                $signature | Format-List Status, StatusMessage, SignerCertificate
-                if ($signature.Status -ne "Valid") {
-                  throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
-                }
-                if ($null -eq $signature.SignerCertificate) {
-                  throw "Windows artifact has no signer certificate"
-                }
-              '
-            done
+            if [[ "${NLS_WIN_SIGNING:-}" == "true" ]]; then
+              for artifact in "${installers[@]}" "${portables[@]}"; do
+                echo "verifying $artifact"
+                INSTALLER="$artifact" powershell -NoProfile -Command '
+                  $signature = Get-AuthenticodeSignature -LiteralPath $env:INSTALLER
+                  $signature | Format-List Status, StatusMessage, SignerCertificate
+                  if ($signature.Status -ne "Valid") {
+                    throw "Windows artifact is not validly Authenticode-signed: $($signature.Status)"
+                  }
+                  if ($null -eq $signature.SignerCertificate) {
+                    throw "Windows artifact has no signer certificate"
+                  }
+                '
+              done
+            else
+              for artifact in "${installers[@]}" "${portables[@]}"; do
+                echo "::notice::Windows artifact is unsigned by design for 1.0: $artifact"
+              done
+            fi
             unpacked="apps/desktop/release/win-unpacked/resources"
             for document in LICENSE THIRD_PARTY_NOTICES.md SOURCE_CODE.md; do
               test -f "$unpacked/$document" || {
@@ -331,14 +433,23 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
-            echo "Workflow dispatch dry run: Android signing credentials are optional."
+          # A tagged release must be signed with the release keystore. A dry run
+          # signs when all four secrets are present and otherwise builds unsigned
+          # artifacts, so the pipeline can still be exercised before signing
+          # credentials exist.
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            missing=()
+            [[ -n "$ANDROID_KEYSTORE_BASE64" ]] || missing+=(ANDROID_KEYSTORE_BASE64)
+            [[ -n "$ANDROID_KEYSTORE_PASSWORD" ]] || missing+=(ANDROID_KEYSTORE_PASSWORD)
+            [[ -n "$ANDROID_KEY_ALIAS" ]] || missing+=(ANDROID_KEY_ALIAS)
+            [[ -n "$ANDROID_KEY_PASSWORD" ]] || missing+=(ANDROID_KEY_PASSWORD)
+            if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+              echo "::error::missing Android signing secrets for a tagged release: ${missing[*]}"
+              exit 1
+            fi
+            echo "::warning::Android signing secrets are incomplete (${missing[*]}); this dry run builds unsigned Android artifacts."
             exit 0
           fi
-          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::ANDROID_KEYSTORE_BASE64 is required for a tagged Android release"; exit 1; }
-          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::ANDROID_KEYSTORE_PASSWORD is required for a tagged Android release"; exit 1; }
-          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::ANDROID_KEY_ALIAS is required for a tagged Android release"; exit 1; }
-          test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::ANDROID_KEY_PASSWORD is required for a tagged Android release"; exit 1; }
           key_path="$RUNNER_TEMP/narraleaf-player-release.jks"
           ANDROID_KEYSTORE_BASE64="$ANDROID_KEYSTORE_BASE64" node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from(process.env.ANDROID_KEYSTORE_BASE64, "base64"))' "$key_path"
           chmod 600 "$key_path"
