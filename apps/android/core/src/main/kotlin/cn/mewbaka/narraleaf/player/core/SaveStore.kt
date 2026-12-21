@@ -55,16 +55,27 @@ class SaveStore(
         file.parentFile?.mkdirs()
         backupsDir.mkdirs()
         val isNew = !file.exists()
+        if (!isNew && file.length() == 0L) {
+            // An existing empty file is a damaged save, not a first run. Never let SQLite turn it
+            // into a fresh database: keep the evidence so the player can recover or report it.
+            throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+        }
         val opened = try {
             driver.open(file.path)
         } catch (error: Exception) {
             throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.saveReadFailed"), error)
         }
         try {
+            // Only a file that did not exist before this call may be initialized. An existing
+            // SQLite database with no schema is just as damaged as a zero-byte file and must not
+            // be silently replaced with an empty save.
+            if (!isNew && isEmptyDatabase(opened)) {
+                throw SaveStoreException(SaveStoreErrorCode.CORRUPT, messages.t("errors.saveCorrupt"))
+            }
             opened.execSQL("PRAGMA journal_mode = DELETE")
             opened.execSQL("PRAGMA synchronous = NORMAL")
             opened.execSQL("PRAGMA foreign_keys = ON")
-            if (isNew || isEmptyDatabase(opened)) {
+            if (isNew) {
                 opened.execSQL("PRAGMA application_id = ${SaveFormat.APPLICATION_ID}")
                 opened.execSQL("PRAGMA user_version = ${SaveFormat.SCHEMA_VERSION}")
                 initializeSchema(opened)
@@ -283,15 +294,22 @@ class SaveStore(
 
     /**
      * Replace this game's save file with [source]. Validation happens on a private copy, never on the
-     * file the user picked; the live file is backed up with `VACUUM INTO` before it is replaced.
+     * file the user picked. A healthy live file is backed up with `VACUUM INTO`; a damaged live file
+     * cannot be backed up that way, so it is quarantined instead of blocking the recovery import.
      */
     @Synchronized
     fun importFrom(source: File): SaveSummary {
         val temporary = File(file.parentFile, ".import-${UUID.randomUUID()}.tmp")
         try {
-            source.copyTo(temporary, overwrite = false)
+            source.inputStream().use { input ->
+                BoundedCopy.copyToFile(input, temporary, BoundedCopy.MAX_SAVE_FILE_BYTES)
+            }
             SaveFiles.validate(temporary, gameId, driver, messages)
-            if (file.exists()) {
+            val hadOld = file.exists()
+            val liveIsHealthy = hadOld && runCatching {
+                SaveFiles.validate(file, gameId, driver, messages)
+            }.isSuccess
+            if (liveIsHealthy) {
                 val backup = File(backupsDir, "${file.nameWithoutExtension}-${IsoTime.forFileName()}-${UUID.randomUUID().toString().take(6)}${SaveFormat.FILE_EXTENSION}")
                 try {
                     exportTo(backup)
@@ -300,8 +318,23 @@ class SaveStore(
                 }
             }
             close()
+            if (hadOld && !liveIsHealthy) {
+                backupsDir.mkdirs()
+                val quarantine = File(
+                    backupsDir,
+                    "${file.name}.${IsoTime.forFileName()}-${UUID.randomUUID().toString().take(6)}.corrupt",
+                )
+                if (!file.renameTo(quarantine)) {
+                    throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
+                }
+                if (!temporary.renameTo(file)) {
+                    quarantine.renameTo(file)
+                    throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
+                }
+                open()
+                return summary()
+            }
             val old = File(file.parentFile, "${file.name}.old-${UUID.randomUUID()}")
-            val hadOld = file.exists()
             if (hadOld && !file.renameTo(old)) {
                 throw SaveStoreException(SaveStoreErrorCode.IO, messages.t("errors.importFailed"))
             }
@@ -398,6 +431,31 @@ class SaveStoreRegistry(
             return SaveSummary.EMPTY
         }
         return get(gameId).summary()
+    }
+
+    /**
+     * Import through the registry so a damaged live file can be recovered even though `get()` would
+     * refuse to open it. The store is cached only after the import has produced a valid open save.
+     */
+    @Synchronized
+    fun importFrom(gameId: String, source: File): SaveSummary {
+        val existing = stores[gameId]
+        val store = existing ?: SaveStore(
+            gameId,
+            fileFor(gameId),
+            backupsDirectory,
+            playerVersion,
+            driver,
+            messages,
+        )
+        return try {
+            store.importFrom(source).also { stores[gameId] = store }
+        } catch (error: Exception) {
+            if (existing == null && !store.isOpen()) {
+                stores.remove(gameId)
+            }
+            throw error
+        }
     }
 
     @Synchronized

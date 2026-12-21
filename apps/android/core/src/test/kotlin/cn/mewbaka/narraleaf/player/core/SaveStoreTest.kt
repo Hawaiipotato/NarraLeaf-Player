@@ -102,6 +102,27 @@ class SaveStoreTest {
     }
 
     @Test
+    fun `refuses to initialize an existing empty file or empty database`() {
+        val zeroByte = registry.fileFor(gameId)
+        zeroByte.parentFile.mkdirs()
+        zeroByte.writeBytes(ByteArray(0))
+        storeCode(SaveStoreErrorCode.CORRUPT) { registry.get(gameId) }
+        assertTrue(zeroByte.isFile)
+        assertEquals(0L, zeroByte.length())
+
+        val emptyDatabase = registry.fileFor("@narraleaf/empty-db")
+        emptyDatabase.parentFile.mkdirs()
+        driver.open(emptyDatabase.path).use { connection ->
+            connection.execSQL("CREATE TABLE transient (x INTEGER)")
+            connection.execSQL("DROP TABLE transient")
+        }
+        val originalBytes = emptyDatabase.readBytes()
+        assertTrue(originalBytes.isNotEmpty())
+        storeCode(SaveStoreErrorCode.CORRUPT) { registry.get("@narraleaf/empty-db") }
+        assertTrue(originalBytes.contentEquals(emptyDatabase.readBytes()))
+    }
+
+    @Test
     fun `rejects bad input before touching the file`() {
         val store = registry.get(gameId)
         assertThrows<SaveInputException> { store.writeSlot("a/b", "{}", 1) }
@@ -141,6 +162,29 @@ class SaveStoreTest {
         assertEquals(json("""{"v":"exported"}"""), store.read("slot-1")!!["savedGame"])
         assertEquals(1, registry.backupsDirectory.listFiles()!!.size)
         storeCode(SaveStoreErrorCode.CONFLICT) { store.exportTo(store.file) }
+    }
+
+    @Test
+    fun `imports over a damaged live save and quarantines the original`() {
+        val seed = SaveStoreRegistry(File(root, "seed"), "test", driver, messages)
+        val imported = File(root, "replacement.nlsave").also { destination ->
+            val source = seed.get(gameId)
+            source.writeSlot("slot-1", """{"v":"recovered"}""", 1_000)
+            source.exportTo(destination)
+        }
+        seed.closeAll()
+
+        val brokenBytes = "truncated sqlite save".toByteArray()
+        val live = registry.fileFor(gameId)
+        live.parentFile.mkdirs()
+        live.writeBytes(brokenBytes)
+
+        val summary = registry.importFrom(gameId, imported)
+        assertEquals(1, summary.count)
+        assertEquals(json("""{"v":"recovered"}"""), registry.get(gameId).read("slot-1")!!["savedGame"])
+        val quarantined = registry.backupsDirectory.listFiles()!!.single { it.name.endsWith(".corrupt") }
+        assertTrue(brokenBytes.contentEquals(quarantined.readBytes()))
+        assertFalse(registry.directory.listFiles()!!.any { it.name.startsWith(".import-") || ".old-" in it.name })
     }
 
     @Test

@@ -211,6 +211,26 @@ class LauncherServiceTest {
     }
 
     @Test
+    fun `imports a valid save when the live file is damaged`() {
+        install(TestPackages.manifest())
+        val seed = SaveStoreRegistry(File(root, "seed-service"), "test", BundledSQLiteDriver(), messages)
+        val replacement = File(root, "replacement.nlsave")
+        seed.get("@mewbaka/game").apply {
+            write(JsonPrimitive("slot-1"), Json.parseToJsonElement("""{"meta":{"lastSentence":"recovered"}}"""), null, null, null, null)
+            exportTo(replacement)
+        }
+        seed.closeAll()
+        val live = saves.fileFor("@mewbaka/game")
+        live.parentFile.mkdirs()
+        live.writeText("damaged live save")
+
+        val result = service.importSave("@mewbaka/game", replacement)
+        assertTrue(result.isOk())
+        assertEquals("recovered", saves.get("@mewbaka/game").listHeaders().single().line)
+        assertTrue(saves.backupsDirectory.listFiles()!!.any { it.name.endsWith(".corrupt") })
+    }
+
+    @Test
     fun `removes a game, keeping or deleting its saves and backups`() {
         install(TestPackages.manifest())
         install(TestPackages.manifest(gameId = "@mewbaka/other"))
